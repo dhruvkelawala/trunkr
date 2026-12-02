@@ -1,0 +1,14 @@
+import { mkdtemp } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { localTree } from "/home/omus/.t3-desktop/worktrees/code/feat-5-selector-rules-86f9e59f1120c831/trunkr/src/local-tree.ts";
+import { Pipeline, systemClock } from "/home/omus/.t3-desktop/worktrees/code/feat-5-selector-rules-86f9e59f1120c831/trunkr/src/pipeline.ts";
+const repo = process.argv[2] as string;
+const empty = JSON.stringify({ change_model: "x", findings: [], coverage: { status: "complete", all_changed_files: 0, selected_files: 0, reviewed_files: 0 } });
+const engine = {
+  name: "prompt printer",
+  preflight: async () => ({ ok: true as const }),
+  review: async ({ prompt }: { prompt: string }) => { process.stdout.write(prompt + "\n"); return empty; },
+  verify: async () => JSON.stringify({ verdicts: [] }),
+};
+const result = await Pipeline.run(localTree({ repo, runDir: await mkdtemp(`${tmpdir()}/trunkr5-ev-`) }), { deadlineMs: 600_000, secrets: [], model: null }, engine, { deliver: async () => {} }, systemClock);
+process.stdout.write(`\nresult: ${JSON.stringify(result)}\n`);

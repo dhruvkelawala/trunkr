@@ -1,0 +1,21 @@
+$ # a git on PATH that drops GIT_ATTR_SOURCE before running the real git
+$ cat $WRAPPER/git
+#!/bin/sh
+unset GIT_ATTR_SOURCE
+exec /usr/bin/git "$@"
+$ PATH=$WRAPPER:$PATH bin/trunkr review --saved-report saved --out out   # from a clone of this repo at 4963308 with one edit
+Report: <evidence>/out-probe/report.json
+Summary: <evidence>/out-probe/summary.md
+trunkr: warning: review failed: git version 2.56.0 ignores GIT_ATTR_SOURCE, so a change's own .gitattributes could hide its files; trunkr needs git 2.41 or newer
+exit=0
+$ jq .status,.reason out/report.json
+"failed"
+"review failed: git version 2.56.0 ignores GIT_ATTR_SOURCE, so a change's own .gitattributes could hide its files; trunkr needs git 2.41 or newer"
+
+$ # the same review with the real git on PATH
+0 findings.
+Report: <evidence>/out-real/report.json
+Summary: <evidence>/out-real/summary.md
+exit=0
+$ jq .status out/report.json
+"complete"

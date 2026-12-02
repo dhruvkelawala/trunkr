@@ -1,0 +1,37 @@
+$ git rev-parse HEAD
+496330824bf8804004621e4bc62bc40b13cee699
+$ bun test test/select.test.ts test/rules.test.ts test/selection-tables.test.ts test/shim.test.ts test/pipeline.test.ts
+bun test v1.4.5 (a7733435c)
+
+ 28 pass
+ 0 fail
+ 111 expect() calls
+Ran 28 tests across 5 files. [1088.00ms]
+
+$ # test names, from the junit reporter
+pass: "reports why each file is left out, and shows renames and deletions"
+pass: "an exclusion or rules file added in the same change doesn&apos;t hide or re-rule that change&apos;s files"
+pass: "are always selected under the agent-instructions rule, deletions included, but secret paths never are"
+pass: "a head .gitattributes marking source binary or -diff hides nothing, from the selector or from git the engine runs"
+pass: "fixture files are selected, unlike OCR&apos;s default (an approved deviation, decided 2026-12-02)"
+pass: "are left out as secret paths in both directions"
+pass: "nested files and negations apply as git applies them"
+pass: "looks for a NUL byte in the first 8 KB only"
+pass: "a name that looks like pathspec magic neither breaks the gitignore check nor escapes it"
+pass: "a line break in a filename can&apos;t add a line to the prompt&apos;s file lists"
+pass: "first match wins across repo rules, then stack packs, then base with its catch-all"
+pass: "swift-ios is detected from .swift files with no Xcode project tracked"
+pass: "stacks set in .trunkr/config.json replace detection"
+pass: "fails soft with a warning naming the file, for invalid JSON"
+pass: "fails soft with a warning naming the file, for an unknown stack"
+pass: "fails soft with a warning naming the file, for a malformed rule"
+pass: "a leading **/ matches at the repository root and below it"
+pass: "brace alternatives each match"
+pass: "case is ignored for paths, patterns and extensions"
+pass: "root-only provider directories match only at the root"
+pass: ".env files are secret except the templates, and extensionless files are supported"
+pass: "reviews the caller&apos;s repo from a subdirectory, and the repo&apos;s .env and bunfig.toml have no effect"
+pass: "trunkr&apos;s own directory loads no .env and no bunfig.toml either"
+pass: "fails soft when the installed git ignores GIT_ATTR_SOURCE"
+pass: "resolves relative --saved-report and --out against the caller&apos;s directory"
+pass: "refuses to write its report over the saved report it replays, however the path is spelled"

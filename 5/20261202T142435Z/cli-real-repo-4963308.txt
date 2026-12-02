@@ -1,0 +1,80 @@
+$ git rev-parse HEAD  # trunkr checkout, branch feat/5-selector-rules
+496330824bf8804004621e4bc62bc40b13cee699
+$ git rev-parse origin/main  # the policy commit
+90c93a8469c4041fb8023363944420c130ec1627
+
+$ bin/trunkr review --saved-report saved --out out
+0 findings.
+Report: <evidence>/out/report.json
+Summary: <evidence>/out/summary.md
+
+$ cat out/summary.md
+# trunkr review
+
+- Reviewed: `8c17f24dfea1` against `90c93a8469c4`
+- Engine: saved report
+- Coverage: 0 of 0 selected files reviewed (0 changed), complete
+- Findings: 0 (0 dropped by verify)
+
+## Files
+
+Selected (43):
+
+- `.github/workflows/ci.yml`
+- `.gitignore`
+- `LICENSE`
+- `NOTICE`
+- `README.md`
+- `SECURITY.md`
+- `bin/trunkr`
+- `ci/install-tools.sh`
+- `package.json`
+- `rules/base/agent-instructions.md`
+- `rules/base/any-file.md`
+- `rules/base/docs.md`
+- `rules/base/pack.json`
+- `rules/swift-ios/app-code.md`
+- `rules/swift-ios/pack.json`
+- `rules/swift-ios/project-config.md`
+- `rules/swift-ios/tests.md`
+- `rules/typescript/dependencies.md`
+- `rules/typescript/pack.json`
+- `rules/typescript/source.md`
+- `rules/typescript/tests.md`
+- `src/brand.ts`
+- `src/change.ts`
+- `src/cli.ts`
+- `src/engine.ts`
+- `src/format.ts`
+- `src/git.ts`
+- `src/glob.ts`
+- `src/local-tree.ts`
+- `src/markers.ts`
+- `src/pipeline.ts`
+- `src/policy.ts`
+- `src/prompt.ts`
+- `src/redact.ts`
+- `src/report.ts`
+- `src/rules.ts`
+- `src/select.ts`
+- `src/selection-tables.ts`
+- `src/terminal-sink.ts`
+- `test/support.ts`
+- `tsconfig.json`
+- `types/bun.d.ts`
+- `types/runtime.d.ts`
+
+Left out (12):
+
+- `bun.lock`: user exclude
+- `test/brand.test.ts`: default excluded path
+- `test/fail-soft.test.ts`: default excluded path
+- `test/local-tree.test.ts`: default excluded path
+- `test/pipeline.test.ts`: default excluded path
+- `test/rules.test.ts`: default excluded path
+- `test/scaffold.test.ts`: default excluded path
+- `test/select.test.ts`: default excluded path
+- `test/selection-tables.test.ts`: default excluded path
+- `test/shim.test.ts`: default excluded path
+- `test/terminal-sink.test.ts`: default excluded path
+- `test/workflows.test.ts`: default excluded path
