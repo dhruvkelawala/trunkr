@@ -1,5 +1,8 @@
 import { describe, expect, test } from "bun:test";
+import { readdir } from "node:fs/promises";
+import type { Change } from "../src/change.ts";
 import type { PullRequest, PullRequestHistory } from "../src/forge.ts";
+import { git } from "../src/git.ts";
 import { Pipeline } from "../src/pipeline.ts";
 import { replay } from "../src/replay.ts";
 import { terminalSink } from "../src/terminal-sink.ts";
@@ -85,5 +88,49 @@ describe("replay", () => {
     expect(engine.prompts[0]).toContain("First title");
     expect(engine.prompts[0]).toContain("as opened");
     expect(engine.prompts[0]).not.toContain("current body");
+  });
+
+  test("the store holds only the frozen base and head histories, and later commits can't be read through the change's git", async () => {
+    const remote = await pastPullRequest();
+    const forge = fakeForge({ remote: remote.dir, pull: remote.pull, history: remote.history });
+    const runDir = await tempDir();
+    const seen: { commits: string; laterFile: string; laterHead: string; ownFile: string; runDir: string[] } = {
+      commits: "",
+      laterFile: "",
+      laterHead: "",
+      ownFile: "",
+      runDir: [],
+    };
+    const inStore = async (change: Change, args: string[]) =>
+      git(args, { cwd: runDir, env: change.git }).then(
+        (text) => text.trim(),
+        (error: Error) => `refused: ${error.message}`,
+      );
+    const engine = fakeEngine({
+      review: async ({ change }) => {
+        seen.commits = await inStore(change, ["rev-list", "--all"]);
+        seen.laterFile = await inStore(change, ["show", `${remote.laterBase}:later-base.txt`]);
+        seen.laterHead = await inStore(change, ["cat-file", "-e", remote.laterHead]);
+        seen.ownFile = await inStore(change, ["show", `${remote.head}:feature.txt`]);
+        seen.runDir = (await readdir(runDir)).sort();
+        return report([]);
+      },
+    });
+
+    const result = await Pipeline.run(
+      replay({ forge, repo: "octo/app", pr: 7, head: remote.head, at: "2026-11-12T00:00:00Z", runDir }),
+      config(),
+      engine,
+      recordingSink(),
+      fakeClock(),
+    );
+
+    expect(result.status).toBe("complete");
+    expect(seen.commits.split("\n").sort()).toEqual([remote.base, remote.head].sort());
+    expect(seen.laterFile).toMatch(/^refused: /);
+    expect(seen.laterHead).toMatch(/^refused: /);
+    expect(seen.ownFile).toBe("feature.txt");
+    expect(seen.runDir).toEqual(["git"]);
+    expect(await readdir(runDir)).toEqual([]);
   });
 });
