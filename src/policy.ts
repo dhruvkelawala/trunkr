@@ -2,16 +2,25 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import type { Change } from "./change.ts";
 import { git, gitBytes } from "./git.ts";
+import { assemble, type NamedRule } from "./rules.ts";
 
 const configPath = ".trunkr/config.json";
 
 export type RepoRule = { path: string; rule: string };
 
+const contextFiles = [".trunkr/context.md", "CLAUDE.md", "AGENTS.md"];
+
 /** Everything the selector and rules read, all of it from the policy commit. */
 export type Policy = {
   commit: string;
+  stacks: string[];
+  /** Include and exclude globs from the repo's config and its packs, matched without regard to case. */
   include: string[];
   exclude: string[];
+  /** Every rule in first-match order: the repo's, then its stack packs', then base's. */
+  rules: NamedRule[];
+  /** `.trunkr/context.md`, `CLAUDE.md` and `AGENTS.md`, each under its own heading. */
+  context: string;
   /** The subset of `paths` that the policy commit's `.gitignore` files ignore. */
   ignored(paths: string[]): Promise<Set<string>>;
 };
@@ -54,7 +63,7 @@ function parseConfig(text: string, where: string): RepoConfig {
   };
 }
 
-/** Reads the policy commit's `.trunkr/config.json` and `.gitignore` files. Nothing comes from the head or the working tree. */
+/** Reads the policy commit's config, context, `.gitignore` files and tracked paths, and assembles its rules. Nothing comes from the head or the working tree. */
 export async function loadPolicy(change: Change): Promise<Policy> {
   const commit = change.policyCommit;
   const options = { cwd: change.git.GIT_DIR, env: { GIT_DIR: change.git.GIT_DIR } };
@@ -73,12 +82,28 @@ export async function loadPolicy(change: Change): Promise<Policy> {
   const configEntry = tree.find((entry) => entry.path === configPath && regular(entry));
   const where = `${configPath} at ${commit.slice(0, 12)}`;
   const config = configEntry ? parseConfig(new TextDecoder().decode(await blob(configEntry)), where) : null;
+  const assembled = await assemble({
+    ...(config?.stacks === undefined ? {} : { stacks: config.stacks }),
+    include: config?.include ?? [],
+    exclude: config?.exclude ?? [],
+    rules: config?.rules ?? [],
+    trackedPaths: tree.map((entry) => entry.path),
+  });
+  if ("unknown" in assembled) throw new PolicyError(`${where}: unknown stack ${assembled.unknown.join(", ")}`);
+  const context: string[] = [];
+  for (const path of contextFiles) {
+    const entry = tree.find((candidate) => candidate.path === path && regular(candidate));
+    if (entry) context.push(`From ${path}:\n\n${new TextDecoder().decode(await blob(entry)).trim()}`);
+  }
   const gitignores = tree.filter((entry) => regular(entry) && (entry.path === ".gitignore" || entry.path.endsWith("/.gitignore")));
 
   return {
     commit,
-    include: config?.include ?? [],
-    exclude: config?.exclude ?? [],
+    stacks: assembled.stacks,
+    include: assembled.include,
+    exclude: assembled.exclude,
+    rules: assembled.rules,
+    context: context.join("\n\n"),
     async ignored(paths) {
       if (paths.length === 0 || gitignores.length === 0) return new Set();
       const workTree = await mkdtemp(`${tmpdir()}/trunkr-policy-`);

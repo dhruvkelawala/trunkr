@@ -42,7 +42,7 @@ describe("the trunkr shim", () => {
 
   test("trunkr's own directory loads no .env and no bunfig.toml either", async () => {
     const copy = await tempDir();
-    for (const dir of ["bin", "src"]) await run(["cp", "-R", `${trunkrHome}/${dir}`, `${copy}/${dir}`], { cwd: copy });
+    for (const dir of ["bin", "src", "rules"]) await run(["cp", "-R", `${trunkrHome}/${dir}`, `${copy}/${dir}`], { cwd: copy });
     await run(["cp", `${trunkrHome}/package.json`, copy], { cwd: copy });
     const marker = `${await tempDir()}/preload-ran`;
     await plantRuntimeConfig(copy, marker);

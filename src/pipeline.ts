@@ -52,7 +52,7 @@ class DeadlineReached extends Error {
 async function review(change: Change, engine: Engine, config: PipelineConfig, signal: AbortSignal): Promise<Outcome> {
   const policy = await loadPolicy(change);
   const selection = await select(change, policy);
-  const rules = resolveRules(policy, selection);
+  const rules = await resolveRules(policy, selection);
   const prompt = renderPrompt(change, selection, rules);
   const report = parseReport(await engine.review({ prompt, schema: reportSchema, change }, signal));
   const { kept, dropped } = report.findings.length
