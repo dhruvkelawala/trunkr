@@ -1,4 +1,6 @@
+import { mkdir } from "node:fs/promises";
 import type { Forge, GitRemote, PullRequest, PullRequestHistory } from "../src/forge.ts";
+import { run, tempDir, testEnv } from "./support.ts";
 
 type Request = { method: string; path: string; authorization: string | null; query: string | null };
 
@@ -66,4 +68,46 @@ export function fakeForge(script: {
       return { url: script.remote, env: { ...script.env } };
     },
   };
+}
+
+/**
+ * A stand-in for github.com: `main` and a PR branch `feature`, each of which moves on after
+ * the review time 2026-11-12. It serves any commit by SHA, as GitHub does.
+ */
+export async function pastPullRequest(dir?: string) {
+  dir ??= `${await tempDir()}/remote`;
+  const at = (date: string) => ({ ...testEnv, GIT_AUTHOR_DATE: date, GIT_COMMITTER_DATE: date });
+  const sh = async (args: string[], date = "2026-11-10T10:00:00Z") => (await run(["git", ...args], { cwd: dir as string, env: at(date) })).stdout.trim();
+  const commit = async (file: string, date: string) => {
+    await Bun.write(`${dir}/${file}`, `${file}\n`);
+    await sh(["add", file], date);
+    await sh(["commit", "-q", "-m", file], date);
+    return sh(["rev-parse", "HEAD"], date);
+  };
+  await mkdir(dir, { recursive: true });
+  await run(["git", "init", "-q", "--initial-branch=main", dir], { cwd: "/", env: testEnv });
+  await sh(["config", "uploadpack.allowAnySHA1InWant", "true"]);
+  const base = await commit("base.txt", "2026-11-10T10:00:00Z");
+  await sh(["checkout", "-q", "-b", "feature"]);
+  const head = await commit("feature.txt", "2026-11-11T10:00:00Z");
+  const laterHead = await commit("later-feature.txt", "2026-11-14T10:00:00Z");
+  await sh(["checkout", "-q", "main"]);
+  const laterBase = await commit("later-base.txt", "2026-11-13T10:00:00Z");
+  const pull: PullRequest = {
+    title: "Current title",
+    body: "current body",
+    createdAt: "2026-11-11T09:00:00Z",
+    baseRefName: "main",
+    baseRefOid: laterBase,
+    headRefOid: laterHead,
+  };
+  const history: PullRequestHistory = {
+    edits: [
+      { at: "2026-11-13T10:00:00Z", text: "current body", deleted: false },
+      { at: "2026-11-11T09:00:00Z", text: "as opened", deleted: false },
+    ],
+    renames: [{ at: "2026-11-13T10:00:00Z", before: "First title", after: "Current title" }],
+    baseChanges: [],
+  };
+  return { dir, sh, commit, base, head, laterBase, laterHead, pull, history };
 }

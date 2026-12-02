@@ -1,19 +1,12 @@
 import { describe, expect, test } from "bun:test";
 import { writeFile } from "node:fs/promises";
-import { finding, makeRepo, report, run, tempDir, testEnv, trunkrHome, verdicts } from "./support.ts";
+import { makeRepo, run, savedReview, tempDir, testEnv, trunkrHome } from "./support.ts";
 
 /** A `.env` that would name a model, and a `bunfig.toml` whose preload would leave a marker file. */
 async function plantRuntimeConfig(dir: string, marker: string): Promise<void> {
   await writeFile(`${dir}/.env`, "TRUNKR_MODEL=from-dotenv\n");
   await writeFile(`${dir}/bunfig.toml`, 'preload = ["./preload.ts"]\n');
   await writeFile(`${dir}/preload.ts`, `await Bun.write(${JSON.stringify(marker)}, "preload ran");\n`);
-}
-
-async function savedReview(): Promise<string> {
-  const dir = await tempDir();
-  await writeFile(`${dir}/report.json`, report([finding({ title: "Counter overflows" })]));
-  await writeFile(`${dir}/verdicts.json`, verdicts([{}]));
-  return dir;
 }
 
 async function reviewFrom(shim: string, cwd: string) {
