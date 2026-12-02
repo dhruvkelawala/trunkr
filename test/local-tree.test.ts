@@ -280,6 +280,18 @@ describe("LocalTree", () => {
     });
   });
 
+  test("reads a relative core.excludesFile from the repository's top level", async () => {
+    const repo = await makeRepo();
+    await repo.git("config", "core.excludesFile", "tools/excludes");
+    await repo.write("tools/excludes", "excluded.ts\n");
+    await repo.write("excluded.ts", "excluded\n");
+    await repo.write("kept.ts", "kept\n");
+
+    await reviewSeeing(repo.dir, async (_git, change) => {
+      expect(change.paths.map(({ path }) => path).sort()).toEqual(["kept.ts", "tools/excludes"]);
+    });
+  });
+
   test("keeps untracked names with spaces, newlines, accents and leading dashes exactly", async () => {
     const repo = await makeRepo();
     const names = ["with space.ts", "new\nline.ts", "café.ts", "-dash.ts", "dir with space/-inner.ts"];
