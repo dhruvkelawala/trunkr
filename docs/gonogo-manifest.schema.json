@@ -1,0 +1,237 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "trunkr go/no-go gate manifest",
+  "type": "object",
+  "required": [
+    "version",
+    "frozenAt",
+    "prompts",
+    "settings",
+    "sources",
+    "snapshots"
+  ],
+  "properties": {
+    "version": {
+      "const": 1
+    },
+    "frozenAt": {
+      "type": "string"
+    },
+    "prompts": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "string",
+        "pattern": "^[0-9a-f]{64}$"
+      }
+    },
+    "settings": {
+      "type": "object",
+      "required": [
+        "model",
+        "effort",
+        "verifyEffort",
+        "url"
+      ],
+      "properties": {
+        "model": {
+          "type": "string"
+        },
+        "effort": {
+          "type": "string"
+        },
+        "verifyEffort": {
+          "type": "string"
+        },
+        "url": {
+          "type": "string"
+        }
+      }
+    },
+    "sources": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "snapshots": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "repo",
+          "pr",
+          "head",
+          "at",
+          "cohort",
+          "inferredBecause",
+          "base",
+          "text",
+          "codex"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "repo": {
+            "type": "string"
+          },
+          "pr": {
+            "type": "integer"
+          },
+          "head": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{40}$"
+          },
+          "at": {
+            "type": "string"
+          },
+          "cohort": {
+            "enum": [
+              "deciding",
+              "inferred",
+              "not-reviewed"
+            ]
+          },
+          "inferredBecause": {
+            "type": "array",
+            "items": {
+              "enum": [
+                "no-push-before",
+                "push-chain-gap",
+                "after-record",
+                "text-unavailable"
+              ]
+            }
+          },
+          "base": {
+            "type": "object",
+            "required": [
+              "sha",
+              "provenance",
+              "how"
+            ],
+            "properties": {
+              "sha": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "provenance": {
+                "enum": [
+                  "exact",
+                  "inferred"
+                ]
+              },
+              "how": {
+                "type": "string"
+              }
+            }
+          },
+          "text": {
+            "type": "object",
+            "required": [
+              "title",
+              "body",
+              "provenance",
+              "how"
+            ],
+            "properties": {
+              "title": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "body": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "provenance": {
+                "enum": [
+                  "exact",
+                  "unavailable"
+                ]
+              },
+              "how": {
+                "type": "string"
+              }
+            }
+          },
+          "codex": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "required": [
+              "reviewIds",
+              "posted",
+              "hasAnyFindings",
+              "findings"
+            ],
+            "properties": {
+              "reviewIds": {
+                "type": "array",
+                "items": {
+                  "type": "integer"
+                }
+              },
+              "posted": {
+                "type": "boolean"
+              },
+              "hasAnyFindings": {
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
+              "findings": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "id",
+                    "path",
+                    "startLine",
+                    "endLine",
+                    "title",
+                    "text"
+                  ],
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "path": {
+                      "type": "string"
+                    },
+                    "startLine": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
+                    },
+                    "endLine": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
+                    },
+                    "title": {
+                      "type": "string"
+                    },
+                    "text": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

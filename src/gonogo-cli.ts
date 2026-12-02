@@ -1,0 +1,444 @@
+// The go/no-go gate's command line. The manifest, replay runs, packet and report are private data
+// and stay in <dir>, which must be outside every git work tree; only counts are printed.
+//
+//   bun src/gonogo-cli.ts corpus <dir> --events <saved events dir> --repo <owner/name>...
+//   bun src/gonogo-cli.ts run <dir> --cohort <deciding|inferred|not-reviewed>... [--jobs <n>]
+//   bun src/gonogo-cli.ts packet <dir> --cohort <...>...
+//   bun src/gonogo-cli.ts score <dir> <answers.json>
+//
+// `run` needs TRUNKR_MODEL_KEY; the model, endpoint and efforts come from the frozen manifest.
+import { lstat, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { git } from "./git.ts";
+import { githubForge } from "./forge.ts";
+import {
+  completedReviews,
+  corpusSnapshots,
+  notReviewedSnapshot,
+  parseManifest,
+  type Cohort,
+  type CodexReview,
+  type GateSnapshot,
+  type Manifest,
+  type Push,
+  type Sourced,
+} from "./gonogo-corpus.ts";
+import { buildPacket, renderPage, toAnswers, type PacketModel, type PageAnswers } from "./gonogo-packet.ts";
+import { linesChanged, runFindings } from "./gonogo-runs.ts";
+import { score, shareGroups, candidatePairs, verdict, type TrunkrFinding } from "./gonogo-score.ts";
+import { prTextAt } from "./replay.ts";
+import { sha256 } from "./selector-gate.ts";
+
+const home = `${import.meta.dir}/..`;
+const codexBot = "chatgpt-codex-connector";
+const exists = (path: string) => lstat(path).then(() => true, () => false);
+const text = async (path: string) => new TextDecoder().decode(await readFile(path));
+const json = async <T>(path: string): Promise<T> => JSON.parse(await text(path)) as T;
+const print = (value: unknown) => process.stdout.write(`${JSON.stringify(value, null, 2)}\n`);
+
+function hostEnv(): Record<string, string> {
+  const env: Record<string, string> = {};
+  for (const [name, value] of Object.entries(process.env)) if (value !== undefined) env[name] = value;
+  return env;
+}
+
+async function gh(args: string[], cwd: string): Promise<unknown> {
+  const child = Bun.spawn(["gh", "api", ...args], { cwd, env: hostEnv(), stdin: "ignore", stdout: "pipe", stderr: "pipe" });
+  const [stdout, stderr, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
+  if (code !== 0) throw new Error(`gh api failed (${code}): ${stderr.trim().split("\n")[0]}`);
+  return JSON.parse(stdout) as unknown;
+}
+
+type PullNode = {
+  number: number;
+  createdAt: string;
+  mergedAt: string | null;
+  headRefOid: string;
+  reviews: { nodes: { author: { login: string } | null; databaseId: number; commit: { oid: string } | null; submittedAt: string }[] };
+  comments: { nodes: { id: string; author: { login: string } | null; body: string; createdAt: string; lastEditedAt: string | null }[] };
+};
+
+const PULLS = `query($owner: String!, $name: String!, $endCursor: String) {
+  repository(owner: $owner, name: $name) { pullRequests(first: 50, after: $endCursor, orderBy: {field: CREATED_AT, direction: DESC}) {
+    pageInfo { hasNextPage endCursor }
+    nodes { number createdAt mergedAt headRefOid
+      reviews(first: 100) { nodes { author { login } databaseId commit { oid } submittedAt } }
+      comments(first: 100) { nodes { id author { login } body createdAt lastEditedAt } } }
+  } }
+}`;
+
+const EDITS = `query($id: ID!, $endCursor: String) {
+  node(id: $id) { ... on IssueComment { userContentEdits(first: 100, after: $endCursor) {
+    pageInfo { hasNextPage endCursor } nodes { editedAt diff } } } }
+}`;
+
+const summaryMarker = "<!-- codex-pull-request-review-summary -->";
+
+/** Every saved event file listed in SHA256SUMS, checked against its checksum. */
+async function savedEvents(dir: string): Promise<Map<string, { type: string; created_at: string; payload: Record<string, unknown> }[]>> {
+  const sums = (await text(`${dir}/SHA256SUMS`)).trim().split("\n");
+  const byRepo = new Map<string, { type: string; created_at: string; payload: Record<string, unknown> }[]>();
+  for (const line of sums) {
+    const [sum, file] = line.split(/\s+\*?/);
+    if (!sum || !file) continue;
+    const bytes = await readFile(`${dir}/${file}`);
+    if (sha256(bytes) !== sum) throw new Error(`saved event file ${file} doesn't match SHA256SUMS`);
+    const repo = file.split("-events-")[0] as string;
+    byRepo.set(repo, [...(byRepo.get(repo) ?? []), ...(JSON.parse(new TextDecoder().decode(bytes)) as never[])]);
+  }
+  return byRepo;
+}
+
+async function promptHashes(): Promise<Record<string, string>> {
+  const hashes: Record<string, string> = {};
+  for (const name of (await readdir(`${home}/prompts`)).sort()) hashes[name] = sha256(await readFile(`${home}/prompts/${name}`));
+  return hashes;
+}
+
+function gateText(title: { value: string | null; provenance: string; how: string }, body: { value: string | null; provenance: string; how: string }): Sourced {
+  const exact = title.provenance === "exact" && body.provenance === "exact";
+  return { title: title.value, body: body.value, provenance: exact ? "exact" : "unavailable", how: `title: ${title.how}; description: ${body.how}` };
+}
+
+async function buildCorpus(dir: string, eventsDir: string, repos: string[], notReviewedPerRepo: number): Promise<Manifest> {
+  const settings = {
+    model: process.env.TRUNKR_MODEL ?? "",
+    url: process.env.TRUNKR_MODEL_URL ?? "",
+    effort: process.env.TRUNKR_EFFORT || "xhigh",
+    verifyEffort: process.env.TRUNKR_VERIFY_EFFORT || "medium",
+  };
+  if (!settings.model || !settings.url) throw new Error("set TRUNKR_MODEL and TRUNKR_MODEL_URL to the production settings");
+  if (!repos.length) throw new Error("name each repository with --repo <owner/name>");
+  const events = await savedEvents(eventsDir);
+  const forge = githubForge({ token: await githubToken() });
+  const snapshots: GateSnapshot[] = [];
+  for (const repo of repos) {
+    const [owner, name] = repo.split("/") as [string, string];
+    const repoEvents = events.get(name) ?? [];
+    const pushes: Push[] = repoEvents
+      .filter((event) => event.type === "PushEvent" && event.payload.ref === "refs/heads/main")
+      .map((event) => ({ at: event.created_at, before: event.payload.before as string, head: event.payload.head as string }));
+    if (!pushes.length) throw new Error(`no saved pushes to main for ${repo}; the saved events are named <repo>-events-*.json`);
+    const recordEnd = repoEvents.map((event) => event.created_at).sort().at(-1) as string;
+    const pages = (await gh(["graphql", "--paginate", "--slurp", "-f", `owner=${owner}`, "-f", `name=${name}`, "-f", `query=${PULLS}`], dir)) as {
+      data: { repository: { pullRequests: { nodes: PullNode[] } } };
+    }[];
+    const pulls = pages.flatMap((page) => page.data.repository.pullRequests.nodes);
+    const notReviewed: PullNode[] = [];
+    for (const pull of pulls) {
+      const reviews = pull.reviews.nodes.filter((review) => review.author?.login === codexBot && review.commit);
+      const summary = pull.comments.nodes.find((comment) => comment.author?.login === codexBot && comment.body.includes(summaryMarker));
+      if (!reviews.length && !summary) {
+        if (pull.mergedAt) notReviewed.push(pull);
+        continue;
+      }
+      const comments = (await gh(["--paginate", "--slurp", `repos/${repo}/pulls/${pull.number}/comments?per_page=100`], dir)) as {
+        user: { login: string } | null;
+        pull_request_review_id: number | null;
+        path: string;
+        original_line: number | null;
+        original_start_line: number | null;
+        body: string;
+      }[][];
+      const codexReviews: CodexReview[] = reviews.map((review) => ({
+        id: review.databaseId,
+        commit: review.commit?.oid as string,
+        at: review.submittedAt,
+        comments: comments
+          .flat()
+          .filter((comment) => comment.user?.login === `${codexBot}[bot]` && comment.pull_request_review_id === review.databaseId)
+          .map((comment) => ({ path: comment.path, line: comment.original_line, startLine: comment.original_start_line, body: comment.body })),
+      }));
+      const versions = summary ? [{ at: summary.lastEditedAt ?? summary.createdAt, body: summary.body }] : [];
+      if (summary) {
+        const edits = (await gh(["graphql", "--paginate", "--slurp", "-f", `id=${summary.id}`, "-f", `query=${EDITS}`], dir)) as {
+          data: { node: { userContentEdits: { nodes: { editedAt: string; diff: string | null }[] } } };
+        }[];
+        for (const edit of edits.flatMap((page) => page.data.node.userContentEdits.nodes)) if (edit.diff) versions.push({ at: edit.editedAt, body: edit.diff });
+      }
+      const [pr, history] = await Promise.all([forge.getPullRequest(repo, pull.number), forge.pullRequestHistory(repo, pull.number)]);
+      snapshots.push(
+        ...corpusSnapshots({
+          repo,
+          pr: pull.number,
+          reviews: codexReviews,
+          completed: completedReviews(versions),
+          pushes,
+          recordEnd,
+          textAt: (at) => {
+            const { title, body } = prTextAt(pr, history, at);
+            return gateText(title, body);
+          },
+        }),
+      );
+    }
+    for (const pull of notReviewed.sort((a, b) => Date.parse(b.mergedAt as string) - Date.parse(a.mergedAt as string)).slice(0, notReviewedPerRepo)) {
+      // Just before the merge, so the inferred base doesn't already hold the head.
+      const at = new Date(Date.parse(pull.mergedAt as string) - 1000).toISOString();
+      const [pr, history] = await Promise.all([forge.getPullRequest(repo, pull.number), forge.pullRequestHistory(repo, pull.number)]);
+      const { title, body } = prTextAt(pr, history, at);
+      snapshots.push(notReviewedSnapshot(repo, pull.number, pull.headRefOid, at, gateText(title, body)));
+    }
+  }
+  return {
+    version: 1,
+    frozenAt: new Date().toISOString(),
+    prompts: await promptHashes(),
+    settings,
+    sources: [
+      `saved events: ${eventsDir} (checked against SHA256SUMS)`,
+      ...repos.map((repo) => `${repo}: every commit Codex reviewed (posted reviews, and completed reviews in the summary comment's edit history), and the ${notReviewedPerRepo} newest merged PRs Codex didn't review`),
+    ],
+    snapshots,
+  };
+}
+
+async function githubToken(): Promise<string | null> {
+  const child = Bun.spawn(["gh", "auth", "token"], { cwd: home, env: hostEnv(), stdin: "ignore", stdout: "pipe", stderr: "pipe" });
+  const [out, code] = await Promise.all([new Response(child.stdout).text(), child.exited]);
+  return code === 0 && out.trim() ? out.trim() : null;
+}
+
+/** Counts that describe the corpus without naming anything in it. */
+function corpusCounts(manifest: Manifest) {
+  const count = (filter: (snapshot: GateSnapshot) => boolean) => manifest.snapshots.filter(filter).length;
+  const reasons: Record<string, number> = {};
+  for (const snapshot of manifest.snapshots) for (const reason of snapshot.inferredBecause) reasons[reason] = (reasons[reason] ?? 0) + 1;
+  return {
+    snapshots: manifest.snapshots.length,
+    deciding: count((snapshot) => snapshot.cohort === "deciding"),
+    decidingNothingPosted: count((snapshot) => snapshot.cohort === "deciding" && snapshot.codex?.posted === false),
+    decidingNothingPostedFlaggedFindings: count((snapshot) => snapshot.cohort === "deciding" && snapshot.codex?.posted === false && snapshot.codex.hasAnyFindings !== false),
+    inferred: count((snapshot) => snapshot.cohort === "inferred"),
+    inferredNothingPosted: count((snapshot) => snapshot.cohort === "inferred" && snapshot.codex?.posted === false),
+    notReviewed: count((snapshot) => snapshot.cohort === "not-reviewed"),
+    inferredBecause: reasons,
+    codexFindings: manifest.snapshots.reduce((sum, snapshot) => sum + (snapshot.codex?.findings.length ?? 0), 0),
+  };
+}
+
+/** The frozen manifest, refused when it or the production prompts changed since it was frozen. */
+async function frozenManifest(dir: string): Promise<Manifest> {
+  const manifestText = await text(`${dir}/manifest.json`);
+  const frozen = (await text(`${dir}/manifest.json.sha256`)).split(/\s/)[0];
+  if (sha256(manifestText) !== frozen) throw new Error("manifest.json doesn't match manifest.json.sha256; the corpus changed after it was frozen");
+  const manifest = parseManifest(manifestText);
+  if (JSON.stringify(await promptHashes()) !== JSON.stringify(manifest.prompts)) throw new Error("prompts/ changed since the corpus was frozen");
+  return manifest;
+}
+
+const runDir = (dir: string, snapshot: GateSnapshot, run: 1 | 2) => `${dir}/runs/${snapshot.id}/run${run}`;
+
+async function replayOnce(dir: string, manifest: Manifest, snapshot: GateSnapshot, run: 1 | 2, key: string, secrets: string[]): Promise<{ status: string }> {
+  const out = runDir(dir, snapshot, run);
+  await rm(out, { recursive: true, force: true });
+  await mkdir(`${out}/tmp`, { recursive: true });
+  const args = ["replay", snapshot.repo, String(snapshot.pr), "--head", snapshot.head, "--at", snapshot.at, "--out", `${out}/out`];
+  if (snapshot.base.provenance === "exact" && snapshot.base.sha) args.push("--base", snapshot.base.sha);
+  const env = {
+    ...hostEnv(),
+    TMPDIR: `${out}/tmp`,
+    TRUNKR_MODEL_KEY: key,
+    TRUNKR_MODEL: manifest.settings.model,
+    TRUNKR_MODEL_URL: manifest.settings.url,
+    TRUNKR_EFFORT: manifest.settings.effort,
+    TRUNKR_VERIFY_EFFORT: manifest.settings.verifyEffort,
+  };
+  const started = Date.now();
+  const child = Bun.spawn([`${home}/bin/trunkr`, ...args], { cwd: out, env, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
+  const [stdout, stderr, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
+  await writeFile(`${out}/replay.txt`, `${stdout}${stderr}`);
+  await rm(`${out}/tmp`, { recursive: true, force: true });
+  const report = (await exists(`${out}/out/report.json`)) ? await json<{ status: string }>(`${out}/out/report.json`) : null;
+  for (const file of ["replay.txt", "out/report.json", "out/summary.md"]) {
+    const written = (await exists(`${out}/${file}`)) ? await text(`${out}/${file}`) : "";
+    if (secrets.some((secret) => written.includes(secret))) {
+      await rm(out, { recursive: true, force: true });
+      throw new Error("a replay output held the model key or the GitHub token; it was deleted and the run stopped");
+    }
+  }
+  // The report decides, as it does when the runs are scored; the exit code is kept beside it.
+  const status = report?.status ?? "failed";
+  await writeFile(`${out}/done.json`, `${JSON.stringify({ status, exit: code, seconds: Math.round((Date.now() - started) / 1000) })}\n`);
+  return { status };
+}
+
+async function runGate(dir: string, cohorts: Cohort[], jobs: number): Promise<void> {
+  const key = process.env.TRUNKR_MODEL_KEY;
+  if (!key) throw new Error("TRUNKR_MODEL_KEY is not set");
+  const manifest = await frozenManifest(dir);
+  const secrets = [key, await githubToken()].filter((secret): secret is string => !!secret);
+  const tasks: { snapshot: GateSnapshot; run: 1 | 2 }[] = [];
+  for (const snapshot of manifest.snapshots.filter(({ cohort }) => cohorts.includes(cohort))) {
+    for (const run of [1, 2] as const) if (!(await exists(`${runDir(dir, snapshot, run)}/done.json`))) tasks.push({ snapshot, run });
+  }
+  let next = 0;
+  let finished = 0;
+  const statuses: Record<string, number> = {};
+  const worker = async () => {
+    while (next < tasks.length) {
+      const task = tasks[next++] as (typeof tasks)[number];
+      const { status } = await replayOnce(dir, manifest, task.snapshot, task.run, key, secrets);
+      statuses[status] = (statuses[status] ?? 0) + 1;
+      process.stderr.write(`\r${++finished}/${tasks.length} replays`);
+    }
+  };
+  await Promise.all(Array.from({ length: jobs }, worker));
+  process.stderr.write("\n");
+  print({ replaysRun: tasks.length, statuses });
+}
+
+async function collectRuns(dir: string, manifest: Manifest, cohorts: Cohort[]) {
+  const replayed = manifest.snapshots.filter(({ cohort }) => cohorts.includes(cohort));
+  const trunkr: TrunkrFinding[] = [];
+  const failed: { snapshot: string; run: 1 | 2 }[] = [];
+  for (const snapshot of replayed) {
+    for (const run of [1, 2] as const) {
+      const out = runDir(dir, snapshot, run);
+      if (!(await exists(`${out}/done.json`))) throw new Error(`run ${run} of a ${snapshot.cohort} snapshot hasn't been made; finish \`run\` first`);
+      const report = (await exists(`${out}/out/report.json`)) ? await json<never>(`${out}/out/report.json`) : null;
+      const result = runFindings(snapshot.id, run, report);
+      if (result.failed) failed.push({ snapshot: snapshot.id, run });
+      trunkr.push(...result.findings);
+    }
+  }
+  return { replayed: replayed.map(({ id }) => id), trunkr, failed };
+}
+
+async function makePacket(dir: string, cohorts: Cohort[]): Promise<void> {
+  const packetDir = `${dir}/packet`;
+  if (await exists(`${packetDir}/model.json`)) throw new Error(`${packetDir}/model.json exists; a new packet would orphan answers made on it. Move it away first`);
+  const manifest = await frozenManifest(dir);
+  const runs = await collectRuns(dir, manifest, cohorts);
+  const { model, page } = buildPacket({ snapshots: manifest.snapshots, ...runs });
+  await mkdir(packetDir, { recursive: true });
+  await writeFile(`${packetDir}/model.json`, `${JSON.stringify(model, null, 2)}\n`);
+  await writeFile(`${packetDir}/labelling.html`, renderPage(page));
+  const tools = Object.values(model.items);
+  print({
+    replayedSnapshots: runs.replayed.length,
+    failedReplays: runs.failed.length,
+    trunkrFindings: runs.trunkr.length,
+    codexFindingsLabelled: page.items.filter((item) => item.label && model.items[item.id]?.tool === "codex").length,
+    codexFindingsShownForMatching: tools.filter((tool) => tool.tool === "codex").length,
+    candidatePairs: Object.keys(model.pairs).length,
+    sharedCandidates: page.pairs.filter((pair) => pair.merge).length,
+    earlierQuestions: page.earlier.length,
+  });
+}
+
+/** Whether each finding's lines changed by the PR's current head: context only. */
+async function actedOn(dir: string, model: PacketModel, groups: Map<string, string>) {
+  const byId = new Map(model.snapshots.map((snapshot) => [snapshot.id, snapshot]));
+  const finalHead = new Map<string, string>();
+  const changed = async (repo: string, pr: number, head: string, path: string, start: number | null, end: number | null): Promise<boolean | null> => {
+    if (start === null) return null;
+    const store = `${dir}/stores/${repo.replace("/", "__")}.git`;
+    if (!(await exists(store))) await git(["init", "-q", "--bare", store], { cwd: dir });
+    const prKey = `${repo}#${pr}`;
+    if (!finalHead.has(prKey)) finalHead.set(prKey, ((await gh([`repos/${repo}/pulls/${pr}`], dir)) as { head: { sha: string } }).head.sha);
+    const last = finalHead.get(prKey) as string;
+    const env = { GIT_DIR: store };
+    const auth = ["-c", "credential.helper=", "-c", "credential.helper=!gh auth git-credential"];
+    for (const sha of [head, last]) {
+      const have = await git(["cat-file", "-e", `${sha}^{commit}`], { cwd: dir, env }).then(() => true, () => false);
+      if (!have) await git([...auth, "fetch", "-q", "--no-tags", `https://github.com/${repo}.git`, sha], { cwd: dir, env }).catch(() => {});
+    }
+    try {
+      return linesChanged(await git(["diff", "-U0", head, last, "--", path], { cwd: dir, env }), start, end ?? start);
+    } catch {
+      return null;
+    }
+  };
+  const tally = { trunkr: { checked: 0, actedOn: 0 }, codex: { checked: 0, actedOn: 0 } };
+  // A shared group is acted on when any of its findings' lines changed.
+  const byGroup = new Map<string, boolean>();
+  for (const finding of model.trunkr) {
+    const snapshot = byId.get(finding.snapshot) as GateSnapshot;
+    const result = await changed(snapshot.repo, snapshot.pr, snapshot.head, finding.path, finding.startLine, finding.endLine);
+    if (result === null) continue;
+    const group = groups.get(finding.id) as string;
+    byGroup.set(group, (byGroup.get(group) ?? false) || result);
+  }
+  tally.trunkr = { checked: byGroup.size, actedOn: [...byGroup.values()].filter(Boolean).length };
+  const replayed = new Set(model.replayed);
+  for (const snapshot of model.snapshots.filter(({ id }) => replayed.has(id))) {
+    for (const finding of snapshot.codex?.findings ?? []) {
+      const result = await changed(snapshot.repo, snapshot.pr, snapshot.head, finding.path, finding.startLine, finding.endLine);
+      if (result === null) continue;
+      tally.codex.checked += 1;
+      if (result) tally.codex.actedOn += 1;
+    }
+  }
+  return tally;
+}
+
+async function scoreGate(dir: string, answersPath: string): Promise<void> {
+  const manifest = await frozenManifest(dir);
+  const model = await json<PacketModel>(`${dir}/packet/model.json`);
+  const answers = toAnswers(model, await json<PageAnswers>(answersPath));
+  const result = score({ snapshots: model.snapshots, replayed: model.replayed, trunkr: model.trunkr, failed: model.failed, answers });
+  const deciding = result.cohorts.deciding;
+  const groups = shareGroups(model.trunkr, candidatePairs(model.snapshots, model.trunkr), answers.pairs);
+  const complete = !result.missing.pairs && !result.missing.labels && !result.missing.earlier;
+  const report = {
+    scoredAt: new Date().toISOString(),
+    manifestSha256: sha256(await text(`${dir}/manifest.json`)),
+    corpus: corpusCounts(manifest),
+    missing: result.missing,
+    verdict: !complete ? "incomplete" : deciding ? verdict(deciding) : "inconclusive",
+    failedReplays: result.failed,
+    cohorts: result.cohorts,
+    actedOn: complete ? await actedOn(dir, model, groups) : null,
+    notes: [
+      "The deciding cohort holds only snapshots whose base an unbroken chain of saved pushes proves and whose PR text is exact.",
+      "Unsure labels count as not real in the noise rates and the pass rule.",
+      "Earlier than Codex and acted on are context only, outside the pass rule.",
+    ],
+  };
+  await writeFile(`${dir}/report.json`, `${JSON.stringify(report, null, 2)}\n`);
+  print(report);
+}
+
+/** Every value given for `--name` in `args`. */
+const values = (args: string[], name: string) => args.flatMap((arg, index) => (arg === name && args[index + 1] !== undefined ? [args[index + 1] as string] : []));
+
+function usage(message: string): never {
+  process.stderr.write(
+    `${message}\nusage: gonogo-cli.ts corpus <dir> --events <dir> --repo <owner/name>...\n       gonogo-cli.ts run <dir> --cohort <name>... [--jobs <n>]\n       gonogo-cli.ts packet <dir> --cohort <name>...\n       gonogo-cli.ts score <dir> <answers.json>\n`,
+  );
+  process.exit(2);
+}
+
+const cohortsFrom = (args: string[]): Cohort[] => {
+  const cohorts = values(args, "--cohort");
+  if (!cohorts.length || cohorts.some((cohort) => !["deciding", "inferred", "not-reviewed"].includes(cohort))) usage("name each --cohort: deciding, inferred or not-reviewed");
+  return cohorts as Cohort[];
+};
+
+const [command, dir, ...rest] = process.argv.slice(2);
+if (!["corpus", "run", "packet", "score"].includes(command ?? "")) usage(`unknown command ${command ?? ""}`);
+if (!dir?.startsWith("/")) usage("the gate directory must be an absolute path");
+const insideRepo = await mkdir(dir, { recursive: true })
+  .then(() => git(["rev-parse", "--is-inside-work-tree"], { cwd: dir }))
+  .then(() => true, () => false);
+if (insideRepo) usage(`${dir} is inside a git work tree; keep the gate's data outside every repository`);
+if (command === "corpus") {
+  if (await exists(`${dir}/manifest.json`)) usage(`${dir}/manifest.json is frozen; move it away to build a new corpus`);
+  const [events] = values(rest, "--events");
+  if (!events) usage("corpus needs --events <dir>");
+  const manifest = await buildCorpus(dir, events, values(rest, "--repo"), 5);
+  const manifestText = `${JSON.stringify(manifest, null, 2)}\n`;
+  await writeFile(`${dir}/manifest.json`, manifestText);
+  await writeFile(`${dir}/manifest.json.sha256`, `${sha256(manifestText)}  manifest.json\n`);
+  print({ ...corpusCounts(manifest), manifestSha256: sha256(manifestText) });
+} else if (command === "run") {
+  const jobs = values(rest, "--jobs")[0] ?? "2";
+  if (!/^[1-9][0-9]*$/.test(jobs)) usage("--jobs must be a positive whole number");
+  await runGate(dir, cohortsFrom(rest), Number(jobs));
+} else if (command === "packet") {
+  await makePacket(dir, cohortsFrom(rest));
+} else {
+  const [answers] = rest;
+  if (!answers) usage("score needs the answers file");
+  await scoreGate(dir, answers);
+}

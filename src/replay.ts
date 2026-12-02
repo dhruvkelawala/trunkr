@@ -54,6 +54,12 @@ function bodyAt(pr: PullRequest, edits: Edit[], at: string, opened: boolean): So
   return { value: version?.text ?? null, provenance: "exact", how: "description edit history" };
 }
 
+/** The PR's title and description as they were at `at`, each with where it came from. */
+export function prTextAt(pr: PullRequest, history: PullRequestHistory, at: string): { title: Sourced<string>; body: Sourced<string> } {
+  const opened = time(pr.createdAt) <= time(at);
+  return { title: titleAt(pr, history, at, opened), body: bodyAt(pr, history.edits, at, opened) };
+}
+
 function promptText(title: Sourced<string>, body: Sourced<string>): Change["text"] {
   const parts = [
     ...(title.value !== null ? [`Title: ${title.value}`] : []),
@@ -179,9 +185,7 @@ export function replay(options: ReplayOptions): ChangeSource {
     await rm(historyDir, { recursive: true, force: true });
 
     const mergeBase = await inRepo(storeDir, ["merge-base", baseSha, head]);
-    const opened = time(pull.createdAt) <= time(when);
-    const title = titleAt(pull, history, when, opened);
-    const body = bodyAt(pull, history.edits, when, opened);
+    const { title, body } = prTextAt(pull, history, when);
     const caller = "named by the caller";
     const snapshot: Snapshot = {
       repo: { value: repo, provenance: "exact", how: caller },
