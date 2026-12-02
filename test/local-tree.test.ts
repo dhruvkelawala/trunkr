@@ -182,6 +182,49 @@ describe("LocalTree", () => {
     expect(await snapshotDir(`${repo.dir}/.git`)).toEqual(before);
   });
 
+  test("a change's own .gitignore edits neither hide its untracked files nor lift origin/main's rules", async () => {
+    const repo = await makeRepo({ "src/app.ts": "export const a = 1;\n", ".gitignore": "*.log\n" });
+    await repo.write(".gitignore", "!*.log\nsrc/\n");
+    await repo.write("src/hidden.ts", "hidden\n");
+    await repo.write("lib/.gitignore", "*\n");
+    await repo.write("lib/self.ts", "self\n");
+    await repo.write("debug.log", "log\n");
+
+    await reviewSeeing(repo.dir, async (_git, change) => {
+      expect(change.paths.map(({ path }) => path).sort()).toEqual([".gitignore", "lib/.gitignore", "lib/self.ts", "src/hidden.ts"]);
+    });
+  });
+
+  test("never reads an ignored folder and leaves out nested repos", async () => {
+    const repo = await makeRepo({ "src/app.ts": "export const a = 1;\n", ".gitignore": "node_modules/\n" });
+    await repo.write("node_modules/pkg/index.js", "dep\n");
+    await run(["chmod", "000", "node_modules/pkg"], { cwd: repo.dir });
+    const nested = repoAt(`${repo.dir}/tools/inner`);
+    await run(["git", "init", "-q", nested.dir], { cwd: repo.dir });
+    await nested.write("inner.ts", "inner\n");
+    await repo.write("tools/outer.ts", "outer\n");
+
+    try {
+      const { result } = await reviewSeeing(repo.dir, async (_git, change) => {
+        expect(change.paths.map(({ path }) => path)).toEqual(["tools/outer.ts"]);
+      });
+      expect(result.status).toBe("complete");
+    } finally {
+      await run(["chmod", "755", "node_modules/pkg"], { cwd: repo.dir });
+    }
+  });
+
+  test("keeps untracked names with spaces, newlines, accents and leading dashes exactly", async () => {
+    const repo = await makeRepo();
+    const names = ["with space.ts", "new\nline.ts", "café.ts", "-dash.ts", "dir with space/-inner.ts"];
+    for (const name of names) await repo.write(name, `${name}\n`);
+
+    await reviewSeeing(repo.dir, async (git, change) => {
+      expect(change.paths.map(({ path }) => path).sort()).toEqual([...names].sort());
+      expect(await git("cat-file", "blob", `${change.head}:café.ts`)).toBe("café.ts\n");
+    });
+  });
+
   test("ignores the user's global git config and inherited GIT_* variables", async () => {
     const repo = await makeRepo();
     await repo.write("src/app.ts", "export const a = 5;\n");
