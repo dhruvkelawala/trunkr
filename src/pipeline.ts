@@ -73,6 +73,7 @@ async function review(change: Change, engine: Engine, config: PipelineConfig, si
       leftOut: selection.leftOut,
     },
     snapshot: change.snapshot ?? null,
+    usage: engine.usage?.() ?? [],
   };
 }
 
@@ -121,6 +122,7 @@ async function run(source: ChangeSource, config: PipelineConfig, engine: Engine,
       coverage: null,
       selection: null,
       snapshot: (change as Change | null)?.snapshot ?? null,
+      usage: engine.usage?.() ?? [],
     };
   } finally {
     work.abort();

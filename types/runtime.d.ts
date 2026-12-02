@@ -7,13 +7,23 @@ interface ReadableStream {
 declare class Blob {
   constructor(parts: (string | Uint8Array)[]);
 }
+declare class Headers {
+  get(name: string): string | null;
+}
 declare class Response {
-  constructor(body: ReadableStream | string, init?: { status?: number });
+  constructor(body: ReadableStream | string, init?: { status?: number; headers?: Record<string, string> });
+  static json(body: unknown, init?: { status?: number }): Response;
   readonly ok: boolean;
   readonly status: number;
+  readonly headers: Headers;
   bytes(): Promise<Uint8Array>;
   text(): Promise<string>;
   json(): Promise<unknown>;
+}
+declare class Request {
+  readonly url: string;
+  readonly headers: Headers;
+  json(): Promise<any>;
 }
 declare class URL {
   constructor(url: string);
@@ -72,10 +82,12 @@ declare module "node:fs/promises" {
     name: string;
     parentPath: string;
     isFile(): boolean;
+    isDirectory(): boolean;
+    isSymbolicLink(): boolean;
   }
   export function lstat(path: string): Promise<Stats>;
+  export function readdir(path: string, options: { recursive?: true; withFileTypes: true }): Promise<Dirent[]>;
   export function readdir(path: string): Promise<string[]>;
-  export function readdir(path: string, options: { recursive: true; withFileTypes: true }): Promise<Dirent[]>;
   export function readFile(path: string): Promise<Uint8Array>;
   export function writeFile(path: string, data: string | Uint8Array, options?: { flag: "wx" }): Promise<void>;
   export function readlink(path: string): Promise<string>;

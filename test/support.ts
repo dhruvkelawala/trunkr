@@ -227,3 +227,34 @@ export const launchOptions = (overrides: Partial<LaunchOptions> & { runDir: stri
 });
 
 export const dummyKey = "trunkr-dummy-key-0123456789";
+
+export type EndpointRequest = { path: string; authorization: string | null; body: Record<string, unknown> };
+
+/**
+ * A local stand-in for a Responses API endpoint. Streaming requests (Codex) get the reply as
+ * server-sent events; others (preflight) get one JSON response. `reply` may return a Response.
+ */
+export function responsesEndpoint(reply: (request: EndpointRequest) => string | Response = () => report([])) {
+  const requests: EndpointRequest[] = [];
+  const usage = { input_tokens: 111, input_tokens_details: { cached_tokens: 7 }, output_tokens: 22, output_tokens_details: { reasoning_tokens: 3 }, total_tokens: 133 };
+  const server = Bun.serve({
+    port: 0,
+    async fetch(incoming) {
+      const request = { path: new URL(incoming.url).pathname, authorization: incoming.headers.get("authorization"), body: await incoming.json() };
+      requests.push(request);
+      const answer = reply(request);
+      if (typeof answer !== "string") return answer;
+      const message = { type: "message", role: "assistant", id: "msg_1", status: "completed", content: [{ type: "output_text", text: answer }] };
+      if (!request.body.stream) return Response.json({ id: "resp_1", status: "completed", output: [message], usage });
+      const events = [
+        { type: "response.created", response: { id: "resp_1" } },
+        { type: "response.output_item.done", item: message },
+        { type: "response.completed", response: { id: "resp_1", usage } },
+      ];
+      return new Response(events.map((event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join(""), {
+        headers: { "content-type": "text/event-stream" },
+      });
+    },
+  });
+  return { url: `http://127.0.0.1:${server.port}/v1`, requests, stop: () => server.stop(true) };
+}

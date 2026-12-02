@@ -9,6 +9,7 @@ declare module "bun:test" {
     toContain(expected: unknown): void;
     toMatch(expected: string | RegExp): void;
     toBeGreaterThan(expected: number): void;
+    toMatchObject(expected: object): void;
   }
   export function describe(name: string, body: () => void): void;
   export function test(name: string, body: () => void | Promise<void>): void;
@@ -35,6 +36,10 @@ declare const Bun: {
   write(path: string, data: string): Promise<number>;
   sleep(ms: number): Promise<void>;
   which(command: string): string | null;
+  serve(options: { port: number; hostname?: string; fetch(request: Request): Response | Promise<Response> }): {
+    readonly port: number;
+    stop(force?: boolean): void;
+  };
   spawn(
     cmd: string[],
     options: {

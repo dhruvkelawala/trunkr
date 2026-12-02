@@ -1,5 +1,6 @@
 import { displayName } from "./brand.ts";
 import type { ChangedPath, Snapshot, Sourced } from "./change.ts";
+import type { PassUsage } from "./engine.ts";
 import type { Finding, Report } from "./report.ts";
 import type { LeftOut } from "./select.ts";
 
@@ -17,6 +18,7 @@ export type Outcome = {
   selection: { selected: Pick<ChangedPath, "path" | "status" | "from">[]; leftOut: LeftOut[] } | null;
   /** Where a replay's inputs came from; null for other sources. */
   snapshot: Snapshot | null;
+  usage: PassUsage[];
 };
 
 /** What every sink receives: the outcome as data, and the summary people read. */
@@ -67,6 +69,9 @@ export function format(outcome: Outcome): Formatted {
   if (outcome.coverage) {
     const { reviewed_files, selected_files, all_changed_files, status } = outcome.coverage;
     lines.push(`- Coverage: ${reviewed_files} of ${selected_files} selected files reviewed (${all_changed_files} changed), ${status}`);
+  }
+  for (const pass of outcome.usage) {
+    lines.push(`- Tokens, ${pass.pass}: ${pass.input_tokens} in (${pass.cached_input_tokens} cached), ${pass.output_tokens} out (${pass.reasoning_output_tokens} reasoning)`);
   }
   if (outcome.status === "complete") {
     lines.push(`- Findings: ${outcome.findings.length} (${outcome.dropped} dropped by verify)`, "");

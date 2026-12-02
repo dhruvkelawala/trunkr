@@ -3,12 +3,23 @@ import type { Finding } from "./report.ts";
 
 export type Preflight = { ok: true } | { ok: false; reason: string };
 
+/** Tokens one model session used, as the engine reported them. */
+export type PassUsage = {
+  pass: "review" | "verify";
+  input_tokens: number;
+  cached_input_tokens: number;
+  output_tokens: number;
+  reasoning_output_tokens: number;
+};
+
 /** The model runner. Each call returns the session's final message as text; the pipeline parses it. */
 export interface Engine {
   readonly name: string;
   preflight(signal: AbortSignal): Promise<Preflight>;
   review(input: { prompt: string; schema: object; change: Change }, signal: AbortSignal): Promise<string>;
   verify(input: { findings: Finding[]; schema: object; change: Change }, signal: AbortSignal): Promise<string>;
+  /** Token usage of every session so far, for engines that report it. */
+  usage?(): PassUsage[];
 }
 
 /** The engine until one is configured: preflight refuses, so the run fails soft. */
