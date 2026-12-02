@@ -1,0 +1,5 @@
+MEDIUM page.ts:3 Pagination no longer enforces the documented 100-item limit
+  Page index 0 returns 150 items despite the documented limit, and page index 1 starts at offset 150 instead of 100. A caller resuming with an existing page index and the same requested size can skip items.
+1 finding.
+Report: /home/omus/.cache/trunkr/real7/out/report.json
+Summary: /home/omus/.cache/trunkr/real7/out/summary.md
