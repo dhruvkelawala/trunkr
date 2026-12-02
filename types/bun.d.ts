@@ -24,6 +24,7 @@ declare namespace Bun {
 declare const Bun: {
   file(path: string): Bun.BunFile;
   write(path: string, data: string): Promise<number>;
+  sleep(ms: number): Promise<void>;
   spawn(
     cmd: string[],
     options: {

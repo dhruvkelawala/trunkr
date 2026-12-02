@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { readdir } from "node:fs/promises";
 import type { Engine } from "../src/engine.ts";
 import { localTree } from "../src/local-tree.ts";
 import { Pipeline } from "../src/pipeline.ts";
@@ -76,7 +77,8 @@ describe("the fail-soft guard", () => {
       for (const leak of leaks) {
         for (const text of [result.warning ?? "", reportJson, summary, printed]) expect(text).not.toContain(leak);
       }
-      expect(await Bun.file(`${runDir}/git/HEAD`).exists()).toBe(false);
+      await Bun.sleep(1000);
+      expect(await readdir(runDir, { recursive: true, withFileTypes: true })).toEqual([]);
     });
   }
 });

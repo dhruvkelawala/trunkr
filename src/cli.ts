@@ -1,4 +1,4 @@
-import { mkdtemp } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { displayName } from "./brand.ts";
 import { noEngine, savedReportEngine } from "./engine.ts";
@@ -44,6 +44,7 @@ async function main(args: string[]): Promise<number> {
     terminalSink(outDir),
     systemClock,
   );
+  if (options.out) await rm(runDir, { recursive: true, force: true });
   if (result.warning) process.stderr.write(`${displayName}: warning: ${result.warning}\n`);
   return result.exitCode;
 }
