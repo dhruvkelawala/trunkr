@@ -3,7 +3,7 @@ import { lstat, mkdir, open, readdir, readlink, rm, type Stats } from "node:fs/p
 import { StopReview, type Change, type ChangeSource } from "./change.ts";
 import { changedPaths, git, gitBytes, nulSeparated, requireAttrSource } from "./git.ts";
 import { loadIgnores, type Ignores } from "./ignores.ts";
-import { isSecretPath } from "./secret-paths.ts";
+import { isSecretPath } from "./selection-tables.ts";
 
 type IndexEntry = { mode: string; object: string; path: string; sparse?: boolean };
 

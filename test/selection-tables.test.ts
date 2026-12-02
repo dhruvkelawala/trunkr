@@ -9,6 +9,7 @@ describe("the ported selection tables", () => {
     expect(isDefaultExcluded("web/node_modules/left-pad/index.js")).toBe(true);
     expect(isSecretPath("id_rsa")).toBe(true);
     expect(isSecretPath("home/.ssh/config")).toBe(true);
+    expect(isSecretPath("home/.ssh")).toBe(true);
   });
 
   test("brace alternatives each match", () => {

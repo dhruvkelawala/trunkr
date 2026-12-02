@@ -71,9 +71,9 @@ export const defaultExcludedPaths: readonly string[] = [
   ".cachefile/**", "_packages/**", "rpm/**",
 ];
 
-/** Credential paths, which the selector never selects. `.env` files are handled in isSecretPath. */
+/** Credential paths, which LocalTree never snapshots and the selector never selects. `.env` files are handled in isSecretPath. */
 export const secretPaths: readonly string[] = [
-  "**/.ssh/**", "**/id_rsa", "**/id_dsa", "**/id_ecdsa", "**/id_ed25519",
+  "**/.ssh", "**/.ssh/**", "**/id_rsa", "**/id_dsa", "**/id_ecdsa", "**/id_ed25519",
   "**/.netrc", "**/_netrc", "**/.npmrc", "**/.pypirc", "**/.dockercfg",
 ];
 
