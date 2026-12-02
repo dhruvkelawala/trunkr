@@ -129,7 +129,7 @@ async function filesystemPolicy(options: LaunchOptions, change: Change, codexHom
   const { checkout } = change;
   const deniedPaths = [
     codexHome,
-    ...(checkout === null ? [] : options.secretPaths.map((path) => `${checkout}/${path}`)),
+    ...(checkout === null ? [] : compactSecretPaths(options.secretPaths).map((path) => `${checkout}/${path}`)),
     ...(checkout !== null && options.runner === "local" ? await userGitDirs(checkout) : []),
   ];
   const readable = [...(checkout === null ? [] : [checkout]), options.runDir, dirname(dirname(options.codex))];
@@ -139,11 +139,30 @@ async function filesystemPolicy(options: LaunchOptions, change: Change, codexHom
   const roots = [...new Set(await Promise.all(deniedRoots.filter((path) => path !== undefined).map(real)))].filter((root) => root !== null && root !== "/") as string[];
   // A root inside another is already handled by the outer one's walk; denying it again makes bubblewrap
   // mount inside a folder it has already replaced, which fails.
-  for (const root of roots.filter((root) => !roots.some((other) => other !== root && within(root, other)))) {
+  // An inner root under a kept path is never reached by the outer walk, which stops at kept paths, so it keeps its own.
+  const coveredByOuter = (root: string) => roots.some((other) => other !== root && within(root, other)) && !keep.some((path) => within(root, path));
+  for (const root of roots.filter((root) => !coveredByOuter(root))) {
     await denyAround(root, keep, policy);
   }
   for (const path of await Promise.all(deniedPaths.map(real))) if (path) policy[path] = "none";
   return policy;
+}
+
+/**
+ * The secret paths to deny, with every folder that holds many of them denied whole instead of
+ * file by file. The whole policy travels in one command-line argument, which Linux caps at 128 KiB,
+ * so a folder of thousands of test certificates would otherwise stop Codex from starting.
+ * The checkout's top level is never collapsed.
+ */
+function compactSecretPaths(paths: readonly string[], perFolder = 8): string[] {
+  const byFolder = new Map<string, number>();
+  for (const path of paths) {
+    const folder = dirname(path);
+    if (folder !== ".") byFolder.set(folder, (byFolder.get(folder) ?? 0) + 1);
+  }
+  const crowded = [...byFolder].filter(([, count]) => count >= perFolder).map(([folder]) => folder);
+  const inCrowded = (path: string) => crowded.some((folder) => within(path, folder));
+  return [...crowded.filter((folder) => !crowded.some((other) => other !== folder && within(folder, other))), ...paths.filter((path) => !inCrowded(path))];
 }
 
 /** The user's real git directory and common directory, which local mode keeps from the model. */
@@ -197,6 +216,9 @@ async function refuseCredentialConfig(change: Change): Promise<void> {
   }
 }
 
+/** Linux caps one command-line argument at 128 KiB; leave room for the rest. */
+const maxArgumentBytes = 120 * 1024;
+
 export async function openSession(options: LaunchOptions, change: Change): Promise<Session> {
   await refuseCredentialConfig(change);
   const codex = await realpath(options.codex);
@@ -244,8 +266,12 @@ export async function openSession(options: LaunchOptions, change: Change): Promi
     `shell_environment_policy.set=${tomlTable(gitEnv)}`,
     "allow_login_shell=false",
     'default_permissions="review"',
-    `permissions.review={filesystem=${tomlTable(filesystem)},network={enabled=false}}`,
+    permissions,
   ];
+  const permissions = `permissions.review={filesystem=${tomlTable(filesystem)},network={enabled=false}}`;
+  if (permissions.length > maxArgumentBytes) {
+    throw new Error(`the sandbox's deny list is too long to pass to Codex (${Object.keys(filesystem).length} paths)`);
+  }
   const env = {
     PATH: [...(await gitBinDir()), dirname(codex), "/usr/local/bin", "/usr/bin", "/bin"].join(":"),
     HOME: home,

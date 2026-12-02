@@ -120,6 +120,10 @@ describe("the shell of a Codex review", () => {
       await plant(`${repo.dir}/vendored/src/lib.ts`, "export const lib = 1;\n"),
     ];
     await run(["git", "init", "-q", `${repo.dir}/vendored`], { cwd: repo.dir, env: testEnv });
+    // A checked-out submodule, whose working tree git never lists file by file.
+    const library = await makeRepo({ "lib.ts": "export const lib = 1;\n" });
+    await run(["git", "-c", "protocol.file.allow=always", "submodule", "add", "-q", library.dir, "modules/lib"], { cwd: repo.dir, env: testEnv });
+    denied.push(await plant(`${repo.dir}/modules/lib/.env`), `${repo.dir}/modules/lib/lib.ts`);
     const readable = [`${repo.dir}/src/app.ts`];
     const options = { runDir, secretPaths: await listSecretFiles(repo.dir) };
     const { output } = await shellInReview(probeReads([...readable, ...denied]), options, change);
@@ -128,6 +132,16 @@ describe("the shell of a Codex review", () => {
       ...Object.fromEntries(readable.map((path) => [path, "READABLE"])),
       ...Object.fromEntries(denied.map((path) => [path, "DENIED"])),
     });
+  });
+
+  test("starts with thousands of secret files to deny, and still denies them", async () => {
+    const { repo, runDir, change } = await localChange({ "src/app.ts": "export const a = 1;\n", ".gitignore": "certs/\n" });
+    await mkdir(`${repo.dir}/certs/test`, { recursive: true });
+    await Promise.all(Array.from({ length: 3000 }, (_, i) => writeFile(`${repo.dir}/certs/test/fixture-certificate-number-${i}.pem`, "planted secret")));
+    const probe = [`${repo.dir}/certs/test/fixture-certificate-number-0.pem`, `${repo.dir}/certs/test/fixture-certificate-number-2999.pem`];
+    const { output } = await shellInReview(probeReads([`${repo.dir}/src/app.ts`, ...probe]), { runDir, secretPaths: await listSecretFiles(repo.dir) }, change);
+
+    expect(access(output)).toEqual({ [`${repo.dir}/src/app.ts`]: "READABLE", [probe[0] as string]: "DENIED", [probe[1] as string]: "DENIED" });
   });
 
   test("in local mode under GitHub Actions still can't read the runner's temp", async () => {
@@ -153,8 +167,9 @@ describe("the shell of a Codex review", () => {
     const { output } = await shellInReview(`echo "PWD=$(pwd)"; ls -A | wc -l; git log --oneline -1 ${change.head} >/dev/null && echo LOG-OK`, { runDir }, change);
 
     const pwd = /PWD=(.*)/.exec(output)?.[1] ?? "";
-    expect(pwd.startsWith(await realpath(runDir))).toBe(true);
+    expect(pwd).toMatch(new RegExp(`^${await realpath(runDir)}/codex-[^/]+/work$`));
     expect(output).toContain("\n0\n");
+    expect(await Bun.file(`${process.cwd()}/owner/name`).exists()).toBe(false);
     expect(output).toContain("LOG-OK");
   });
 
