@@ -266,6 +266,20 @@ describe("LocalTree", () => {
     }
   });
 
+  test("a file staged for deletion stays deleted even when its working copy remains", async () => {
+    const repo = await makeRepo({ "src/app.ts": "export const a = 1;\n", "config/local.yml": "user: me\n", "old/a.ts": "a\n" });
+    await repo.git("rm", "-q", "--cached", "config/local.yml");
+    await repo.git("rm", "-q", "-r", "--cached", "old");
+    await repo.write("config/local.yml", "password: WORKING-COPY\n");
+    await repo.write("old/a.ts", "WORKING-COPY\n");
+    await repo.write("src/new.ts", "new\n");
+
+    await reviewSeeing(repo.dir, async (git, change) => {
+      expect(change.paths.map(({ path, status }) => `${status} ${path}`).sort()).toEqual(["A src/new.ts", "D config/local.yml", "D old/a.ts"]);
+      expect(await git("cat-file", "--batch-all-objects", "--batch")).not.toContain("WORKING-COPY");
+    });
+  });
+
   test("keeps untracked names with spaces, newlines, accents and leading dashes exactly", async () => {
     const repo = await makeRepo();
     const names = ["with space.ts", "new\nline.ts", "café.ts", "-dash.ts", "dir with space/-inner.ts"];
