@@ -7,10 +7,11 @@ if ! repo=$(GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git rev-parse --sh
   echo "trunkr: run this inside a git repository" >&2
   exit 2
 fi
+caller=$PWD
 self=$(readlink -f -- "${BASH_SOURCE[0]}")
 home=$(cd -- "$(dirname -- "$self")/.." && pwd -P)
 
 cd -- "$home"
 command=${1-}
 [[ $# -gt 0 ]] && shift
-exec bun --no-env-file --config=/dev/null src/cli.ts "$command" "$@" --repo "$repo"
+exec bun --no-env-file --config=/dev/null src/cli.ts "$command" "$@" --repo "$repo" --from "$caller"

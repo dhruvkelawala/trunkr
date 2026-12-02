@@ -56,4 +56,36 @@ describe("the trunkr shim", () => {
     expect(written.model).toBe(null);
     expect(await Bun.file(marker).exists()).toBe(false);
   });
+
+  test("resolves relative --saved-report and --out against the caller's directory", async () => {
+    const repo = await makeRepo();
+    await repo.write("src/app.ts", "export const a = 12;\n");
+    const saved = await savedReview();
+    await run(["cp", "-R", saved, `${repo.dir}/src/saved`], { cwd: repo.dir });
+
+    const { code, stdout } = await run([`${trunkrHome}/bin/trunkr`, "review", "--saved-report", "saved", "--out", "out"], {
+      cwd: `${repo.dir}/src`,
+      env: testEnv,
+    });
+
+    expect(code).toBe(0);
+    expect(stdout).toContain("HIGH src/app.ts:1 Counter overflows");
+    expect(JSON.parse(await Bun.file(`${repo.dir}/src/out/report.json`).text()).status).toBe("complete");
+  });
+
+  test("refuses to write its report over the saved report it replays", async () => {
+    const repo = await makeRepo();
+    const saved = await savedReview();
+    const before = await Bun.file(`${saved}/report.json`).text();
+
+    const { code, stderr } = await run([`${trunkrHome}/bin/trunkr`, "review", "--saved-report", saved, "--out", `${saved}/.`], {
+      cwd: repo.dir,
+      env: testEnv,
+      allowFailure: true,
+    });
+
+    expect(code).toBe(2);
+    expect(stderr).toContain("--out must not be the --saved-report directory");
+    expect(await Bun.file(`${saved}/report.json`).text()).toBe(before);
+  });
 });

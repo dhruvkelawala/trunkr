@@ -31,6 +31,7 @@ declare function btoa(binary: string): string;
 declare const process: {
   env: Record<string, string | undefined>;
   argv: string[];
+  cwd(): string;
   exit(code: number): never;
   stdout: { write(text: string): void };
   stderr: { write(text: string): void };
@@ -58,12 +59,16 @@ declare module "node:fs/promises" {
   export function lstat(path: string): Promise<Stats>;
   export function readdir(path: string, options: { recursive: true; withFileTypes: true }): Promise<Dirent[]>;
   export function readFile(path: string): Promise<Uint8Array>;
-  export function writeFile(path: string, data: string | Uint8Array): Promise<void>;
+  export function writeFile(path: string, data: string | Uint8Array, options?: { flag: "wx" }): Promise<void>;
   export function readlink(path: string): Promise<string>;
   export function open(path: string, flags: number): Promise<FileHandle>;
   export function mkdir(path: string, options: { recursive: true }): Promise<string | undefined>;
   export function mkdtemp(prefix: string): Promise<string>;
-  export function rm(path: string, options: { recursive: true; force: true }): Promise<void>;
+  export function rm(path: string, options: { recursive?: true; force: true }): Promise<void>;
+}
+
+declare module "node:path" {
+  export function resolve(...paths: string[]): string;
 }
 
 declare module "node:os" {

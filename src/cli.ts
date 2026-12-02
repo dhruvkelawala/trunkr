@@ -1,5 +1,6 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
+import { resolve } from "node:path";
 import { displayName } from "./brand.ts";
 import { noEngine, savedReportEngine } from "./engine.ts";
 import { localTree } from "./local-tree.ts";
@@ -21,7 +22,7 @@ function parse(args: string[]): Record<string, string> | null {
   for (let index = 0; index < rest.length; index += 2) {
     const name = rest[index];
     const value = rest[index + 1];
-    if (!["--repo", "--saved-report", "--out"].includes(name ?? "") || value === undefined) return null;
+    if (!["--repo", "--from", "--saved-report", "--out"].includes(name ?? "") || value === undefined) return null;
     options[(name as string).slice(2)] = value;
   }
   return options.repo ? options : null;
@@ -33,9 +34,16 @@ async function main(args: string[]): Promise<number> {
     process.stderr.write(usage);
     return 2;
   }
+  const from = options.from ?? process.cwd();
+  const saved = options["saved-report"] ? resolve(from, options["saved-report"]) : null;
+  const out = options.out ? resolve(from, options.out) : null;
+  if (saved && out === saved) {
+    process.stderr.write(`${displayName}: --out must not be the --saved-report directory\n`);
+    return 2;
+  }
   const runDir = await mkdtemp(`${tmpdir()}/${displayName}-`);
-  const outDir = options.out ?? runDir;
-  const engine = options["saved-report"] ? savedReportEngine(options["saved-report"]) : noEngine;
+  const outDir = out ?? runDir;
+  const engine = saved ? savedReportEngine(saved) : noEngine;
   const key = process.env.TRUNKR_MODEL_KEY;
   const result = await Pipeline.run(
     localTree({ repo: options.repo as string, runDir }),
@@ -44,7 +52,7 @@ async function main(args: string[]): Promise<number> {
     terminalSink(outDir),
     systemClock,
   );
-  if (options.out) await rm(runDir, { recursive: true, force: true });
+  if (out) await rm(runDir, { recursive: true, force: true });
   if (result.warning) process.stderr.write(`${displayName}: warning: ${result.warning}\n`);
   return result.exitCode;
 }
