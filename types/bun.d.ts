@@ -25,6 +25,10 @@ declare namespace Bun {
 
 declare const Bun: {
   file(path: string): Bun.BunFile;
+  YAML: { parse(text: string): unknown };
+  Glob: new (pattern: string) => {
+    scan(options: { cwd: string; onlyFiles?: boolean }): AsyncIterable<string>;
+  };
 };
 
 interface ImportMeta {

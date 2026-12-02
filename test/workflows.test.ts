@@ -1,0 +1,101 @@
+import { describe, expect, test } from "bun:test";
+
+// Rules for every workflow in .github/workflows, read from the real files.
+
+type Step = { uses?: string; run?: string; with?: Record<string, unknown> };
+type Job = { "runs-on"?: unknown; steps?: Step[]; uses?: string };
+type Workflow = { on?: unknown; jobs?: Record<string, Job> };
+
+const root = `${import.meta.dir}/..`;
+const workflowDir = `${root}/.github/workflows`;
+
+async function loadWorkflows(): Promise<Array<{ file: string; workflow: Workflow }>> {
+  const files = await Array.fromAsync(new Bun.Glob("*.{yml,yaml}").scan({ cwd: workflowDir, onlyFiles: true })).catch(
+    () => [] as string[],
+  );
+  return Promise.all(
+    files.sort().map(async (file) => ({
+      file,
+      workflow: Bun.YAML.parse(await Bun.file(`${workflowDir}/${file}`).text()) as Workflow,
+    })),
+  );
+}
+
+function steps(workflow: Workflow): Step[] {
+  return Object.values(workflow.jobs ?? {}).flatMap((job) => job.steps ?? []);
+}
+
+function usesRefs(workflow: Workflow): string[] {
+  const jobLevel = Object.values(workflow.jobs ?? {}).flatMap((job) => (job.uses ? [job.uses] : []));
+  return [...jobLevel, ...steps(workflow).flatMap((step) => (step.uses ? [step.uses] : []))];
+}
+
+describe("every workflow", () => {
+  test("pins each third-party action to a full commit SHA", async () => {
+    const unpinned = (await loadWorkflows()).flatMap(({ file, workflow }) =>
+      usesRefs(workflow)
+        .filter((ref) => !ref.startsWith("./") && !/^[\w.-]+\/[\w./-]+@[0-9a-f]{40}$/.test(ref))
+        .map((ref) => `${file}: ${ref}`),
+    );
+    expect(unpinned).toEqual([]);
+  });
+
+  test("checks out with persist-credentials: false", async () => {
+    const leaky = (await loadWorkflows()).flatMap(({ file, workflow }) =>
+      steps(workflow)
+        .filter((step) => step.uses?.startsWith("actions/checkout@") && step.with?.["persist-credentials"] !== false)
+        .map((step) => `${file}: ${step.uses}`),
+    );
+    expect(leaky).toEqual([]);
+  });
+
+  test("uses no setup-bun and no Actions cache", async () => {
+    const banned = (await loadWorkflows()).flatMap(({ file, workflow }) =>
+      usesRefs(workflow)
+        .filter((ref) => /^(oven-sh\/setup-bun|actions\/cache)[@/]/.test(ref))
+        .map((ref) => `${file}: ${ref}`),
+    );
+    expect(banned).toEqual([]);
+  });
+});
+
+describe("project CI", () => {
+  async function ci(): Promise<Workflow> {
+    const found = (await loadWorkflows()).find(({ file }) => file === "ci.yml");
+    return found?.workflow ?? {};
+  }
+
+  test("runs on pull requests and on pushes to main", async () => {
+    const on = (await ci()).on as Record<string, { branches?: string[] } | null> | undefined;
+    expect(on !== undefined && "pull_request" in on).toBe(true);
+    expect(on?.push?.branches).toEqual(["main"]);
+  });
+
+  test("takes runs-on from vars.CI_RUNS_ON, falling back to ubuntu-latest", async () => {
+    const runsOn = Object.values((await ci()).jobs ?? {}).map((job) => job["runs-on"]);
+    expect(runsOn.length > 0).toBe(true);
+    for (const value of runsOn) expect(value).toBe("${{ vars.CI_RUNS_ON || 'ubuntu-latest' }}");
+  });
+
+  test("runs bun test, tsc, actionlint, zizmor and shellcheck", async () => {
+    const commands = steps(await ci())
+      .flatMap((step) => (step.run ? [step.run] : []))
+      .join("\n");
+    expect(commands).toMatch(/\bbun run test\b/);
+    expect(commands).toMatch(/\bbun run typecheck\b/);
+    expect(commands).toMatch(/^actionlint\b/m);
+    expect(commands).toMatch(/^zizmor\b/m);
+    expect(commands).toMatch(/\bshellcheck\b/);
+  });
+
+  test("installs Bun through the checksum-checking install script", async () => {
+    const commands = steps(await ci()).flatMap((step) => (step.run ? [step.run] : []));
+    expect(commands.some((run) => run.startsWith("ci/install-tools.sh "))).toBe(true);
+    const script = await Bun.file(`${root}/ci/install-tools.sh`)
+      .text()
+      .catch(() => "");
+    expect(script).toMatch(/sha256sum --check --strict/);
+    expect(script).toMatch(/^bun_version=1\.4\.\d+$/m);
+    expect(script).toContain("https://github.com/oven-sh/bun/releases/download/bun-v${bun_version}/");
+  });
+});
