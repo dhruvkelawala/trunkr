@@ -1,5 +1,7 @@
 import { displayName } from "./brand.ts";
+import type { ChangedPath } from "./change.ts";
 import type { Finding, Report } from "./report.ts";
+import type { LeftOut } from "./select.ts";
 
 export type Outcome = {
   status: "complete" | "failed" | "stopped";
@@ -11,6 +13,8 @@ export type Outcome = {
   findings: Finding[];
   dropped: number;
   coverage: Report["coverage"] | null;
+  /** Which changed files were reviewed, and why each other one was left out. Null when no selection ran. */
+  selection: { selected: Pick<ChangedPath, "path" | "status" | "from">[]; leftOut: LeftOut[] } | null;
 };
 
 /** What every sink receives: the outcome as data, and the summary people read. */
@@ -47,6 +51,15 @@ export function format(outcome: Outcome): Formatted {
         ...(finding.suggestion ? [`- Suggestion: ${finding.suggestion}`] : []),
         "",
       );
+    }
+  }
+  if (outcome.selection) {
+    const { selected, leftOut } = outcome.selection;
+    lines.push("## Files", "", `Selected (${selected.length}):`, "");
+    for (const file of selected) lines.push(`- \`${file.path}\`${file.from === undefined ? "" : `, renamed from \`${file.from}\``}`);
+    if (leftOut.length) {
+      lines.push("", `Left out (${leftOut.length}):`, "");
+      for (const file of leftOut) lines.push(`- \`${file.path}\`: ${file.reason}${file.from === undefined ? "" : ` (renamed from \`${file.from}\`)`}`);
     }
   }
   return { outcome, summary: `${lines.join("\n").trimEnd()}\n` };

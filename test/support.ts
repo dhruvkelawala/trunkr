@@ -2,7 +2,8 @@ import { mkdir, mkdtemp, readdir, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import type { Engine, Preflight } from "../src/engine.ts";
 import type { Formatted } from "../src/format.ts";
-import type { Clock, PipelineConfig } from "../src/pipeline.ts";
+import { localTree } from "../src/local-tree.ts";
+import { Pipeline, type Clock, type PipelineConfig } from "../src/pipeline.ts";
 import type { Finding } from "../src/report.ts";
 import type { Sink } from "../src/terminal-sink.ts";
 
@@ -181,3 +182,13 @@ export const config = (overrides: Partial<PipelineConfig> = {}): PipelineConfig 
   model: null,
   ...overrides,
 });
+
+/** Reviews `repo`'s local work with an engine that finds nothing, and returns what the engine and sink saw. */
+export async function reviewLocal(repo: Repo) {
+  const engine = fakeEngine({ review: report([]) });
+  const sink = recordingSink();
+  const result = await Pipeline.run(localTree({ repo: repo.dir, runDir: await tempDir() }), config(), engine, sink, fakeClock());
+  const delivered = sink.delivered[0];
+  if (!delivered) throw new Error("nothing was delivered");
+  return { result, prompt: engine.prompts[0] ?? "", outcome: delivered.outcome, summary: delivered.summary };
+}

@@ -1,6 +1,8 @@
 export type ChangedPath = {
   path: string;
-  status: "A" | "M" | "D" | "T";
+  status: "A" | "M" | "D" | "T" | "R";
+  /** The old path of a rename. */
+  from?: string;
   added: number | null;
   removed: number | null;
 };

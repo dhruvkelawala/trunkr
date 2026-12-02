@@ -27,7 +27,8 @@ describe("Pipeline.run", () => {
     const prompt = engine.prompts[0] ?? "";
     expect(prompt).toContain("- src/app.ts");
     expect(prompt).toContain("- src/new.ts");
-    expect(prompt).not.toContain("src/old.ts");
+    expect(prompt.split("Left out")[0]).not.toContain("src/old.ts");
+    expect(prompt).toContain("- src/old.ts: deleted");
     expect(sink.delivered.length).toBe(1);
     const { outcome, summary } = sink.delivered[0]!;
     expect(outcome.findings).toEqual([kept]);

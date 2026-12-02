@@ -13,6 +13,8 @@ export type GitOptions = {
   cwd: string;
   env?: Record<string, string>;
   input?: string | Uint8Array;
+  /** Exit codes besides 0 that are answers rather than failures, such as `check-ignore`'s 1. */
+  alsoOk?: readonly number[];
 };
 
 function environment(extra: Record<string, string> = {}): Record<string, string> {
@@ -36,7 +38,7 @@ export async function gitBytes(args: string[], options: GitOptions): Promise<Uin
     new Response(child.stderr).text(),
     child.exited,
   ]);
-  if (code !== 0) throw new GitError(`git ${args[0]} failed (${code}): ${stderr.trim()}`);
+  if (code !== 0 && !options.alsoOk?.includes(code)) throw new GitError(`git ${args[0]} failed (${code}): ${stderr.trim()}`);
   return stdout;
 }
 
