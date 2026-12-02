@@ -43,3 +43,12 @@ describe("the ported selection tables", () => {
     expect(hasSupportedExtension("notes.txt")).toBe(false);
   });
 });
+
+describe("the one secret-path table", () => {
+  test("also covers the key stores and credential files the Codex sandbox denies", () => {
+    for (const path of ["config/prod.pem", "tls/server.KEY", "a/b.p12", "c.pfx", "android/release.jks", "app.keystore", ".git-credentials", "aws/credentials", "gcp/credentials.json"]) {
+      expect([path, isSecretPath(path)]).toEqual([path, true]);
+    }
+    for (const path of ["src/keys.ts", "docs/credentials.md", "src/pem-parser.ts"]) expect([path, isSecretPath(path)]).toEqual([path, false]);
+  });
+});

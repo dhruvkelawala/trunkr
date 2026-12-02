@@ -71,10 +71,16 @@ export const defaultExcludedPaths: readonly string[] = [
   ".cachefile/**", "_packages/**", "rpm/**",
 ];
 
-/** Credential paths, which LocalTree never snapshots and the selector never selects. `.env` files are handled in isSecretPath. */
+/**
+ * Credential paths, which LocalTree never snapshots, the selector never selects and the Codex sandbox
+ * can't read. `.env` files are handled in isSecretPath. The first two lines are OCR's table; the key
+ * stores and credential files after them are trunkr's own, so the selector leaves out more than OCR.
+ */
 export const secretPaths: readonly string[] = [
   "**/.ssh", "**/.ssh/**", "**/id_rsa", "**/id_dsa", "**/id_ecdsa", "**/id_ed25519",
   "**/.netrc", "**/_netrc", "**/.npmrc", "**/.pypirc", "**/.dockercfg",
+  "**/*.pem", "**/*.key", "**/*.p12", "**/*.pfx", "**/*.jks", "**/*.keystore",
+  "**/.git-credentials", "**/credentials", "**/credentials.json",
 ];
 
 const secretGlob = anyGlob(secretPaths, { ignoreCase: true });

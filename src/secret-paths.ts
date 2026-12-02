@@ -1,16 +1,10 @@
 import { git } from "./git.ts";
+import { isSecretPath } from "./selection-tables.ts";
 
-// ponytail: a short built-in table, matched on file names only, until the selector's secret
-// table lands (#4, #5). Files inside an ignored directory aren't listed.
-const secretNames = [
-  /^\.env(\..+)?$/,
-  /\.(pem|key|p12|pfx|jks|keystore)$/,
-  /^id_(rsa|dsa|ecdsa|ed25519)$/,
-  /^\.(netrc|npmrc|pypirc|git-credentials)$/,
-  /^credentials(\.json)?$/,
-];
-
-/** The repo's files, tracked, untracked or ignored, whose names mark them as secrets. */
+/**
+ * The repo's files, tracked, untracked or ignored, that the secret-path table names, for the sandbox
+ * to deny. Files inside an ignored directory aren't listed one by one.
+ */
 export async function secretPaths(repo: string): Promise<string[]> {
   const list = (args: string[]) => git(["-c", "core.fsmonitor=false", "ls-files", "-z", ...args], { cwd: repo });
   const listed = await Promise.all([
@@ -21,5 +15,5 @@ export async function secretPaths(repo: string): Promise<string[]> {
     .join("\0")
     .split("\0")
     .filter((path) => path && !path.endsWith("/"))
-    .filter((path) => secretNames.some((name) => name.test(path.slice(path.lastIndexOf("/") + 1))));
+    .filter(isSecretPath);
 }
