@@ -6,7 +6,7 @@ import { anyGlob } from "./glob.ts";
 // - `**/fixtures/**` is not excluded, because fixture files carry real review findings (Dhruv, 2026-12-02).
 // - The secret-path table also names key stores and credential files (`*.pem`, `*.key`, `*.p12`, `*.pfx`,
 //   `*.jks`, `*.keystore`, `.git-credentials`, `credentials`, `credentials.json`), so the selector never
-//   selects them, the Codex sandbox denies them, and LocalTree never snapshots them (the lead, 2026-12-02).
+//   selects them, the Codex sandbox denies them, and LocalTree never snapshots them (Dhruv, 2026-12-02).
 
 /** Extensions a changed file may have to be reviewed. A file with no extension passes. */
 export const supportedExtensions: ReadonlySet<string> = new Set([

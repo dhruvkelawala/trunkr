@@ -426,7 +426,7 @@ trunkr is an open-source (Apache-2.0), advisory-only AI code reviewer. It treats
     - the snapshot commit can be read inside the sandbox
     - rules and policy are taken from `origin/main`
     - the shim reviews the caller's repo, not trunkr's directory
-  - **Replay source:** a snapshot uses only its frozen head, base and text, and records provenance for each. A file that exists only in a later commit can't be read from the sandbox.
+  - **Replay source:** a snapshot uses only its frozen head, base and text, and records provenance for each. A file that exists only in a later commit can't be read from the sandbox. A base, inferred or given exactly, that already contains the head stops the replay with nothing to review.
   - **Selector:**
     - each reason a file is left out, renames and deletions
     - an exclusion added to `.gitignore` or `.trunkr/config.json` in the same change does not hide that change's files
@@ -500,6 +500,8 @@ trunkr is an open-source (Apache-2.0), advisory-only AI code reviewer. It treats
     - zero secret-path inclusions
     - zero rule mismatches outside the approved list
   - **Fixtures (decided: keep).** OCR's default `**/fixtures/**` exclusion would drop a fixture file Codex commented on in visaroy. trunkr keeps fixtures. This is an approved deviation: reason "fixture files carry real review findings", expected outcome "fixture paths selected by trunkr and not by OCR".
+  - **A wider secret-path table (decided: keep, everywhere).** trunkr's one secret-path table also names key stores and credential files (`*.pem`, `*.key`, `*.p12`, `*.pfx`, `*.jks`, `*.keystore`, `.git-credentials`, `credentials`, `credentials.json`). The selector, LocalTree's snapshot and the Codex sandbox all use it. This is an approved deviation: reason "trunkr's secret table names key stores and credential files beyond OCR's", expected outcome "those paths are left out by trunkr and may be selected by OCR".
+  - **Case-sensitive rule matching (decided: keep).** OCR lowercases path and pattern before matching rules, so swift-ios's `**/*Tests/**` also claims lowercase `tests/` folders of other stacks. trunkr matches rule patterns as written. This is an approved deviation: reason "trunkr matches rule patterns with their case", expected outcome "files where trunkr's case-sensitive first match differs from OCR's, and matching without case gives exactly OCR's rule".
   - **Fallback:** if the gate isn't passed before M2, trunkr uses the OCR-on-synthetic-commit fallback, with Dhruv's OK.
 
 ## Out of Scope
@@ -535,6 +537,9 @@ trunkr is an open-source (Apache-2.0), advisory-only AI code reviewer. It treats
   - Go/no-go pass mark: caught ≥ 0.80, unchanged.
   - An "inconclusive" Codex gate: Dhruv decides from the reported numbers.
   - Fixtures: kept, as an approved selector deviation.
+  - The wider secret-path table: kept everywhere (selector, LocalTree, snapshot and sandbox), as an approved selector deviation.
+  - Rule matching: case-sensitive, as an approved selector deviation.
+  - Replay: an exact `--base` that already contains the head stops with "nothing to review" and runs no review, as an inferred one does.
   - Repo: private `dhruvkelawala/trunkr`. Making it public still needs his OK.
 - **Facts this spec relies on**, each checked on 2026-12-01/02:
   - The PR object in a saved `PullRequestReviewEvent` shows the PR as it was later, not at the review: its head differs from the review's `commit_id` in 14 of the 15 saved Codex review events, and its base reached `main` only after the review in 5 of them. An unbroken chain of saved push events gives the review-time tip of `main` for 5 of the 15. Checked on 2026-12-02.
