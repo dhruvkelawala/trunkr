@@ -1,0 +1,6 @@
+doctor: run evidence-1 ok (proxy group 2068454 on 127.0.0.1:47310 only, trunkr c5810421ffe3)
+MEDIUM app.ts:1 VERIFY-FINDING the limit goes negative
+  gets -1
+1 finding.
+Report: /home/omus/.cache/trunkr/verify/captures/evidence-1/review/report.json
+Summary: /home/omus/.cache/trunkr/verify/captures/evidence-1/review/summary.md

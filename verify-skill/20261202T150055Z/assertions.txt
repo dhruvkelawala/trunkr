@@ -1,0 +1,7 @@
+# trunkr c5810421ffe363b54aa2cfc961feb20e85bf6f7a feature review (trunkr review)
+$ jq -e <selection assertion> review/report.json
+true
+$ grep -c VERIFY-FINDING review/summary.md
+1
+$ verify.ts doctor
+doctor: run evidence-1 ok (proxy group 2068454 on 127.0.0.1:47310 only, trunkr c5810421ffe3)
