@@ -50,6 +50,7 @@ export async function loadIgnores({ repo, privateDir, policyCommit }: { repo: st
     const [mode = "", , object = ""] = line.slice(0, tab).split(" ");
     const path = line.slice(tab + 1);
     if (!/^100(644|755)$/.test(mode) || !(path === ".gitignore" || path.endsWith("/.gitignore"))) continue;
+    if (path.split("/").some((part) => part === "" || part === "." || part === ".." || part.toLowerCase() === ".git")) continue;
     await mkdir(`${policyTree}/${path}`.replace(/\/[^/]*$/, ""), { recursive: true });
     await writeFile(`${policyTree}/${path}`, await gitBytes(["cat-file", "blob", object], { cwd: privateDir, env }));
   }
