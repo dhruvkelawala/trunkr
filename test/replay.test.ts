@@ -287,5 +287,27 @@ describe("replay", () => {
     expect(late.status).toBe("stopped");
     expect(late.warning).toContain("the inferred base already contains the head");
   });
+
+  test("an exact --base that already contains the head stops the replay with nothing to review, and no review runs", async () => {
+    const remote = await pastPullRequest();
+    await remote.sh(["merge", "-q", "--no-ff", "-m", "merge feature", "feature"], "2026-11-15T10:00:00Z");
+    const merged = (await git(["rev-parse", "HEAD"], { cwd: remote.dir })).trim();
+    const engine = fakeEngine({ review: report([]) });
+    const sink = recordingSink();
+    const runDir = await tempDir();
+
+    const result = await Pipeline.run(
+      replay({ forge: fakeForge({ remote: remote.dir, pull: remote.pull, history: remote.history }), repo: "octo/app", pr: 7, head: remote.head, base: merged, runDir }),
+      config(),
+      engine,
+      sink,
+      fakeClock(),
+    );
+
+    expect(result.status).toBe("stopped");
+    expect(result.warning).toContain("the base already contains the head, so there is nothing to review");
+    expect(engine.calls).not.toContain("review");
+    expect(await readdir(runDir)).toEqual([]);
+  });
 });
 

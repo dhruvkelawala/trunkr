@@ -172,12 +172,16 @@ export function replay(options: ReplayOptions): ChangeSource {
       base = { value: options.base, provenance: "exact", how: "--base" };
     } else {
       base = await inferBase(pull, history, head, when);
-      // A base that already holds the head (a merged PR replayed too late) would review nothing.
-      if (await inHistory(["merge-base", "--is-ancestor", head, base.value as string]).then(() => true, () => false)) {
-        throw new StopReview(`the inferred base already contains the head, so there is nothing to review; pass --base, or --head with --at (${base.how})`);
-      }
     }
     const baseSha = base.value as string;
+    // A base that already holds the head (a merged PR replayed too late, or such a --base) would review nothing.
+    if (await inHistory(["merge-base", "--is-ancestor", head, baseSha]).then(() => true, () => false)) {
+      throw new StopReview(
+        options.base === undefined
+          ? `the inferred base already contains the head, so there is nothing to review; pass --base, or --head with --at (${base.how})`
+          : "the base already contains the head, so there is nothing to review",
+      );
+    }
     await inHistory(["update-ref", "refs/trunkr/base", baseSha]);
 
     await initBare(storeDir);
