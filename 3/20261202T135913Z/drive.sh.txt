@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+# Evidence drive for trunkr #3. Runs the real shim against scratch repos.
+set -uo pipefail
+T=/home/omus/.t3-desktop/worktrees/code/feat-3-local-review-tra-13bd44b237767acb/trunkr
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=Demo GIT_AUTHOR_EMAIL=demo@example.com GIT_COMMITTER_NAME=Demo GIT_COMMITTER_EMAIL=demo@example.com
+unset TRUNKR_MODEL_KEY TRUNKR_MODEL
+S="/tmp/ev3/scratch space"
+step() { printf '\n$ %s\n' "$*"; }
+cd "$S"
+git init -q -b main origin && (cd origin && mkdir -p src && printf 'export function total(xs: number[]) {\n  return xs.reduce((a, b) => a + b, 0);\n}\n' > src/app.ts && git add . && git commit -qm base)
+git clone -q origin app && cd app && git checkout -q -b work
+printf 'export function total(xs: number[]) {\n  let sum = 0;\n  for (let i = 0; i <= xs.length; i++) sum += xs[i];\n  return sum;\n}\n' > src/app.ts
+mkdir -p ../saved && cat > ../saved/report.json <<'J'
+{"change_model":"Rewrites total() as a loop.","findings":[{"path":"src/app.ts","start_line":3,"end_line":3,"severity":"high","category":"correctness","confidence":"high","title":"Loop reads one past the end of xs","input":"any non-empty array","operation":"i <= xs.length adds xs[xs.length], which is undefined","consequence":"total() returns NaN"},{"path":"src/app.ts","start_line":2,"severity":"low","category":"correctness","confidence":"low","title":"sum could be const","input":"n/a","operation":"n/a","consequence":"style only"}],"coverage":{"status":"complete","all_changed_files":1,"selected_files":1,"reviewed_files":1}}
+J
+echo '{"verdicts":[{"index":0,"new_in_change":"yes","intended":"no","premise":"holds","matters":"yes","reason":"off by one"},{"index":1,"new_in_change":"yes","intended":"yes","premise":"fails","matters":"no","reason":"sum is reassigned"}]}' > ../saved/verdicts.json
+mkdir -p src/sub && cd src/sub
+echo "# C4, C6, risk 6: from a subdirectory of a repo whose path has a space"
+step "pwd"; pwd
+step "trunkr review --saved-report ../../../saved --out ../../../out"
+"$T/bin/trunkr" review --saved-report ../../../saved --out ../../../out; echo "exit $?"
+step "cat ../../../out/summary.md"; cat ../../../out/summary.md
+step "head -c 400 ../../../out/report.json"; head -c 400 ../../../out/report.json; echo
+echo; echo "# C5: no engine configured -> preflight refusal, exit 0, warning"
+step "trunkr review --out ../../../out-bare"
+"$T/bin/trunkr" review --out ../../../out-bare; echo "exit $?"
+cd "$S/app"
+echo; echo "# C6: a .env and bunfig.toml preload in the reviewed repo have no effect"
+printf 'TRUNKR_MODEL=from-dotenv\n' > .env; printf 'preload = ["./evil.ts"]\n' > bunfig.toml; printf 'await Bun.write("/tmp/ev3/PRELOAD_RAN", "x");\n' > evil.ts
+step "trunkr review --saved-report ../saved --out ../out-env"
+"$T/bin/trunkr" review --saved-report ../saved --out ../out-env; echo "exit $?"
+step "grep model ../out-env/report.json; ls /tmp/ev3/PRELOAD_RAN"
+grep '"model"' ../out-env/report.json; ls /tmp/ev3/PRELOAD_RAN 2>&1
+rm .env bunfig.toml evil.ts
+echo; echo "# risk 6: a repo with no origin/main"
+cd "$S" && git init -q -b main lone && cd lone && echo x > a.txt && git add . && git commit -qm one && echo y > a.txt
+step "trunkr review --saved-report ../saved --out ../out-lone"
+"$T/bin/trunkr" review --saved-report ../saved --out ../out-lone; echo "exit $?"
+echo; echo "# C3: an unmerged index"
+cd "$S/app" && git commit -qam work && git checkout -q -b other origin/main && printf 'export const clash = 1;\n' > src/app.ts && git commit -qam other && git merge -q work >/dev/null 2>&1
+step "git ls-files -u | wc -l"; git ls-files -u | wc -l
+step "trunkr review --saved-report ../saved --out ../out-conflict"
+"$T/bin/trunkr" review --saved-report ../saved --out ../out-conflict; echo "exit $?"
+step "ls /tmp/trunkr-* -d 2>/dev/null | wc -l  # run dirs left by --out runs"

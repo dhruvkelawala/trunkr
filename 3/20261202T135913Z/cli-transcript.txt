@@ -1,0 +1,89 @@
+trunkr #3 CLI drive at c08386d (bin/trunkr against scratch repos; script: drive.sh)
+
+# C4, C6, risk 6: from a subdirectory of a repo whose path has a space
+
+$ pwd
+/tmp/ev3/scratch space/app/src/sub
+
+$ trunkr review --saved-report ../../../saved --out ../../../out
+HIGH src/app.ts:3 Loop reads one past the end of xs
+  total() returns NaN
+1 finding.
+Report: /tmp/ev3/scratch space/out/report.json
+Summary: /tmp/ev3/scratch space/out/summary.md
+exit 0
+
+$ cat ../../../out/summary.md
+# trunkr review
+
+- Reviewed: `94bdee7d8dc5` against `8ad334952646`
+- Engine: saved report
+- Coverage: 1 of 1 selected files reviewed (1 changed), complete
+- Findings: 1 (1 dropped by verify)
+
+## high: Loop reads one past the end of xs
+
+`src/app.ts:3` · correctness · confidence high
+
+- Input: any non-empty array
+- Operation: i <= xs.length adds xs[xs.length], which is undefined
+- Consequence: total() returns NaN
+
+$ head -c 400 ../../../out/report.json
+{
+  "status": "complete",
+  "reason": null,
+  "head": "94bdee7d8dc5fd4cc44ce45bd2dea65664256bcd",
+  "base": "8ad334952646c01133f9d04baa8b2a095240df93",
+  "engine": "saved report",
+  "model": null,
+  "findings": [
+    {
+      "path": "src/app.ts",
+      "start_line": 3,
+      "end_line": 3,
+      "severity": "high",
+      "category": "correctness",
+      "confidence": "high",
+      "title": "Loop r
+
+# C5: no engine configured -> preflight refusal, exit 0, warning
+
+$ trunkr review --out ../../../out-bare
+Report: /tmp/ev3/scratch space/out-bare/report.json
+Summary: /tmp/ev3/scratch space/out-bare/summary.md
+trunkr: warning: review failed: engine preflight refused: no engine is configured (pass --saved-report <dir> to replay a saved review)
+exit 0
+
+# C6: a .env and bunfig.toml preload in the reviewed repo have no effect
+
+$ trunkr review --saved-report ../saved --out ../out-env
+HIGH src/app.ts:3 Loop reads one past the end of xs
+  total() returns NaN
+1 finding.
+Report: /tmp/ev3/scratch space/out-env/report.json
+Summary: /tmp/ev3/scratch space/out-env/summary.md
+exit 0
+
+$ grep model ../out-env/report.json; ls /tmp/ev3/PRELOAD_RAN
+  "model": null,
+ls: cannot access '/tmp/ev3/PRELOAD_RAN': No such file or directory
+
+# risk 6: a repo with no origin/main
+
+$ trunkr review --saved-report ../saved --out ../out-lone
+Report: /tmp/ev3/scratch space/out-lone/report.json
+Summary: /tmp/ev3/scratch space/out-lone/summary.md
+trunkr: warning: review failed: could not read HEAD and origin/main from /tmp/ev3/scratch space/lone: git fetch failed (128): fatal: couldn't find remote ref refs/remotes/origin/main
+exit 0
+
+# C3: an unmerged index
+
+$ git ls-files -u | wc -l
+3
+
+$ trunkr review --saved-report ../saved --out ../out-conflict
+Report: /tmp/ev3/scratch space/out-conflict/report.json
+Summary: /tmp/ev3/scratch space/out-conflict/summary.md
+trunkr: warning: resolve conflicts first
+exit 0

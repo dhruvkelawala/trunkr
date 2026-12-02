@@ -1,0 +1,70 @@
+trunkr #3 test transcript at c08386d
+
+$ bun test --reporter=junit  # each test by name, from the JUnit report
+test/brand.test.ts
+brand
+  pass the display name is trunkr
+comment markers
+  pass are the fixed internal IDs the spec names
+  pass do not depend on the brand module
+test/scaffold.test.ts
+licensing
+  pass LICENSE is the Apache License 2.0
+  pass NOTICE credits Argent Labs for Lakitu and Alibaba for open-code-review
+toolchain
+  pass package.json pins Bun 1.4.x, has TypeScript as its only dev dependency and no runtime dependencies
+project docs
+  pass SECURITY.md carries the trust model's headings
+  pass README names trunkr, says it is advisory and points to the licence and security docs
+test/workflows.test.ts
+every workflow
+  pass pins each third-party action to a full commit SHA
+  pass checks out with persist-credentials: false
+  pass uses no setup-bun and no Actions cache
+project CI
+  pass runs on pull requests and on pushes to main
+  pass takes runs-on from vars.CI_RUNS_ON, falling back to ubuntu-latest
+  pass runs bun test, tsc, actionlint, zizmor and shellcheck
+  pass installs Bun through the checksum-checking install script
+test/pipeline.test.ts
+Pipeline.run
+  pass reviews the snapshot, keeps only verified findings and hands them to the sink
+  pass a review with no findings skips verify
+test/terminal-sink.test.ts
+TerminalSink
+  pass prints the findings and writes report.json and summary.md
+  pass replaces an output file that is a symlink instead of writing through it
+test/shim.test.ts
+the trunkr shim
+  pass reviews the caller's repo from a subdirectory, and the repo's .env and bunfig.toml have no effect
+  pass trunkr's own directory loads no .env and no bunfig.toml either
+  pass resolves relative --saved-report and --out against the caller's directory
+  pass refuses to write its report over the saved report it replays, however the path is spelled
+test/fail-soft.test.ts
+the fail-soft guard
+  pass the key's base64 forms used here really differ from the raw key
+  pass an engine error exits 0 with a redacted warning, a failed record and no private directory left
+  pass a preflight refusal exits 0 with a redacted warning, a failed record and no private directory left
+  pass invalid JSON exits 0 with a redacted warning, a failed record and no private directory left
+  pass a report that breaks the schema exits 0 with a redacted warning, a failed record and no private directory left
+  pass the deadline exits 0 with a redacted warning, a failed record and no private directory left
+  pass a deadline that fires while the snapshot is being built leaves nothing once the build stops
+test/local-tree.test.ts
+LocalTree
+  pass snapshots tracked edits and deletions in a private bare repository that is deleted afterwards
+  pass ignores the user's global git config and inherited GIT_* variables
+  pass an unmerged index stops with "resolve conflicts first" and reviews nothing
+  pass leaves the user's .git byte-for-byte unchanged, with a split index and a post-index-change hook
+  pass a staged blob that the working tree has since replaced never reaches the private object store
+  pass a clean filter or eol attribute doesn't change the snapshot's bytes
+  pass never runs the repo's core.fsmonitor hook while reading its index
+  pass keeps the committed version of files a sparse checkout leaves out
+
+$ bun test --parallel
+ 38 pass
+ 0 fail
+Ran 38 tests across 8 files. [303.00ms]
+
+$ bun run typecheck
+$ tsc --noEmit
+exit 0
