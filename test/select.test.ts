@@ -192,3 +192,20 @@ describe("binary detection", () => {
     expect(outcome.selection?.leftOut).toEqual([{ path: "src/inside.ts", reason: "binary" }]);
   });
 });
+
+describe("filenames git could read as syntax", () => {
+  test("a name that looks like pathspec magic neither breaks the gitignore check nor escapes it", async () => {
+    const repo = await makeRepo({ ".gitignore": "generated/\n" });
+    await repo.write(":(attr:x)a.ts", "export const a = 1;\n");
+    await repo.write("generated/:!b.ts", "export const b = 1;\n");
+    await repo.git("add", "-f", "--", ":(literal):(attr:x)a.ts", ":(literal)generated/:!b.ts");
+
+    const { result, outcome } = await reviewLocal(repo);
+
+    expect(result.warning).toBe(null);
+    expect(outcome.selection).toEqual({
+      selected: [{ path: ":(attr:x)a.ts", status: "A" }],
+      leftOut: [{ path: "generated/:!b.ts", reason: "gitignore" }],
+    });
+  });
+});
