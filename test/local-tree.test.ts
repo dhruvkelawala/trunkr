@@ -80,6 +80,34 @@ describe("LocalTree", () => {
     });
   });
 
+  test("filters untracked files by origin/main's ignores, local and global excludes, the secret table and the size cap", async () => {
+    const repo = await makeRepo({
+      "src/app.ts": "export const a = 1;\n",
+      ".gitignore": "build/\n*.log\n!keep.log\n",
+      "pkg/.gitignore": "generated.ts\n",
+    });
+    const home = await tempDir();
+    await writeFile(`${home}/.gitconfig`, "[core]\n\texcludesFile = ~/global-ignore\n");
+    await writeFile(`${home}/global-ignore`, "global-only.ts\n");
+    await repo.write(".git/info/exclude", "local-only.ts\n");
+    for (const path of [
+      "build/out.js", "a.log", "keep.log", "pkg/generated.ts", "pkg/deep/generated.ts", "pkg/kept.ts",
+      "local-only.ts", "global-only.ts", ".env", "app/.env.production", ".env.example", "keys/.ssh/config", "id_ed25519",
+    ]) await repo.write(path, `${path}\n`);
+    await repo.write("big.bin", new Uint8Array(1024 * 1024 + 1));
+    await repo.write("fits.bin", new Uint8Array(1024 * 1024));
+
+    const saved = process.env.HOME;
+    process.env.HOME = home;
+    try {
+      await reviewSeeing(repo.dir, async (_git, change) => {
+        expect(change.paths.map(({ path }) => path).sort()).toEqual([".env.example", "fits.bin", "keep.log", "pkg/kept.ts"]);
+      });
+    } finally {
+      process.env.HOME = saved;
+    }
+  });
+
   test("ignores the user's global git config and inherited GIT_* variables", async () => {
     const repo = await makeRepo();
     await repo.write("src/app.ts", "export const a = 5;\n");

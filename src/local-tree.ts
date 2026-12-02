@@ -2,8 +2,13 @@ import { constants } from "node:fs";
 import { lstat, mkdir, open, readdir, readlink, rm, type Stats } from "node:fs/promises";
 import { StopReview, type Change, type ChangedPath, type ChangeSource } from "./change.ts";
 import { git, gitBytes } from "./git.ts";
+import { loadIgnores, type Ignores } from "./ignores.ts";
+import { isSecretPath } from "./secret-paths.ts";
 
 type IndexEntry = { mode: string; object: string; path: string; sparse?: boolean };
+
+/** Untracked files larger than this are left out of the snapshot. */
+export const maxUntrackedBytes = 1024 * 1024;
 
 const decoder = new TextDecoder();
 const snapshotIdentity = {
@@ -74,22 +79,29 @@ export function localTree({ repo, runDir }: { repo: string; runDir: string }): C
     return stats ? blobEntry(entry.path, stats) : null;
   }
 
-  /** Untracked files and links, with each untracked folder walked level by level, skipping nested repos. */
-  async function untrackedFiles(): Promise<{ path: string; stats: Stats }[]> {
+  /**
+   * Untracked files and links that pass origin/main's ignores, the user's excludes, the secret table
+   * and the size cap. Each untracked folder is walked level by level, never into a link, an ignored
+   * folder or a nested repo.
+   */
+  async function untrackedFiles(ignores: Ignores): Promise<{ path: string; stats: Stats }[]> {
     const files: { path: string; stats: Stats }[] = [];
     let level = nulSeparated(await inRepo(["ls-files", "-z", "--others", "--directory"])).map((path) => path.replace(/\/$/, ""));
     while (level.length > 0) {
-      const next: string[] = [];
+      stillWanted();
+      const found: { path: string; stats: Stats }[] = [];
       for (const path of level) {
-        stillWanted();
         const stats = await lstatInRepo(path);
-        if (!stats) continue;
+        if (stats && !isSecretPath(path)) found.push({ path, stats });
+      }
+      const ignored = await ignores.ignored(found.map(({ path, stats }) => (stats.isDirectory() ? `${path}/` : path)));
+      const next: string[] = [];
+      for (const { path, stats } of found) {
         if (!stats.isDirectory()) {
-          files.push({ path, stats });
-          continue;
+          if (!ignored.has(path) && stats.size <= maxUntrackedBytes) files.push({ path, stats });
+        } else if (!ignored.has(`${path}/`) && !(await lstatInRepo(`${path}/.git`))) {
+          for (const name of await readdir(`${repo}/${path}`)) next.push(`${path}/${name}`);
         }
-        if (await lstatInRepo(`${path}/.git`)) continue;
-        for (const name of await readdir(`${repo}/${path}`)) next.push(`${path}/${name}`);
       }
       level = next;
     }
@@ -146,7 +158,7 @@ export function localTree({ repo, runDir }: { repo: string; runDir: string }): C
 
     const entries = [
       ...(await writeBlobs(await trackedEntries(), snapshotObject)),
-      ...(await writeBlobs(await untrackedFiles(), ({ path, stats }) => blobEntry(path, stats))),
+      ...(await writeBlobs(await untrackedFiles(await loadIgnores({ repo, privateDir, policyCommit: base })), ({ path, stats }) => blobEntry(path, stats))),
     ];
     await inPrivate(["update-index", "-z", "--index-info"], entries.map((e) => `${e.mode} ${e.object}\t${e.path}\0`).join(""));
     const tree = (await inPrivate(["write-tree"])).trim();
