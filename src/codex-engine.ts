@@ -138,11 +138,16 @@ async function probe(options: CodexEngineOptions, signal: AbortSignal): Promise<
 export function codexEngine(options: CodexEngineOptions): Engine {
   const usage: PassUsage[] = [];
 
-  async function pass(name: PassUsage["pass"], change: Change, prompt: string, schema: object, effort: string): Promise<string> {
-    const session = await openSession(options, change);
+  async function pass(
+    name: PassUsage["pass"],
+    input: { change: Change; prompt: string; schema: object; effort: string },
+    signal: AbortSignal,
+  ): Promise<string> {
+    const session = await openSession(options, input.change);
     try {
-      const result = await session.exec({ prompt, schema: strictSchema(schema), effort });
+      const result = await session.exec({ prompt: input.prompt, schema: strictSchema(input.schema), effort: input.effort }, signal);
       usage.push(...result.usage.map((tokens) => ({ pass: name, ...tokens })));
+      if (result.aborted) throw new Error(`codex was stopped in the ${name} pass`);
       if (result.stoppedFor.length > 0) {
         throw new Error(`codex stopped: the ${name} pass produced ${result.stoppedFor.join(", ")}, which a review may not use`);
       }
@@ -160,9 +165,14 @@ export function codexEngine(options: CodexEngineOptions): Engine {
       const problem = await packageProblem(options.codex);
       return problem ? { ok: false, reason: problem } : probe(options, signal);
     },
-    review: ({ prompt, schema, change }) => pass("review", change, prompt + hostNote("report"), schema, options.effort),
-    verify: ({ findings, schema, change }) =>
-      pass("verify", change, renderVerifyPrompt(change, findings) + hostNote("list of verdicts"), schema, options.verifyEffort),
+    review: ({ prompt, schema, change }, signal) =>
+      pass("review", { change, prompt: prompt + hostNote("report"), schema, effort: options.effort }, signal),
+    verify: ({ findings, schema, change }, signal) =>
+      pass(
+        "verify",
+        { change, prompt: renderVerifyPrompt(change, findings) + hostNote("list of verdicts"), schema, effort: options.verifyEffort },
+        signal,
+      ),
     usage: () => [...usage],
   };
 }

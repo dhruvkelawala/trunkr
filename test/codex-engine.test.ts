@@ -6,7 +6,7 @@ import { chmod } from "node:fs/promises";
 import { codexEngine, strictSchema, type CodexEngineOptions } from "../src/codex-engine.ts";
 import { reportSchema } from "../src/report.ts";
 import { Pipeline } from "../src/pipeline.ts";
-import { checkoutChange, config, dummyKey, fakeClock, launchOptions, localChange, makeRepo, recordingSink, report, responsesEndpoint, tempDir } from "./support.ts";
+import { checkoutChange, config, dummyKey, run, fakeClock, launchOptions, localChange, makeRepo, recordingSink, report, responsesEndpoint, tempDir } from "./support.ts";
 
 const engineOptions = (overrides: Partial<CodexEngineOptions> & { runDir: string }): CodexEngineOptions => ({
   ...launchOptions(overrides),
@@ -190,5 +190,27 @@ describe("the Codex engine", () => {
       expect({ status: result.status, warning: result.warning }).toEqual({ status: "complete", warning: null });
       expect(codexRequests.length).toBe(1);
     });
+  });
+
+  test("an aborted pass stops Codex and every process it started, even one that ignores SIGTERM", async () => {
+    const dir = await tempDir();
+    const standIn = `${dir}/codex`;
+    await writeFile(standIn, `#!/bin/sh\ntrap '' TERM\nsleep 60 &\necho $! > ${dir}/child.pid\necho $$ > ${dir}/codex.pid\nwait\n`);
+    await chmod(standIn, 0o755);
+    const { runDir, change } = await localChange();
+    const engine = codexEngine(engineOptions({ runDir, codex: standIn }));
+    const controller = new AbortController();
+
+    const reviewing = engine.review({ prompt: "review", schema: reportSchema, change }, controller.signal).catch((e: Error) => e);
+    while (!(await Bun.file(`${dir}/codex.pid`).exists())) await Bun.sleep(20);
+    controller.abort();
+    const error = await reviewing;
+    await Bun.sleep(200);
+
+    expect(String(error)).toContain("codex was stopped in the review pass");
+    for (const name of ["codex.pid", "child.pid"]) {
+      const pid = Number((await Bun.file(`${dir}/${name}`).text()).trim());
+      expect({ name, alive: (await run(["kill", "-0", String(pid)], { cwd: dir, allowFailure: true })).code === 0 }).toEqual({ name, alive: false });
+    }
   });
 });

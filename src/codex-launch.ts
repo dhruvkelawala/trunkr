@@ -24,7 +24,7 @@ export type LaunchOptions = {
   hostEnv: Record<string, string | undefined>;
 };
 
-export type Ran = { code: number; stdout: string; stderr: string };
+export type Ran = { code: number; stdout: string; stderr: string; aborted: boolean };
 
 export type Usage = Omit<PassUsage, "pass">;
 
@@ -37,12 +37,14 @@ export type Exec = {
   error: string | null;
   /** Disallowed event items the session produced; the first one stopped it. */
   stoppedFor: string[];
+  /** Whether the signal stopped it. */
+  aborted: boolean;
 };
 
 /** One Codex launch: fresh HOME and CODEX_HOME under the run directory, removed by close(). */
 export type Session = {
   /** One `codex exec` session whose final message follows `schema`. */
-  exec(input: { prompt: string; schema: object; effort: string }): Promise<Exec>;
+  exec(input: { prompt: string; schema: object; effort: string }, signal: AbortSignal): Promise<Exec>;
   /** Runs argv inside the sandbox a review's shell gets. */
   sandbox(argv: string[]): Promise<Ran>;
   close(): Promise<void>;
@@ -250,7 +252,7 @@ export async function openSession(options: LaunchOptions, change: Change): Promi
   const at = { cwd: change.repo, env };
 
   return {
-    async exec({ prompt, schema, effort }) {
+    async exec({ prompt, schema, effort }, signal) {
       const schemaFile = `${dir}/schema.json`;
       const lastMessageFile = `${dir}/last-message.json`;
       await writeFile(schemaFile, JSON.stringify(schema));
@@ -262,7 +264,7 @@ export async function openSession(options: LaunchOptions, change: Change): Promi
         prompt,
       ];
       const stoppedFor: string[] = [];
-      const ran = await run(codex, args, at, (line, stop) => {
+      const ran = await run(codex, args, { ...at, signal }, (line, stop) => {
         const item = parseEvents(line)[0]?.item;
         if (!item?.type || allowedItems.has(item.type)) return;
         stoppedFor.push(item.type === "mcp_tool_call" ? `mcp_tool_call(${item.server}/${item.tool})` : item.type);
@@ -278,6 +280,7 @@ export async function openSession(options: LaunchOptions, change: Change): Promi
         usage: events.flatMap((event) => (event.type === "turn.completed" && event.usage ? [usageOf(event.usage)] : [])),
         error: lastError(events) ?? (ran.code === 0 ? null : ran.stderr.trim().split("\n").at(-1) ?? null),
         stoppedFor,
+        aborted: ran.aborted,
       };
     },
     sandbox: (argv) => run(codex, ["sandbox", ...config(sandboxSettings), "--", ...argv], at),
@@ -318,23 +321,34 @@ function lastError(events: Event[]): string | null {
   return failed?.error?.message ?? failed?.message ?? null;
 }
 
-/** Runs a command to its end, calling `onLine` with each complete stdout line and a way to kill it. */
+/**
+ * Runs a command to its end in its own process group, calling `onLine` with each complete
+ * stdout line and a way to kill it. When `signal` aborts, the whole group is killed at once:
+ * trunkr may exit right after, so there is no later moment to escalate from SIGTERM.
+ */
 function run(
   command: string,
   args: string[],
-  options: { cwd: string; env: Record<string, string> },
+  options: { cwd: string; env: Record<string, string>; signal?: AbortSignal },
   onLine?: (line: string, stop: () => void) => void,
 ): Promise<Ran> {
   return new Promise((resolve) => {
-    // Its own process group, so stopping it also stops every process it started.
     const child = spawn(command, args, { cwd: options.cwd, env: options.env, stdio: ["ignore", "pipe", "pipe"], detached: true });
-    const stop = () => {
+    const signalGroup = (signal: string) => {
       try {
-        if (child.pid) process.kill(-child.pid, "SIGKILL");
+        if (child.pid) process.kill(-child.pid, signal);
       } catch {
-        child.kill("SIGKILL");
+        child.kill(signal);
       }
     };
+    const stop = () => signalGroup("SIGKILL");
+    let aborted = false;
+    const onAbort = () => {
+      aborted = true;
+      stop();
+    };
+    if (options.signal?.aborted) onAbort();
+    else options.signal?.addEventListener("abort", onAbort, { once: true });
     let stdout = "";
     let stderr = "";
     let pending = "";
@@ -346,7 +360,11 @@ function run(
       for (const line of lines) onLine?.(line, stop);
     });
     child.stderr.on("data", (chunk) => (stderr += chunk));
-    child.on("error", (error) => resolve({ code: 1, stdout, stderr: `${stderr}${error.message}` }));
-    child.on("close", (code) => resolve({ code: code ?? 1, stdout, stderr }));
+    const finish = (code: number, extra = "") => {
+      options.signal?.removeEventListener("abort", onAbort);
+      resolve({ code, stdout, stderr: `${stderr}${extra}`, aborted });
+    };
+    child.on("error", (error) => finish(1, error.message));
+    child.on("close", (code) => finish(code ?? 1));
   });
 }
