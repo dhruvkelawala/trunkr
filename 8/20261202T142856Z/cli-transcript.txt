@@ -1,0 +1,88 @@
+# trunkr replay drive, at affe273fb52ccebbfefd057481538a10a53e45e0, 2026-12-02T14:28:46Z
+$ pwd; git rev-parse --show-toplevel
+/tmp/tmp.6pOLKvWtvL
+fatal: not a git repository (or any parent up to mount point /)
+
+# GitHub before: comments=0 reviews=0
+
+$ trunkr replay dhruvkelawala/trunkr 12 --head 7bde5828cbbea5119d6f55b12441f5bf244993f0 --at 2026-12-02T13:45:00Z --saved-report saved --out out1
+HIGH src/replay.ts:1 Sample finding from a saved report
+  a sample consequence
+1 finding.
+Report: /tmp/tmp.6pOLKvWtvL/out1/report.json
+Summary: /tmp/tmp.6pOLKvWtvL/out1/summary.md
+exit 0
+status=complete reason=None head=7bde5828cbbea5119d6f55b12441f5bf244993f0 base=6902bb22630eb49607f0bc8736355dbcf199e55a
+  repo  exact       dhruvkelawala/trunkr  (named by the caller)
+  pr    exact       12  (named by the caller)
+  at    exact       2026-12-02T13:45:00.000Z  (--at)
+  head  exact       7bde5828cbbea5119d6f55b12441f5bf244993f0  (--head)
+  base  inferred    6902bb22630eb49607f0bc8736355dbcf199e55a  (branch-at-time: the last first-parent commit on chore/2-scaffold-repo committed at or before 2026-12-02T13:45:00.000Z)
+  title unavailable None  (the PR was opened at 2026-12-02T14:00:28Z, after the replay time)
+  body  unavailable None  (the PR was opened at 2026-12-02T14:00:28Z, after the replay time)
+
+$ trunkr replay dhruvkelawala/trunkr 12 --head 7bde5828cbbea5119d6f55b12441f5bf244993f0 --at 2026-12-02T14:02:00Z --saved-report saved --out out2
+HIGH src/replay.ts:1 Sample finding from a saved report
+  a sample consequence
+1 finding.
+Report: /tmp/tmp.6pOLKvWtvL/out2/report.json
+Summary: /tmp/tmp.6pOLKvWtvL/out2/summary.md
+exit 0
+status=complete reason=None head=7bde5828cbbea5119d6f55b12441f5bf244993f0 base=6902bb22630eb49607f0bc8736355dbcf199e55a
+  repo  exact       dhruvkelawala/trunkr  (named by the caller)
+  pr    exact       12  (named by the caller)
+  at    exact       2026-12-02T14:02:00.000Z  (--at)
+  head  exact       7bde5828cbbea5119d6f55b12441f5bf244993f0  (--head)
+  base  inferred    6902bb22630eb49607f0bc8736355dbcf199e55a  (branch-at-time: the last first-parent commit on chore/2-scaffold-repo committed at or before 2026-12-02T14:02:00.000Z)
+  title exact       <47 chars>  (never renamed)
+  body  exact       <8899 chars>  (description edit history)
+
+$ trunkr replay dhruvkelawala/trunkr 12  --saved-report saved --out out3
+HIGH src/replay.ts:1 Sample finding from a saved report
+  a sample consequence
+1 finding.
+Report: /tmp/tmp.6pOLKvWtvL/out3/report.json
+Summary: /tmp/tmp.6pOLKvWtvL/out3/summary.md
+exit 0
+status=complete reason=None head=c08386d08d52ef324d3caf804a086acf93229981 base=6902bb22630eb49607f0bc8736355dbcf199e55a
+  repo  exact       dhruvkelawala/trunkr  (named by the caller)
+  pr    exact       12  (named by the caller)
+  at    inferred    2026-12-02T14:00:28.000Z  (the later of the head's commit time and the PR's creation)
+  head  exact       c08386d08d52ef324d3caf804a086acf93229981  (the PR's current head)
+  base  inferred    6902bb22630eb49607f0bc8736355dbcf199e55a  (branch-at-time: the last first-parent commit on chore/2-scaffold-repo committed at or before 2026-12-02T14:00:28.000Z)
+  title exact       <47 chars>  (never renamed)
+  body  exact       <8899 chars>  (description edit history)
+
+$ cat out2/summary.md
+# trunkr review
+
+- Reviewed: `7bde5828cbbe` against `6902bb22630e`
+- Engine: saved report
+- Coverage: 1 of 1 selected files reviewed (1 changed), complete
+- Findings: 1 (0 dropped by verify)
+
+## high: Sample finding from a saved report
+
+`src/replay.ts:1` · correctness · confidence high
+
+- Input: a sample input
+- Operation: a sample operation
+- Consequence: a sample consequence
+
+
+## Snapshot
+
+- Repo: dhruvkelawala/trunkr (exact: named by the caller)
+- PR: #12 (exact: named by the caller)
+- At: 2026-12-02T14:02:00.000Z (exact: --at)
+- Head: `7bde5828cbbe` (exact: --head)
+- Base: `6902bb22630e` (inferred: branch-at-time: the last first-parent commit on chore/2-scaffold-repo committed at or before 2026-12-02T14:02:00.000Z)
+- Title: exact (never renamed)
+- Description: exact (description edit history)
+
+$ ls out2
+report.json
+summary.md
+
+# GitHub after: comments=0 reviews=0
+# nothing posted

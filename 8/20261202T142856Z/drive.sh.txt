@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+# Drive for #8: trunkr replay against real GitHub (dhruvkelawala/trunkr PR 12), run from a
+# directory that is not a git repository. Title and body values are shown as lengths only.
+set -uo pipefail
+TRUNKR=${TRUNKR:?path to bin/trunkr}
+work=$(mktemp -d); cd "$work"
+echo "\$ pwd; git rev-parse --show-toplevel"; pwd; git rev-parse --show-toplevel 2>&1 | head -1
+python3 - "$work/saved" <<'PY'
+import json, os, sys
+d = sys.argv[1]; os.makedirs(d)
+f = {"path": "src/replay.ts", "start_line": 1, "end_line": 1, "severity": "high", "category": "correctness",
+     "confidence": "high", "title": "Sample finding from a saved report", "input": "a sample input",
+     "operation": "a sample operation", "consequence": "a sample consequence"}
+json.dump({"change_model": "sample", "findings": [f], "coverage": {"status": "complete", "all_changed_files": 1, "selected_files": 1, "reviewed_files": 1}}, open(f"{d}/report.json", "w"))
+json.dump({"verdicts": [{"index": 0, "new_in_change": "yes", "intended": "no", "premise": "holds", "matters": "yes", "reason": "sample"}]}, open(f"{d}/verdicts.json", "w"))
+PY
+show() {
+  python3 - "$1/report.json" <<'PY'
+import json, sys
+r = json.load(open(sys.argv[1]))
+print(f"status={r['status']} reason={r['reason']} head={r['head']} base={r['base']}")
+for k, v in (r.get("snapshot") or {}).items():
+    value = v["value"]
+    if k in ("title", "body") and value is not None: value = f"<{len(value)} chars>"
+    print(f"  {k:5} {v['provenance']:11} {value}  ({v['how']})")
+PY
+}
+before=$(gh pr view 12 --repo dhruvkelawala/trunkr --json comments,reviews --jq '"comments=\(.comments|length) reviews=\(.reviews|length)"' 2>/dev/null)
+echo; echo "# GitHub before: $before"
+n=0
+for args in "--head 7bde5828cbbea5119d6f55b12441f5bf244993f0 --at 2026-12-02T13:45:00Z" \
+            "--head 7bde5828cbbea5119d6f55b12441f5bf244993f0 --at 2026-12-02T14:02:00Z" \
+            ""; do
+  n=$((n+1)); out="$work/out$n"
+  echo; echo "\$ trunkr replay dhruvkelawala/trunkr 12 $args --saved-report saved --out out$n"
+  # shellcheck disable=SC2086
+  "$TRUNKR" replay dhruvkelawala/trunkr 12 $args --saved-report saved --out "out$n"; echo "exit $?"
+  show "$out"
+done
+echo; echo "\$ cat out2/summary.md"; cat "$work/out2/summary.md"
+echo; echo "\$ ls out2"; ls "$work/out2"
+after=$(gh pr view 12 --repo dhruvkelawala/trunkr --json comments,reviews --jq '"comments=\(.comments|length) reviews=\(.reviews|length)"' 2>/dev/null)
+echo; echo "# GitHub after: $after"
+[ "$before" = "$after" ] && echo "# nothing posted" || echo "# CHANGED"
