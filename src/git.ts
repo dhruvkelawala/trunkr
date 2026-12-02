@@ -83,6 +83,6 @@ export async function requireAttrSource(options: GitOptions): Promise<void> {
   const answer = await git(["check-attr", "binary", "--", "probe"], { ...options, env: { ...options.env, GIT_ATTR_SOURCE: commit } });
   if (answer.trim() !== "probe: binary: set") {
     const version = (await git(["--version"], options)).trim();
-    throw new GitError(`${version} ignores GIT_ATTR_SOURCE, so a change's own .gitattributes could hide its files; trunkr needs git 2.40 or newer`);
+    throw new GitError(`${version} ignores GIT_ATTR_SOURCE, so a change's own .gitattributes could hide its files; trunkr needs git 2.41 or newer`);
   }
 }
