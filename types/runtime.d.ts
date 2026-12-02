@@ -61,6 +61,7 @@ declare module "node:fs/promises" {
   export function readFile(path: string): Promise<Uint8Array>;
   export function writeFile(path: string, data: string | Uint8Array, options?: { flag: "wx" }): Promise<void>;
   export function readlink(path: string): Promise<string>;
+  export function realpath(path: string): Promise<string>;
   export function open(path: string, flags: number): Promise<FileHandle>;
   export function mkdir(path: string, options: { recursive: true }): Promise<string | undefined>;
   export function mkdtemp(prefix: string): Promise<string>;

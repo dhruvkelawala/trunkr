@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { displayName } from "./brand.ts";
@@ -28,6 +28,11 @@ function parse(args: string[]): Record<string, string> | null {
   return options.repo ? options : null;
 }
 
+async function sameDirectory(a: string, b: string): Promise<boolean> {
+  const real = (path: string) => realpath(path).catch(() => path);
+  return (await real(a)) === (await real(b));
+}
+
 async function main(args: string[]): Promise<number> {
   const options = parse(args);
   if (!options) {
@@ -37,7 +42,7 @@ async function main(args: string[]): Promise<number> {
   const from = options.from ?? process.cwd();
   const saved = options["saved-report"] ? resolve(from, options["saved-report"]) : null;
   const out = options.out ? resolve(from, options.out) : null;
-  if (saved && out === saved) {
+  if (saved && out && (await sameDirectory(saved, out))) {
     process.stderr.write(`${displayName}: --out must not be the --saved-report directory\n`);
     return 2;
   }

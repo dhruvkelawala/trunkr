@@ -1,10 +1,11 @@
 import { describe, expect, test } from "bun:test";
 import { readdir } from "node:fs/promises";
+import type { ChangeSource } from "../src/change.ts";
 import type { Engine } from "../src/engine.ts";
 import { localTree } from "../src/local-tree.ts";
 import { Pipeline } from "../src/pipeline.ts";
 import { terminalSink } from "../src/terminal-sink.ts";
-import { config, fakeClock, fakeEngine, makeRepo, tempDir } from "./support.ts";
+import { config, fakeClock, fakeEngine, makeRepo, recordingSink, tempDir } from "./support.ts";
 
 const key = "sk-test~~~>>>?key-0123456789";
 const base64 = btoa(key);
@@ -77,8 +78,35 @@ describe("the fail-soft guard", () => {
       for (const leak of leaks) {
         for (const text of [result.warning ?? "", reportJson, summary, printed]) expect(text).not.toContain(leak);
       }
-      await Bun.sleep(1000);
       expect(await readdir(runDir, { recursive: true, withFileTypes: true })).toEqual([]);
     });
   }
+
+  test("a deadline that fires while the snapshot is being built leaves nothing once the build stops", async () => {
+    const repo = await makeRepo();
+    await repo.write("src/app.ts", "export const a = 13;\n");
+    const runDir = await tempDir();
+    let fire = () => {};
+    const deadline = new Promise<void>((resolve) => (fire = resolve));
+    const snapshot = localTree({ repo: repo.dir, runDir });
+    let building: Promise<unknown> = Promise.resolve();
+    const source: ChangeSource = {
+      resolve() {
+        fire();
+        const build = snapshot.resolve();
+        building = build;
+        return build;
+      },
+      dispose: () => snapshot.dispose(),
+    };
+
+    const result = await Pipeline.run(source, config(), fakeEngine({}), recordingSink(), {
+      now: () => 0,
+      sleep: () => deadline,
+    });
+    await building.catch(() => {});
+
+    expect(result.warning).toBe("review failed: the review passed its 55-minute deadline");
+    expect(await readdir(runDir, { recursive: true, withFileTypes: true })).toEqual([]);
+  });
 });

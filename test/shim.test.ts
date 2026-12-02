@@ -73,19 +73,23 @@ describe("the trunkr shim", () => {
     expect(JSON.parse(await Bun.file(`${repo.dir}/src/out/report.json`).text()).status).toBe("complete");
   });
 
-  test("refuses to write its report over the saved report it replays", async () => {
+  test("refuses to write its report over the saved report it replays, however the path is spelled", async () => {
     const repo = await makeRepo();
     const saved = await savedReview();
+    const link = `${await tempDir()}/link`;
+    await run(["ln", "-s", saved, link], { cwd: repo.dir });
     const before = await Bun.file(`${saved}/report.json`).text();
 
-    const { code, stderr } = await run([`${trunkrHome}/bin/trunkr`, "review", "--saved-report", saved, "--out", `${saved}/.`], {
-      cwd: repo.dir,
-      env: testEnv,
-      allowFailure: true,
-    });
+    for (const out of [`${saved}/.`, link]) {
+      const { code, stderr } = await run([`${trunkrHome}/bin/trunkr`, "review", "--saved-report", saved, "--out", out], {
+        cwd: repo.dir,
+        env: testEnv,
+        allowFailure: true,
+      });
 
-    expect(code).toBe(2);
-    expect(stderr).toContain("--out must not be the --saved-report directory");
-    expect(await Bun.file(`${saved}/report.json`).text()).toBe(before);
+      expect(code).toBe(2);
+      expect(stderr).toContain("--out must not be the --saved-report directory");
+      expect(await Bun.file(`${saved}/report.json`).text()).toBe(before);
+    }
   });
 });

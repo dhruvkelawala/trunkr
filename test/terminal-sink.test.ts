@@ -1,8 +1,8 @@
 import { describe, expect, test } from "bun:test";
+import { writeFile } from "node:fs/promises";
 import { localTree } from "../src/local-tree.ts";
 import { Pipeline } from "../src/pipeline.ts";
 import { terminalSink } from "../src/terminal-sink.ts";
-import { writeFile } from "node:fs/promises";
 import { config, fakeClock, fakeEngine, finding, makeRepo, report, run, tempDir } from "./support.ts";
 
 describe("TerminalSink", () => {
