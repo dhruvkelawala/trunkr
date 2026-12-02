@@ -148,4 +148,35 @@ describe("LocalTree", () => {
       expect(await git("cat-file", "blob", `${change.head}:notes.txt`)).toBe("still lower\nwith lf\n");
     });
   });
+
+  test("never runs the repo's core.fsmonitor hook while reading its index", async () => {
+    const repo = await makeRepo();
+    await repo.write("src/app.ts", "export const a = 10;\n");
+    const marker = `${await tempDir()}/fsmonitor-ran`;
+    const hook = `${await tempDir()}/fsmonitor`;
+    await writeFile(hook, `#!/bin/sh\ntouch ${marker}\n`);
+    await run(["chmod", "+x", hook], { cwd: repo.dir });
+    await repo.git("config", "core.fsmonitor", hook);
+
+    const { result } = await reviewSeeing(repo.dir, async () => {});
+
+    expect(result.status).toBe("complete");
+    expect(await Bun.file(marker).exists()).toBe(false);
+  });
+
+  test("keeps the committed version of files a sparse checkout leaves out", async () => {
+    const repo = await makeRepo({ "src/app.ts": "export const a = 1;\n", "docs/guide.md": "old\n" });
+    await repo.write("docs/guide.md", "new\n");
+    await repo.write("docs/added.md", "added\n");
+    await repo.git("add", "docs");
+    await repo.git("commit", "-q", "-m", "docs");
+    await repo.git("sparse-checkout", "set", "--no-cone", "/src/");
+    expect(await Bun.file(`${repo.dir}/docs/guide.md`).exists()).toBe(false);
+
+    await reviewSeeing(repo.dir, async (git, change) => {
+      expect(await git("show", `${change.head}:docs/guide.md`)).toBe("new\n");
+      expect(await git("show", `${change.head}:docs/added.md`)).toBe("added\n");
+      expect(change.paths.map(({ path, status }) => `${status} ${path}`).sort()).toEqual(["A docs/added.md", "M docs/guide.md"]);
+    });
+  });
 });

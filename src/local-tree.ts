@@ -3,7 +3,7 @@ import { lstat, mkdir, open, readlink, rm } from "node:fs/promises";
 import { StopReview, type Change, type ChangedPath, type ChangeSource } from "./change.ts";
 import { git, gitBytes } from "./git.ts";
 
-type IndexEntry = { mode: string; object: string; path: string };
+type IndexEntry = { mode: string; object: string; path: string; sparse?: boolean };
 
 const decoder = new TextDecoder();
 const snapshotIdentity = {
@@ -34,14 +34,14 @@ export function localTree({ repo, runDir }: { repo: string; runDir: string }): C
   const stillWanted = () => {
     if (abandoned) throw new Error("the snapshot was abandoned");
   };
-  const inRepo = (args: string[]) => gitBytes(args, { cwd: repo });
+  const inRepo = (args: string[]) => gitBytes(["-c", "core.fsmonitor=false", ...args], { cwd: repo });
   const inPrivate = (args: string[], input?: string | Uint8Array) => {
     stillWanted();
     return git(args, { cwd: runDir, env: { ...env, ...snapshotIdentity }, ...(input === undefined ? {} : { input }) });
   };
 
   async function snapshotObject(entry: IndexEntry): Promise<IndexEntry | null> {
-    if (entry.mode === "160000") return entry;
+    if (entry.mode === "160000" || entry.sparse) return entry;
     const path = `${repo}/${entry.path}`;
     let stats;
     try {
@@ -68,10 +68,10 @@ export function localTree({ repo, runDir }: { repo: string; runDir: string }): C
   }
 
   async function trackedEntries(): Promise<IndexEntry[]> {
-    return nulSeparated(await inRepo(["ls-files", "-z", "--stage"])).map((line) => {
+    return nulSeparated(await inRepo(["ls-files", "-z", "-t", "--stage"])).map((line) => {
       const tab = line.indexOf("\t");
-      const [mode = "", object = ""] = line.slice(0, tab).split(" ");
-      return { mode, object, path: line.slice(tab + 1) };
+      const [tag = "", mode = "", object = ""] = line.slice(0, tab).split(" ");
+      return { mode, object, path: line.slice(tab + 1), sparse: tag === "S" };
     });
   }
 
