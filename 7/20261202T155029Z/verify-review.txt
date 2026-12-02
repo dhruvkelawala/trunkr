@@ -1,0 +1,6 @@
+doctor: run lead7-c9f3cd0 ok (proxy group 2588690 on 127.0.0.1:47310 only, trunkr c9f3cd004c7e, uncommitted digest e3b0c44298fc)
+MEDIUM app.ts:1 VERIFY-FINDING the limit goes negative
+  gets -1
+1 finding.
+Report: /home/omus/.cache/trunkr/verify/captures/lead7-c9f3cd0/review/report.json
+Summary: /home/omus/.cache/trunkr/verify/captures/lead7-c9f3cd0/review/summary.md
