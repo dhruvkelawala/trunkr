@@ -2,7 +2,8 @@ import { describe, expect, test } from "bun:test";
 import { localTree } from "../src/local-tree.ts";
 import { Pipeline } from "../src/pipeline.ts";
 import { terminalSink } from "../src/terminal-sink.ts";
-import { config, fakeClock, fakeEngine, finding, makeRepo, report, tempDir } from "./support.ts";
+import { writeFile } from "node:fs/promises";
+import { config, fakeClock, fakeEngine, finding, makeRepo, report, run, tempDir } from "./support.ts";
 
 describe("TerminalSink", () => {
   test("prints the findings and writes report.json and summary.md", async () => {
@@ -35,5 +36,27 @@ describe("TerminalSink", () => {
     expect(summary).toContain("## high: Counter overflows");
     expect(summary).toContain("`src/app.ts:3-5` · correctness · confidence high");
     expect(summary).toContain("- Consequence: the total wraps");
+  });
+
+  test("replaces an output file that is a symlink instead of writing through it", async () => {
+    const repo = await makeRepo();
+    await repo.write("src/app.ts", "export const a = 11;\n");
+    const outDir = await tempDir();
+    const victim = `${await tempDir()}/victim.txt`;
+    await writeFile(victim, "keep me\n");
+    await run(["ln", "-s", victim, `${outDir}/report.json`], { cwd: outDir });
+    await run(["ln", "-s", victim, `${outDir}/summary.md`], { cwd: outDir });
+
+    const result = await Pipeline.run(
+      localTree({ repo: repo.dir, runDir: await tempDir() }),
+      config(),
+      fakeEngine({ review: report([]) }),
+      terminalSink(outDir, () => {}),
+      fakeClock(),
+    );
+
+    expect(result.warning).toBe(null);
+    expect(await Bun.file(victim).text()).toBe("keep me\n");
+    expect(JSON.parse(await Bun.file(`${outDir}/report.json`).text()).status).toBe("complete");
   });
 });
