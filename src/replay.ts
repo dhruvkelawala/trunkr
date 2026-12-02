@@ -7,14 +7,13 @@ export type ReplayOptions = {
   forge: Forge;
   repo: string;
   pr: number;
-  /** The reviewed commit. Without it, the PR's current head, replayed as of now. */
+  /** The reviewed commit. Without it, the PR's current head. */
   head?: string;
   /** The review time. Needs `head`. */
   at?: string;
   /** A base the caller has a record of, such as a saved review event. */
   base?: string;
   runDir: string;
-  now?: () => number;
 };
 
 const commitId = /^[0-9a-f]{40}([0-9a-f]{24})?$/;
@@ -137,9 +136,7 @@ export function replay(options: ReplayOptions): ChangeSource {
     const head = await fetchHead(options.head ?? pull.headRefOid);
 
     let at: Sourced<string>;
-    if (options.head === undefined) {
-      at = { value: new Date((options.now ?? Date.now)()).toISOString(), provenance: "exact", how: "the replay time, since no --head was given" };
-    } else if (options.at !== undefined) {
+    if (options.at !== undefined) {
       at = { value: new Date(options.at).toISOString(), provenance: "exact", how: "--at" };
     } else {
       const committed = await inHistory(["show", "-s", "--format=%cI", head]);
@@ -161,6 +158,10 @@ export function replay(options: ReplayOptions): ChangeSource {
       base = { value: options.base, provenance: "exact", how: "--base" };
     } else {
       base = await inferBase(pull, history, head, when);
+      // A base that already holds the head (a merged PR replayed too late) would review nothing.
+      if (await inHistory(["merge-base", "--is-ancestor", head, base.value as string]).then(() => true, () => false)) {
+        throw new StopReview(`the inferred base already contains the head, so there is nothing to review; pass --at or --base (${base.how})`);
+      }
     }
     const baseSha = base.value as string;
     await inHistory(["update-ref", "refs/trunkr/base", baseSha]);
@@ -178,7 +179,7 @@ export function replay(options: ReplayOptions): ChangeSource {
       repo: { value: repo, provenance: "exact", how: caller },
       pr: { value: pr, provenance: "exact", how: caller },
       at,
-      head: { value: head, provenance: "exact", how: options.head === undefined ? "the PR's head at the replay time" : "--head" },
+      head: { value: head, provenance: "exact", how: options.head === undefined ? "the PR's current head" : "--head" },
       base,
       title,
       body,

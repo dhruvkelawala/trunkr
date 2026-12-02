@@ -257,5 +257,35 @@ describe("replay", () => {
       expect(await readdir(runDir)).toEqual([]);
     }
   });
+
+  test("replaying a merged PR's current head uses its historical cutoff, and a base that already holds the head stops the replay", async () => {
+    const remote = await pastPullRequest();
+    await remote.sh(["merge", "-q", "--no-ff", "-m", "merge feature", "feature"], "2026-11-15T10:00:00Z");
+    const forge = () => fakeForge({ remote: remote.dir, pull: remote.pull, history: remote.history });
+
+    const sink = recordingSink();
+    const engine = fakeEngine({ review: report([]) });
+    const current = await Pipeline.run(replay({ forge: forge(), repo: "octo/app", pr: 7, runDir: await tempDir() }), config(), engine, sink, fakeClock());
+    expect(current.status).toBe("complete");
+    const snapshot = sink.delivered[0]?.outcome.snapshot;
+    expect(snapshot?.head).toEqual({ value: remote.laterHead, provenance: "exact", how: "the PR's current head" });
+    expect(snapshot?.at).toEqual({
+      value: "2026-11-14T10:00:00.000Z",
+      provenance: "inferred",
+      how: "the later of the head's commit time and the PR's creation",
+    });
+    expect(snapshot?.base?.value).toBe(remote.laterBase);
+    expect(engine.prompts[0]).toContain("- later-feature.txt");
+
+    const late = await Pipeline.run(
+      replay({ forge: forge(), repo: "octo/app", pr: 7, head: remote.head, at: "2026-11-16T00:00:00Z", runDir: await tempDir() }),
+      config(),
+      fakeEngine({ review: report([]) }),
+      recordingSink(),
+      fakeClock(),
+    );
+    expect(late.status).toBe("stopped");
+    expect(late.warning).toContain("the inferred base already contains the head");
+  });
 });
 
