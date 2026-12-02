@@ -49,3 +49,14 @@ export function linesChanged(diff: string, start: number, end: number): boolean 
   }
   return false;
 }
+
+/** What decides a replay's review besides its snapshot: prompt hashes, a hash over trunkr's source, and Codex's version. */
+export type RunInputs = { prompts: Record<string, string>; source: string; codex: string };
+
+/** Whether every run recorded the same inputs. A run that recorded none, or no runs at all, is not proof. */
+export function sameInputs(runs: { inputs?: RunInputs }[]) {
+  const recorded = runs.flatMap(({ inputs }) => (inputs ? [JSON.stringify(inputs)] : []));
+  const distinct = new Set(recorded).size;
+  const unrecorded = runs.length - recorded.length;
+  return { runs: runs.length, unrecorded, distinct, identical: runs.length > 0 && unrecorded === 0 && distinct === 1 };
+}

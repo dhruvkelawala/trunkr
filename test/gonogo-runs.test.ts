@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { linesChanged, runFindings } from "../src/gonogo-runs.ts";
+import { linesChanged, runFindings, sameInputs } from "../src/gonogo-runs.ts";
 import { finding } from "./support.ts";
 
 describe("a replay run's findings", () => {
@@ -45,5 +45,19 @@ describe("whether a finding's lines changed later", () => {
 
   test("counts an insertion just after a line as touching it", () => {
     expect(linesChanged("@@ -7,0 +8,2 @@\n+x\n", 7, 7)).toBe(true);
+  });
+});
+
+describe("whether every run had the same trunkr inputs", () => {
+  const inputs = { prompts: { "review.md": "a" }, source: "s", codex: "codex-cli 0.173.0" };
+
+  test("is true only when every run recorded the same inputs", () => {
+    expect(sameInputs([{ inputs }, { inputs: { ...inputs } }])).toEqual({ runs: 2, unrecorded: 0, distinct: 1, identical: true });
+    expect(sameInputs([{ inputs }, { inputs: { ...inputs, source: "t" } }]).identical).toBe(false);
+  });
+
+  test("is false when a run recorded nothing, or there are no runs", () => {
+    expect(sameInputs([{ inputs }, {}])).toEqual({ runs: 2, unrecorded: 1, distinct: 1, identical: false });
+    expect(sameInputs([]).identical).toBe(false);
   });
 });

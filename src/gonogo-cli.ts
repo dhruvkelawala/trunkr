@@ -2,19 +2,24 @@
 // and stay in <dir>, which must be outside every git work tree; only counts are printed.
 //
 //   bun src/gonogo-cli.ts corpus <dir> --events <saved events dir> --repo <owner/name>...
+//   bun src/gonogo-cli.ts sample <dir> --size <n> --seed <n>
 //   bun src/gonogo-cli.ts run <dir> --cohort <deciding|inferred|not-reviewed>... [--jobs <n>]
 //   bun src/gonogo-cli.ts packet <dir> --cohort <...>...
 //   bun src/gonogo-cli.ts score <dir> <answers.json>
 //
 // `run` needs TRUNKR_MODEL_KEY; the model, endpoint and efforts come from the frozen manifest.
 import { lstat, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { resolve } from "node:path";
 import { git } from "./git.ts";
 import { githubForge } from "./forge.ts";
 import {
   completedReviews,
   corpusSnapshots,
   notReviewedSnapshot,
+  nothingPostedTable,
   parseManifest,
+  sampleInferred,
+  toReplay,
   type Cohort,
   type CodexReview,
   type GateSnapshot,
@@ -23,7 +28,7 @@ import {
   type Sourced,
 } from "./gonogo-corpus.ts";
 import { buildPacket, renderPage, toAnswers, type PacketModel, type PageAnswers } from "./gonogo-packet.ts";
-import { linesChanged, runFindings } from "./gonogo-runs.ts";
+import { linesChanged, runFindings, sameInputs, type RunInputs } from "./gonogo-runs.ts";
 import { score, shareGroups, candidatePairs, verdict, type TrunkrFinding } from "./gonogo-score.ts";
 import { prTextAt } from "./replay.ts";
 import { sha256 } from "./selector-gate.ts";
@@ -213,6 +218,7 @@ function corpusCounts(manifest: Manifest) {
     notReviewed: count((snapshot) => snapshot.cohort === "not-reviewed"),
     inferredBecause: reasons,
     codexFindings: manifest.snapshots.reduce((sum, snapshot) => sum + (snapshot.codex?.findings.length ?? 0), 0),
+    nothingPostedByFlag: nothingPostedTable(manifest.snapshots),
   };
 }
 
@@ -224,6 +230,38 @@ async function frozenManifest(dir: string): Promise<Manifest> {
   const manifest = parseManifest(manifestText);
   if (JSON.stringify(await promptHashes()) !== JSON.stringify(manifest.prompts)) throw new Error("prompts/ changed since the corpus was frozen");
   return manifest;
+}
+
+/** The trunkr commit the replays run, with "+dirty" when its checkout has changes. */
+async function trunkrVersion(): Promise<string> {
+  try {
+    const [head, status] = await Promise.all([git(["rev-parse", "HEAD"], { cwd: home }), git(["status", "--porcelain"], { cwd: home })]);
+    return `${head.trim()}${status.trim() ? "+dirty" : ""}`;
+  } catch {
+    return "unknown";
+  }
+}
+
+/** Every file under `path` in trunkr's checkout, relative to it. */
+async function filesUnder(path: string): Promise<string[]> {
+  const root = resolve(home);
+  const entries = await readdir(`${root}/${path}`, { recursive: true, withFileTypes: true });
+  return entries.filter((entry) => entry.isFile()).map((entry) => `${resolve(entry.parentPath).slice(root.length + 1)}/${entry.name}`);
+}
+
+/**
+ * What decides a replay's review besides its snapshot, read as the replay starts: the prompts'
+ * hashes, one hash over trunkr's source, rules and lockfile (the gate's own files aside), and Codex's version.
+ */
+async function runInputs(): Promise<RunInputs> {
+  const paths = [...(await filesUnder("src")), ...(await filesUnder("bin")), ...(await filesUnder("rules")), "package.json", "bun.lock"]
+    .filter((path) => !/^src\/gonogo-/.test(path))
+    .sort();
+  const lines: string[] = [];
+  for (const path of paths) lines.push(`${sha256(await readFile(`${home}/${path}`))}  ${path}`);
+  const codex = Bun.spawn([process.env.TRUNKR_CODEX as string, "--version"], { cwd: home, env: hostEnv(), stdin: "ignore", stdout: "pipe", stderr: "pipe" });
+  const [version] = await Promise.all([new Response(codex.stdout).text(), codex.exited]);
+  return { prompts: await promptHashes(), source: sha256(lines.join("\n")), codex: version.trim() };
 }
 
 const runDir = (dir: string, snapshot: GateSnapshot, run: 1 | 2) => `${dir}/runs/${snapshot.id}/run${run}`;
@@ -243,6 +281,7 @@ async function replayOnce(dir: string, manifest: Manifest, snapshot: GateSnapsho
     TRUNKR_EFFORT: manifest.settings.effort,
     TRUNKR_VERIFY_EFFORT: manifest.settings.verifyEffort,
   };
+  const inputs = await runInputs();
   const started = Date.now();
   const child = Bun.spawn([`${home}/bin/trunkr`, ...args], { cwd: out, env, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
   const [stdout, stderr, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
@@ -258,17 +297,19 @@ async function replayOnce(dir: string, manifest: Manifest, snapshot: GateSnapsho
   }
   // The report decides, as it does when the runs are scored; the exit code is kept beside it.
   const status = report?.status ?? "failed";
-  await writeFile(`${out}/done.json`, `${JSON.stringify({ status, exit: code, seconds: Math.round((Date.now() - started) / 1000) })}\n`);
+  await writeFile(`${out}/done.json`, `${JSON.stringify({ status, exit: code, seconds: Math.round((Date.now() - started) / 1000), trunkr: await trunkrVersion(), inputs })}\n`);
   return { status };
 }
 
 async function runGate(dir: string, cohorts: Cohort[], jobs: number): Promise<void> {
   const key = process.env.TRUNKR_MODEL_KEY;
   if (!key) throw new Error("TRUNKR_MODEL_KEY is not set");
+  // Without it, the replay would find whatever `codex` is on PATH, and every run would fail preflight.
+  if (!process.env.TRUNKR_CODEX) throw new Error("set TRUNKR_CODEX to the codex that ci/install-codex.sh installed");
   const manifest = await frozenManifest(dir);
   const secrets = [key, await githubToken()].filter((secret): secret is string => !!secret);
   const tasks: { snapshot: GateSnapshot; run: 1 | 2 }[] = [];
-  for (const snapshot of manifest.snapshots.filter(({ cohort }) => cohorts.includes(cohort))) {
+  for (const snapshot of toReplay(manifest, cohorts)) {
     for (const run of [1, 2] as const) if (!(await exists(`${runDir(dir, snapshot, run)}/done.json`))) tasks.push({ snapshot, run });
   }
   let next = 0;
@@ -288,7 +329,7 @@ async function runGate(dir: string, cohorts: Cohort[], jobs: number): Promise<vo
 }
 
 async function collectRuns(dir: string, manifest: Manifest, cohorts: Cohort[]) {
-  const replayed = manifest.snapshots.filter(({ cohort }) => cohorts.includes(cohort));
+  const replayed = toReplay(manifest, cohorts);
   const trunkr: TrunkrFinding[] = [];
   const failed: { snapshot: string; run: 1 | 2 }[] = [];
   for (const snapshot of replayed) {
@@ -323,7 +364,52 @@ async function makePacket(dir: string, cohorts: Cohort[]): Promise<void> {
     candidatePairs: Object.keys(model.pairs).length,
     sharedCandidates: page.pairs.filter((pair) => pair.merge).length,
     earlierQuestions: page.earlier.length,
+    decidingBaseHoldsHead: await baseHoldsHead(dir, manifest).then(({ held, unknown }) => ({ held: held.length, unknown: unknown.length })),
+    replayVersions: await runVersions(dir, toReplay(manifest, cohorts)),
   });
+}
+
+/** A bare store of `repo` in the gate directory holding `shas`, fetched from GitHub when missing. */
+async function withCommits(dir: string, repo: string, shas: string[]): Promise<Record<string, string>> {
+  const store = `${dir}/stores/${repo.replace("/", "__")}.git`;
+  if (!(await exists(store))) await git(["init", "-q", "--bare", store], { cwd: dir });
+  const env = { GIT_DIR: store };
+  const auth = ["-c", "credential.helper=", "-c", "credential.helper=!gh auth git-credential"];
+  for (const sha of shas) {
+    const have = await git(["cat-file", "-e", `${sha}^{commit}`], { cwd: dir, env }).then(() => true, () => false);
+    if (!have) await git([...auth, "fetch", "-q", "--no-tags", `https://github.com/${repo}.git`, sha], { cwd: dir, env }).catch(() => {});
+  }
+  return env;
+}
+
+/**
+ * Deciding snapshots whose exact base already contains the head (a replay of one has nothing to
+ * review), and those that couldn't be checked because a commit couldn't be fetched.
+ */
+async function baseHoldsHead(dir: string, manifest: Manifest): Promise<{ held: string[]; unknown: string[] }> {
+  const held: string[] = [];
+  const unknown: string[] = [];
+  for (const snapshot of manifest.snapshots.filter(({ cohort, base }) => cohort === "deciding" && base.sha)) {
+    const shas = [snapshot.head, snapshot.base.sha as string];
+    const env = await withCommits(dir, snapshot.repo, shas);
+    const present = await Promise.all(shas.map((sha) => git(["cat-file", "-e", `${sha}^{commit}`], { cwd: dir, env }).then(() => true, () => false)));
+    if (present.includes(false)) {
+      unknown.push(snapshot.id);
+      continue;
+    }
+    if (await git(["merge-base", "--is-ancestor", ...shas], { cwd: dir, env }).then(() => true, () => false)) held.push(snapshot.id);
+  }
+  return { held, unknown };
+}
+
+/** The trunkr commits the replays ran on, and whether every run recorded the same inputs. */
+async function runVersions(dir: string, replayed: GateSnapshot[]) {
+  const runs: { trunkr?: string; inputs?: RunInputs }[] = [];
+  for (const snapshot of replayed) for (const run of [1, 2] as const) runs.push(await json(`${runDir(dir, snapshot, run)}/done.json`));
+  const commits: Record<string, number> = {};
+  for (const { trunkr } of runs) commits[trunkr ?? "unrecorded"] = (commits[trunkr ?? "unrecorded"] ?? 0) + 1;
+  const inputs = [...new Set(runs.flatMap(({ inputs: recorded }) => (recorded ? [JSON.stringify(recorded)] : [])))].map((recorded) => JSON.parse(recorded) as RunInputs);
+  return { commits, inputs, ...sameInputs(runs) };
 }
 
 /** Whether each finding's lines changed by the PR's current head: context only. */
@@ -332,17 +418,10 @@ async function actedOn(dir: string, model: PacketModel, groups: Map<string, stri
   const finalHead = new Map<string, string>();
   const changed = async (repo: string, pr: number, head: string, path: string, start: number | null, end: number | null): Promise<boolean | null> => {
     if (start === null) return null;
-    const store = `${dir}/stores/${repo.replace("/", "__")}.git`;
-    if (!(await exists(store))) await git(["init", "-q", "--bare", store], { cwd: dir });
     const prKey = `${repo}#${pr}`;
     if (!finalHead.has(prKey)) finalHead.set(prKey, ((await gh([`repos/${repo}/pulls/${pr}`], dir)) as { head: { sha: string } }).head.sha);
     const last = finalHead.get(prKey) as string;
-    const env = { GIT_DIR: store };
-    const auth = ["-c", "credential.helper=", "-c", "credential.helper=!gh auth git-credential"];
-    for (const sha of [head, last]) {
-      const have = await git(["cat-file", "-e", `${sha}^{commit}`], { cwd: dir, env }).then(() => true, () => false);
-      if (!have) await git([...auth, "fetch", "-q", "--no-tags", `https://github.com/${repo}.git`, sha], { cwd: dir, env }).catch(() => {});
-    }
+    const env = await withCommits(dir, repo, [head, last]);
     try {
       return linesChanged(await git(["diff", "-U0", head, last, "--", path], { cwd: dir, env }), start, end ?? start);
     } catch {
@@ -372,6 +451,12 @@ async function actedOn(dir: string, model: PacketModel, groups: Map<string, stri
   return tally;
 }
 
+/** The cohorts a packet was built from. */
+const cohortsOf = (model: PacketModel): Cohort[] => {
+  const replayed = new Set(model.replayed);
+  return [...new Set(model.snapshots.filter(({ id }) => replayed.has(id)).map(({ cohort }) => cohort))];
+};
+
 async function scoreGate(dir: string, answersPath: string): Promise<void> {
   const manifest = await frozenManifest(dir);
   const model = await json<PacketModel>(`${dir}/packet/model.json`);
@@ -387,6 +472,9 @@ async function scoreGate(dir: string, answersPath: string): Promise<void> {
     missing: result.missing,
     verdict: !complete ? "incomplete" : deciding ? verdict(deciding) : "inconclusive",
     failedReplays: result.failed,
+    replayVersions: await runVersions(dir, toReplay(manifest, cohortsOf(model))),
+    prompts: manifest.prompts,
+    decidingBaseHoldsHead: await baseHoldsHead(dir, manifest),
     cohorts: result.cohorts,
     actedOn: complete ? await actedOn(dir, model, groups) : null,
     notes: [
@@ -404,7 +492,7 @@ const values = (args: string[], name: string) => args.flatMap((arg, index) => (a
 
 function usage(message: string): never {
   process.stderr.write(
-    `${message}\nusage: gonogo-cli.ts corpus <dir> --events <dir> --repo <owner/name>...\n       gonogo-cli.ts run <dir> --cohort <name>... [--jobs <n>]\n       gonogo-cli.ts packet <dir> --cohort <name>...\n       gonogo-cli.ts score <dir> <answers.json>\n`,
+    `${message}\nusage: gonogo-cli.ts corpus <dir> --events <dir> --repo <owner/name>...\n       gonogo-cli.ts sample <dir> --size <n> --seed <n>\n       gonogo-cli.ts run <dir> --cohort <name>... [--jobs <n>]\n       gonogo-cli.ts packet <dir> --cohort <name>...\n       gonogo-cli.ts score <dir> <answers.json>\n`,
   );
   process.exit(2);
 }
@@ -416,7 +504,7 @@ const cohortsFrom = (args: string[]): Cohort[] => {
 };
 
 const [command, dir, ...rest] = process.argv.slice(2);
-if (!["corpus", "run", "packet", "score"].includes(command ?? "")) usage(`unknown command ${command ?? ""}`);
+if (!["corpus", "sample", "inputs", "run", "packet", "score"].includes(command ?? "")) usage(`unknown command ${command ?? ""}`);
 if (!dir?.startsWith("/")) usage("the gate directory must be an absolute path");
 const insideRepo = await mkdir(dir, { recursive: true })
   .then(() => git(["rev-parse", "--is-inside-work-tree"], { cwd: dir }))
@@ -431,6 +519,27 @@ if (command === "corpus") {
   await writeFile(`${dir}/manifest.json`, manifestText);
   await writeFile(`${dir}/manifest.json.sha256`, `${sha256(manifestText)}  manifest.json\n`);
   print({ ...corpusCounts(manifest), manifestSha256: sha256(manifestText) });
+} else if (command === "sample") {
+  const [size] = values(rest, "--size");
+  const [seed] = values(rest, "--seed");
+  if (!size || !/^[1-9][0-9]*$/.test(size) || !seed || !/^[0-9]{1,10}$/.test(seed) || Number(seed) > 0xffffffff) usage("sample needs --size <n> and --seed <0 to 4294967295>");
+  if (await exists(`${dir}/packet/model.json`)) usage("a packet exists; the sample must be frozen before the packet and scoring");
+  const manifest = await frozenManifest(dir);
+  if (manifest.inferredSample) usage("the manifest already holds an inferred sample");
+  const previous = await text(`${dir}/manifest.json`);
+  await writeFile(`${dir}/manifest.${sha256(previous).slice(0, 12)}.json`, previous);
+  const ids = sampleInferred(manifest.snapshots, Number(size), Number(seed));
+  const sampled = { ...manifest, inferredSample: { seed: Number(seed), size: Number(size), ids } };
+  const manifestText = `${JSON.stringify(sampled, null, 2)}\n`;
+  await writeFile(`${dir}/manifest.json`, manifestText);
+  await writeFile(`${dir}/manifest.json.sha256`, `${sha256(manifestText)}  manifest.json\n`);
+  const perRepo: Record<string, number> = {};
+  for (const snapshot of manifest.snapshots.filter(({ id }) => ids.includes(id))) perRepo[snapshot.repo] = (perRepo[snapshot.repo] ?? 0) + 1;
+  print({ sampled: ids.length, perRepo, seed: Number(seed), manifestSha256: sha256(manifestText) });
+} else if (command === "inputs") {
+  // The inputs a replay started now would record: hashes and Codex's version only.
+  if (!process.env.TRUNKR_CODEX) usage("set TRUNKR_CODEX");
+  print(await runInputs());
 } else if (command === "run") {
   const jobs = values(rest, "--jobs")[0] ?? "2";
   if (!/^[1-9][0-9]*$/.test(jobs)) usage("--jobs must be a positive whole number");

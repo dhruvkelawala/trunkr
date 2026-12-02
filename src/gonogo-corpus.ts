@@ -169,6 +169,62 @@ export function notReviewedSnapshot(repo: string, pr: number, head: string, at: 
   return { id: snapshotId(repo, pr, head), repo, pr, head, at, cohort: "not-reviewed", inferredBecause: [], base: inferredBase, text, codex: null };
 }
 
+/**
+ * Completed reviews that posted nothing, counted by the summary's has_any_findings flag and by
+ * whether Codex had posted findings earlier on the same PR. This is the evidence that a true flag
+ * points back to findings already posted, not to new ones held back.
+ */
+export function nothingPostedTable(snapshots: GateSnapshot[]): Record<string, number> {
+  const table: Record<string, number> = {};
+  for (const snapshot of snapshots) {
+    if (!snapshot.codex || snapshot.codex.posted) continue;
+    const earlier = snapshots.some(
+      (other) => other.repo === snapshot.repo && other.pr === snapshot.pr && (other.codex?.findings.length ?? 0) > 0 && time(other.at) < time(snapshot.at),
+    );
+    const row = `hasAnyFindings=${String(snapshot.codex.hasAnyFindings)} earlierPostedFindings=${earlier}`;
+    table[row] = (table[row] ?? 0) + 1;
+  }
+  return table;
+}
+
+/** A small seeded generator (mulberry32), so a sample can be drawn again from its seed. */
+function seeded(seed: number): () => number {
+  let state = seed >>> 0;
+  return () => {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let value = Math.imul(state ^ (state >>> 15), 1 | state);
+    value = (value + Math.imul(value ^ (value >>> 7), 61 | value)) ^ value;
+    return ((value ^ (value >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+/**
+ * A seeded random sample of `size` inferred snapshots, split across repositories in proportion to
+ * the inferred cohort (largest remainder). Returns their ids, sorted.
+ */
+export function sampleInferred(snapshots: GateSnapshot[], size: number, seed: number): string[] {
+  const byRepo = new Map<string, string[]>();
+  for (const snapshot of snapshots) if (snapshot.cohort === "inferred") byRepo.set(snapshot.repo, [...(byRepo.get(snapshot.repo) ?? []), snapshot.id]);
+  const total = [...byRepo.values()].reduce((sum, ids) => sum + ids.length, 0);
+  const want = Math.min(size, total);
+  const repos = [...byRepo.keys()].sort();
+  const exact = repos.map((repo) => (want * (byRepo.get(repo) as string[]).length) / total);
+  const quota = exact.map(Math.floor);
+  const byRemainder = repos.map((_, index) => index).sort((a, b) => (exact[b] as number) - (quota[b] as number) - ((exact[a] as number) - (quota[a] as number)) || a - b);
+  for (const index of byRemainder.slice(0, want - quota.reduce((sum, count) => sum + count, 0))) quota[index] = (quota[index] as number) + 1;
+  const random = seeded(seed);
+  return repos
+    .flatMap((repo, index) => {
+      const ids = [...(byRepo.get(repo) as string[])].sort();
+      for (let at = ids.length - 1; at > 0; at -= 1) {
+        const other = Math.floor(random() * (at + 1));
+        [ids[at], ids[other]] = [ids[other] as string, ids[at] as string];
+      }
+      return ids.slice(0, quota[index]);
+    })
+    .sort();
+}
+
 export type Manifest = {
   version: 1;
   frozenAt: string;
@@ -177,7 +233,16 @@ export type Manifest = {
   settings: { model: string; effort: string; verifyEffort: string; url: string };
   sources: string[];
   snapshots: GateSnapshot[];
+  /** The seeded sample of the inferred cohort that is replayed, frozen before scoring. */
+  inferredSample?: { seed: number; size: number; ids: string[] };
 };
+
+/** The snapshots of `cohorts` to replay: every one, except the inferred cohort, of which only the frozen sample. */
+export function toReplay(manifest: Manifest, cohorts: Cohort[]): GateSnapshot[] {
+  if (cohorts.includes("inferred") && !manifest.inferredSample) throw new Error("freeze an inferred sample before replaying the inferred cohort");
+  const sampled = new Set(manifest.inferredSample?.ids ?? []);
+  return manifest.snapshots.filter(({ id, cohort }) => cohorts.includes(cohort) && (cohort !== "inferred" || sampled.has(id)));
+}
 
 type JsonSchema = {
   type?: string | readonly string[];
@@ -210,6 +275,11 @@ export const manifestSchema = {
       properties: { model: { type: "string" }, effort: { type: "string" }, verifyEffort: { type: "string" }, url: { type: "string" } },
     },
     sources: { type: "array", items: { type: "string" } },
+    inferredSample: {
+      type: "object",
+      required: ["seed", "size", "ids"],
+      properties: { seed: { type: "integer" }, size: { type: "integer" }, ids: { type: "array", items: { type: "string" } } },
+    },
     snapshots: {
       type: "array",
       items: {

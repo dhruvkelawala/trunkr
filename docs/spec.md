@@ -474,10 +474,23 @@ trunkr is an open-source (Apache-2.0), advisory-only AI code reviewer. It treats
     - The saved GitHub events were saved on 2026-12-02 to `~/.trunkr-gate/events/` on omatron, with checksums: 15 Codex review events, 11 on lore and 4 on visaroy, and the push events on `main` around them. The Events API is losing older entries.
     - A review event's PR object shows the PR as it was later, not at the review, so its base SHA is not the review-time base (see "Facts this spec relies on").
     - A base is exact only when recorded data shows `main`'s tip at `submitted_at`: an unbroken chain of saved push events on `main` (each push's `before` is the previous push's `head`) covering that time. The base is that tip. A merge base computed afterwards is never exact either. Snapshots without recorded data are "inferred" and reported outside the deciding cohort.
-    - Under this rule 5 of the 15 saved review events have an exact base, and they form the deciding cohort, none of them a clean review. The other 10 are inferred, each with its reason (the event's base reached `main` after the review, or the push chain has a gap), and are reported as counts outside the pass rule. The gate is then likely to report "inconclusive", and trunkr's noise on clean code is measured only in the inferred cohort. This is stated in the report.
+    - The rule applies to every snapshot in the corpus, not only the saved review events. On the corpus frozen on 2026-12-02 (1,034 snapshots), 40 have an exact base and exact text and form the deciding cohort: 5 where Codex posted a review (5 Codex findings in all) and 35 completed reviews that posted nothing. Of the 15 saved review events, 5 are among them. 984 are inferred (934 have no saved push before the review and 50 fall in a gap in the push chain), and 10 are merged PRs Codex didn't review. With so few Codex findings, the gate is likely to report "inconclusive". This is stated in the report.
+    - A completed review that posted nothing counts as a review that found nothing, even when the summary's `has_any_findings` flag is true. Across the 675 such reviews in the corpus, the flag is true only on PRs where Codex had already posted findings, so it points back to those findings, not to new ones held back:
+
+      | `has_any_findings` | Codex posted earlier on the PR | Reviews |
+      | --- | --- | --- |
+      | false | no | 480 |
+      | false | yes | 166 |
+      | not recorded | no | 4 |
+      | true | yes | 25 |
+      | true | no | 0 |
+
+    - The inferred cohort is too large to replay twice (984 snapshots). A seeded random sample of 40, split between the repos in proportion to the cohort, is frozen into the manifest with its seed and replayed twice, outside the pass rule. The whole inferred cohort is reported as counts.
     - Codex reviews that found nothing are read from the edit history of the PR's `codex-pull-request-review-summary` comment (`codex-review-state:v1` entries, with the state JSON nested under `code_review`).
   - **Freeze.** The corpus and the production prompt are frozen before any scoring run. Any tuning uses PRs outside the corpus.
-  - **Runs.** trunkr replays each snapshot twice with the production settings. A failed replay counts as a run with no findings and is listed.
+  - **Runs.** trunkr replays each snapshot twice with the production settings (for the inferred cohort, each snapshot of its frozen sample). A failed replay counts as a run with no findings and is listed.
+    - Each run records the inputs that decide its review besides the snapshot: the prompts' sha256, one sha256 over trunkr's source, rules and lockfile, and Codex's version. The report confirms every run recorded the same inputs, and records the prompts' sha256.
+    - The report lists each deciding snapshot whose exact base already contains its head, since its replay stops with nothing to review, and each one that couldn't be checked.
   - **Matching.** A trunkr finding is a candidate match for a Codex finding when it is in the same file within ±15 lines. Dhruv records "same defect: yes or no" for each candidate pair.
     - **Caught** is credited only for a match at the same snapshot.
     - A Codex match at any snapshot of the same PR, earlier or later, stops a finding counting as extra. A trunkr finding that Codex reports only at a later snapshot is reported as "earlier than Codex", outside the pass rule. While labelling, Dhruv also sees each unmatched trunkr finding beside that PR's earlier Codex findings and marks "same defect as an earlier Codex finding", which covers lines that moved.

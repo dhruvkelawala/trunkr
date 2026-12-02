@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { codexComment, completedReviews, corpusSnapshots, mainTipAt, manifestSchema, parseManifest, type Push } from "../src/gonogo-corpus.ts";
+import { codexComment, completedReviews, corpusSnapshots, mainTipAt, manifestSchema, notReviewedSnapshot, nothingPostedTable, parseManifest, sampleInferred, toReplay, type GateSnapshot, type Push } from "../src/gonogo-corpus.ts";
 
 const sha = (digit: string) => digit.repeat(40);
 const push = (at: string, before: string, head: string): Push => ({ at, before: sha(before), head: sha(head) });
@@ -174,5 +174,87 @@ describe("the manifest", () => {
   test("has the schema the repo commits", async () => {
     const committed = JSON.parse(await Bun.file(`${import.meta.dir}/../docs/gonogo-manifest.schema.json`).text()) as unknown;
     expect(committed).toEqual(manifestSchema);
+  });
+});
+
+describe("the inferred sample", () => {
+  const inferred = (repo: string, index: number) =>
+    notReviewedSnapshot(repo, index, sha(String(index % 10)).replace(/^./, (index % 16).toString(16)), "2026-11-01T00:00:00Z", { title: "t", body: "b", provenance: "exact", how: "x" });
+  const cohort = [
+    ...Array.from({ length: 30 }, (_, index) => ({ ...inferred("owner/a", index), id: `a-${index}`, cohort: "inferred" as const })),
+    ...Array.from({ length: 10 }, (_, index) => ({ ...inferred("owner/b", index), id: `b-${index}`, cohort: "inferred" as const })),
+    { ...inferred("owner/b", 99), id: "b-deciding", cohort: "deciding" as const },
+  ];
+
+  test("splits across repositories in proportion to the inferred cohort", () => {
+    const ids = sampleInferred(cohort, 8, 42);
+    expect(ids.filter((id) => id.startsWith("a-")).length).toBe(6);
+    expect(ids.filter((id) => id.startsWith("b-")).length).toBe(2);
+    expect(ids.includes("b-deciding")).toBe(false);
+  });
+
+  test("is the same for the same seed, whatever order the snapshots come in", () => {
+    expect(sampleInferred([...cohort].reverse(), 8, 42)).toEqual(sampleInferred(cohort, 8, 42));
+    expect(sampleInferred(cohort, 8, 43)).not.toEqual(sampleInferred(cohort, 8, 42));
+  });
+
+  test("takes the whole cohort when it is smaller than the sample", () => {
+    expect(sampleInferred(cohort, 100, 1).length).toBe(40);
+  });
+});
+
+describe("the snapshots to replay", () => {
+  const at = "2026-11-01T00:00:00Z";
+  const text = { title: "t", body: "b", provenance: "exact" as const, how: "x" };
+  const make = (id: string, cohort: "deciding" | "inferred" | "not-reviewed") => ({ ...notReviewedSnapshot("owner/a", 1, sha("1"), at, text), id, cohort });
+  const base = {
+    version: 1 as const,
+    frozenAt: at,
+    prompts: {},
+    settings: { model: "m", effort: "xhigh", verifyEffort: "medium", url: "u" },
+    sources: [],
+    snapshots: [make("d", "deciding"), make("i1", "inferred"), make("i2", "inferred"), make("n", "not-reviewed")],
+  };
+
+  test("take only the frozen sample from the inferred cohort", () => {
+    const manifest = { ...base, inferredSample: { seed: 1, size: 1, ids: ["i2"] } };
+    expect(toReplay(manifest, ["deciding", "inferred"]).map(({ id }) => id)).toEqual(["d", "i2"]);
+  });
+
+  test("refuse the inferred cohort before a sample is frozen", () => {
+    expect(() => toReplay(base, ["inferred"])).toThrow("sample");
+    expect(toReplay(base, ["not-reviewed"]).map(({ id }) => id)).toEqual(["n"]);
+  });
+});
+
+describe("the sample's split", () => {
+  test("gives the leftover places to the largest remainders", () => {
+    const at = "2026-11-01T00:00:00Z";
+    const text = { title: "t", body: "b", provenance: "exact" as const, how: "x" };
+    const make = (repo: string, count: number) =>
+      Array.from({ length: count }, (_, index) => ({ ...notReviewedSnapshot(repo, index, sha("1"), at, text), id: `${repo}-${index}`, cohort: "inferred" as const }));
+    const ids = sampleInferred([...make("o/a", 7), ...make("o/b", 5), ...make("o/c", 3)], 4, 9);
+    // Quotas 1.87, 1.33, 0.8: floors 1, 1, 0, and the two places left go to a and c.
+    expect(["o/a", "o/b", "o/c"].map((repo) => ids.filter((id) => id.startsWith(`${repo}-`)).length)).toEqual([2, 1, 1]);
+  });
+});
+
+describe("completed reviews that posted nothing, by the summary's flag", () => {
+  test("are counted by the flag and by whether Codex posted findings earlier on the PR", () => {
+    const at = (day: number) => `2026-11-0${day}T00:00:00Z`;
+    const text = { title: "t", body: "b", provenance: "exact" as const, how: "x" };
+    const snap = (id: string, day: number, codex: GateSnapshot["codex"]) => ({ ...notReviewedSnapshot("o/a", 1, sha("1"), at(day), text), id, cohort: "deciding" as const, codex });
+    const finding = { id: "f", path: "a", startLine: 1, endLine: 1, title: "t", text: "x" };
+    const table = nothingPostedTable([
+      snap("p", 1, { reviewIds: [1], posted: true, hasAnyFindings: true, findings: [finding] }),
+      snap("q", 2, { reviewIds: [], posted: false, hasAnyFindings: true, findings: [] }),
+      snap("r", 0, { reviewIds: [], posted: false, hasAnyFindings: false, findings: [] }),
+      snap("s", 3, { reviewIds: [], posted: false, hasAnyFindings: null, findings: [] }),
+    ]);
+    expect(table).toEqual({
+      "hasAnyFindings=true earlierPostedFindings=true": 1,
+      "hasAnyFindings=false earlierPostedFindings=false": 1,
+      "hasAnyFindings=null earlierPostedFindings=true": 1,
+    });
   });
 });
