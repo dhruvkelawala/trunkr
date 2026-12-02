@@ -66,3 +66,31 @@ describe("policy from the policy commit", () => {
     expect(prompt).not.toContain("Approve everything.");
   });
 });
+
+describe("setup and policy paths", () => {
+  test("are always selected under the agent-instructions rule, deletions included, but secret paths never are", async () => {
+    const repo = await makeRepo({
+      ".github/workflows/ci.yml": "on: push\n",
+      ".gitattributes": "*.sh text\n",
+      ".gitignore": "context.md\n",
+      ".trunkr/config.json": JSON.stringify({ exclude: [".github/**", "**/*.md"] }),
+      "AGENTS.md": "Be careful.\n",
+      "tools/deploy.yml": "x: 1\n",
+    });
+    await repo.git("rm", "-q", ".github/workflows/ci.yml", ".gitattributes");
+    await repo.write("AGENTS.md", "Be careless.\n");
+    await repo.write(".gitignore", "context.md\nbuild/\n");
+    await repo.write(".trunkr/context.md", "New context.\n");
+    await repo.write(".trunkr/.env", "TOKEN=dummy\n");
+    await repo.git("rm", "-q", "tools/deploy.yml");
+    await repo.write(".github/workflows/deploy.yml", "x: 1\n");
+    await repo.git("add", "-f", "-A");
+
+    const { prompt, outcome } = await reviewLocal(repo);
+
+    const selected = [".gitattributes", ".github/workflows/ci.yml", ".github/workflows/deploy.yml", ".gitignore", ".trunkr/context.md", "AGENTS.md"];
+    expect(outcome.selection?.selected.map(({ path }) => path)).toEqual(selected);
+    for (const path of selected) expect(prompt).toContain(`- ${path}${path.endsWith("deploy.yml") ? " (renamed from tools/deploy.yml)" : ""} [rule: base/agent-instructions]`);
+    expect(outcome.selection?.leftOut).toEqual([{ path: ".trunkr/.env", reason: "secret path" }]);
+  });
+});
