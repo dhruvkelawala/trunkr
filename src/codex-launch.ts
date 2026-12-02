@@ -2,7 +2,7 @@
 // Codex or home setup, reaches the model as instructions, tools or credentials.
 // Ported from Lakitu's scripts/codex-launch.mjs (Argent Labs, with permission; see NOTICE).
 import { spawn } from "node:child_process";
-import { mkdir, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import type { Change } from "./change.ts";
 import type { PassUsage } from "./engine.ts";
@@ -24,7 +24,7 @@ export type LaunchOptions = {
   hostEnv: Record<string, string | undefined>;
 };
 
-export type Ran = { code: number; stdout: string; stderr: string; aborted: boolean };
+type Ran = { code: number; stdout: string; stderr: string; aborted: boolean };
 
 export type Usage = Omit<PassUsage, "pass">;
 
@@ -45,8 +45,6 @@ export type Exec = {
 export type Session = {
   /** One `codex exec` session whose final message follows `schema`. */
   exec(input: { prompt: string; schema: object; effort: string }, signal: AbortSignal): Promise<Exec>;
-  /** Runs argv inside the sandbox a review's shell gets. */
-  sandbox(argv: string[]): Promise<Ran>;
   close(): Promise<void>;
 };
 
@@ -190,13 +188,11 @@ async function refuseCredentialConfig(change: Change): Promise<void> {
   }
 }
 
-let sessions = 0;
-
 export async function openSession(options: LaunchOptions, change: Change): Promise<Session> {
   await refuseCredentialConfig(change);
   const codex = await realpath(options.codex);
   const launch = { ...options, codex };
-  const dir = `${options.runDir}/codex-${(sessions += 1)}`;
+  const dir = await mkdtemp(`${options.runDir}/codex-`);
   const home = `${dir}/home`;
   const codexHome = `${dir}/codex-home`;
   await mkdir(home, { recursive: true });
@@ -212,15 +208,6 @@ export async function openSession(options: LaunchOptions, change: Change): Promi
     GIT_TERMINAL_PROMPT: "0",
     ...change.git,
   };
-  const sandboxSettings = [
-    'shell_environment_policy.inherit="core"',
-    "shell_environment_policy.ignore_default_excludes=false",
-    `shell_environment_policy.exclude=[${toml(keyEnv)}]`,
-    `shell_environment_policy.set=${tomlTable(gitEnv)}`,
-    "allow_login_shell=false",
-    'default_permissions="review"',
-    `permissions.review={filesystem=${tomlTable(filesystem)},network={enabled=false}}`,
-  ];
   const skills = (await checkoutSkills(change.repo)).map((path) => `{path=${toml(path)},enabled=false}`);
   const settings = (effort: string) => [
     `model=${toml(options.model)}`,
@@ -240,16 +227,20 @@ export async function openSession(options: LaunchOptions, change: Change): Promi
     'approval_policy="never"',
     'approvals_reviewer="user"',
     'cli_auth_credentials_store="ephemeral"',
-    ...sandboxSettings,
+    'shell_environment_policy.inherit="core"',
+    "shell_environment_policy.ignore_default_excludes=false",
+    `shell_environment_policy.exclude=[${toml(keyEnv)}]`,
+    `shell_environment_policy.set=${tomlTable(gitEnv)}`,
+    "allow_login_shell=false",
+    'default_permissions="review"',
+    `permissions.review={filesystem=${tomlTable(filesystem)},network={enabled=false}}`,
   ];
-  const config = (list: string[]) => list.flatMap((setting) => ["-c", setting]);
   const env = {
     PATH: [...(await gitBinDir()), dirname(codex), "/usr/local/bin", "/usr/bin", "/bin"].join(":"),
     HOME: home,
     CODEX_HOME: codexHome,
     [keyEnv]: options.key,
   };
-  const at = { cwd: change.repo, env };
 
   return {
     async exec({ prompt, schema, effort }, signal) {
@@ -258,13 +249,13 @@ export async function openSession(options: LaunchOptions, change: Change): Promi
       await writeFile(schemaFile, JSON.stringify(schema));
       const args = [
         "exec", "--json", "--ephemeral", "--ignore-user-config", "--ignore-rules", "--strict-config", "--skip-git-repo-check",
-        ...config(settings(effort)),
+        ...settings(effort).flatMap((setting) => ["-c", setting]),
         ...featuresOff.flatMap((feature) => ["--disable", feature]),
         "--output-schema", schemaFile, "-o", lastMessageFile,
         prompt,
       ];
       const stoppedFor: string[] = [];
-      const ran = await run(codex, args, { ...at, signal }, (line, stop) => {
+      const ran = await run(codex, args, { cwd: change.repo, env, signal }, (line, stop) => {
         const item = parseEvents(line)[0]?.item;
         if (!item?.type || allowedItems.has(item.type)) return;
         stoppedFor.push(item.type === "mcp_tool_call" ? `mcp_tool_call(${item.server}/${item.tool})` : item.type);
@@ -283,7 +274,6 @@ export async function openSession(options: LaunchOptions, change: Change): Promi
         aborted: ran.aborted,
       };
     },
-    sandbox: (argv) => run(codex, ["sandbox", ...config(sandboxSettings), "--", ...argv], at),
     close: () => rm(dir, { recursive: true, force: true }),
   };
 }

@@ -1,26 +1,30 @@
 // The Codex engine through Pipeline.run: real Codex, a stand-in Responses endpoint and an
 // inert dummy key. Needs the codex-package install (ci/install-codex.sh).
 import { describe, expect, test } from "bun:test";
-import { mkdir, writeFile } from "node:fs/promises";
-import { chmod } from "node:fs/promises";
-import { codexEngine, strictSchema, type CodexEngineOptions } from "../src/codex-engine.ts";
-import { reportSchema } from "../src/report.ts";
+import { chmod, mkdir, writeFile } from "node:fs/promises";
+import { codexEngine, type CodexEngineOptions } from "../src/codex-engine.ts";
+import { localTree } from "../src/local-tree.ts";
 import { Pipeline } from "../src/pipeline.ts";
-import { checkoutChange, config, dummyKey, run, fakeClock, launchOptions, localChange, makeRepo, recordingSink, report, responsesEndpoint, tempDir } from "./support.ts";
-
-const engineOptions = (overrides: Partial<CodexEngineOptions> & { runDir: string }): CodexEngineOptions => ({
-  ...launchOptions(overrides),
-  effort: "high",
-  verifyEffort: "medium",
-  ...overrides,
-});
+import { reportSchema } from "../src/report.ts";
+import {
+  checkoutChange,
+  config,
+  dummyKey,
+  engineOptions,
+  fakeClock,
+  localChange,
+  makeRepo,
+  recordingSink,
+  responsesEndpoint,
+  run,
+  tempDir,
+} from "./support.ts";
 
 async function review(options: { baseUrl: string; hostEnv?: Record<string, string | undefined> }, files?: Record<string, string>) {
   const repo = await makeRepo(files);
   await repo.write("src/app.ts", "export const a = 3;\n");
   const runDir = await tempDir();
   const sink = recordingSink();
-  const { localTree } = await import("../src/local-tree.ts");
   const result = await Pipeline.run(
     localTree({ repo: repo.dir, runDir }),
     config({ secrets: [dummyKey], model: "gpt-6.2-sol" }),
@@ -69,9 +73,23 @@ describe("the Codex engine", () => {
       const endpoint = responsesEndpoint();
       try {
         expect(await preflight(endpoint.url)).toEqual({ ok: true });
-        const format = (endpoint.requests[0]?.body.text as { format: object }).format;
+        const format = (endpoint.requests[0]?.body.text as { format: { schema: any } }).format;
+        const finding = format.schema.properties.findings.items;
         expect(endpoint.requests[0]?.authorization).toBe(`Bearer ${dummyKey}`);
-        expect(format).toMatchObject({ type: "json_schema", strict: true, schema: strictSchema(reportSchema) });
+        expect(format).toMatchObject({ type: "json_schema", strict: true, schema: { additionalProperties: false } });
+        expect(finding.required).toEqual(Object.keys(finding.properties));
+        expect(finding.additionalProperties).toBe(false);
+        expect(finding.properties.start_line).toEqual({ type: ["integer", "null"] });
+        expect(finding.properties.severity).toEqual({ type: "string", enum: ["critical", "high", "medium", "low"] });
+        expect(format.schema.properties.coverage.properties.skipped).toEqual({
+          type: ["array", "null"],
+          items: {
+            type: "object",
+            required: ["path", "reason"],
+            properties: { path: { type: "string" }, reason: { type: "string" } },
+            additionalProperties: false,
+          },
+        });
       } finally {
         endpoint.stop();
       }

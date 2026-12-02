@@ -1,12 +1,13 @@
 import { mkdir, mkdtemp, readdir, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import type { Change } from "../src/change.ts";
+import { codexEngine, type CodexEngineOptions } from "../src/codex-engine.ts";
 import type { LaunchOptions } from "../src/codex-launch.ts";
 import type { Engine, Preflight } from "../src/engine.ts";
 import type { Formatted } from "../src/format.ts";
 import { localTree } from "../src/local-tree.ts";
 import { Pipeline, type Clock, type PipelineConfig } from "../src/pipeline.ts";
-import type { Finding } from "../src/report.ts";
+import { reportSchema, type Finding } from "../src/report.ts";
 import type { Sink } from "../src/terminal-sink.ts";
 
 export const trunkrHome = `${import.meta.dir}/..`;
@@ -231,11 +232,15 @@ export const dummyKey = "trunkr-dummy-key-0123456789";
 
 export type EndpointRequest = { path: string; authorization: string | null; body: Record<string, unknown> };
 
+/** What the stand-in model does: answer with text, run one shell command first, or reply raw. */
+export type ModelTurn = string | { shell: string } | Response;
+
 /**
- * A local stand-in for a Responses API endpoint. Streaming requests (Codex) get the reply as
- * server-sent events; others (preflight) get one JSON response. `reply` may return a Response.
+ * A local stand-in for a Responses API endpoint. Streaming requests (Codex) get the turn as
+ * server-sent events; others (preflight) get one JSON response. A `{ shell }` turn asks Codex
+ * to run the command through its shell tool, as a model would.
  */
-export function responsesEndpoint(reply: (request: EndpointRequest) => string | Response = () => report([])) {
+export function responsesEndpoint(reply: (request: EndpointRequest) => ModelTurn = () => report([])) {
   const requests: EndpointRequest[] = [];
   const usage = { input_tokens: 111, input_tokens_details: { cached_tokens: 7 }, output_tokens: 22, output_tokens_details: { reasoning_tokens: 3 }, total_tokens: 133 };
   const server = Bun.serve({
@@ -243,13 +248,23 @@ export function responsesEndpoint(reply: (request: EndpointRequest) => string | 
     async fetch(incoming) {
       const request = { path: new URL(incoming.url).pathname, authorization: incoming.headers.get("authorization"), body: await incoming.json() };
       requests.push(request);
-      const answer = reply(request);
-      if (typeof answer !== "string") return answer;
-      const message = { type: "message", role: "assistant", id: "msg_1", status: "completed", content: [{ type: "output_text", text: answer }] };
-      if (!request.body.stream) return Response.json({ id: "resp_1", status: "completed", output: [message], usage });
+      const turn = reply(request);
+      if (turn instanceof Response) return turn;
+      const item =
+        typeof turn === "string"
+          ? { type: "message", role: "assistant", id: "msg_1", status: "completed", content: [{ type: "output_text", text: turn }] }
+          : {
+              type: "custom_tool_call",
+              id: "ctc_1",
+              call_id: "call_1",
+              name: "exec",
+              status: "completed",
+              input: `text(await tools.exec_command({ cmd: ${JSON.stringify(turn.shell)} }));`,
+            };
+      if (!request.body.stream) return Response.json({ id: "resp_1", status: "completed", output: [item], usage });
       const events = [
         { type: "response.created", response: { id: "resp_1" } },
-        { type: "response.output_item.done", item: message },
+        { type: "response.output_item.done", item },
         { type: "response.completed", response: { id: "resp_1", usage } },
       ];
       return new Response(events.map((event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join(""), {
@@ -258,6 +273,38 @@ export function responsesEndpoint(reply: (request: EndpointRequest) => string | 
     },
   });
   return { url: `http://127.0.0.1:${server.port}/v1`, requests, stop: () => server.stop(true) };
+}
+
+export const engineOptions = (overrides: Partial<CodexEngineOptions> & { runDir: string }): CodexEngineOptions => ({
+  ...launchOptions(overrides),
+  effort: "high",
+  verifyEffort: "medium",
+  ...overrides,
+});
+
+type ShellResult = { exit_code: number; output: string };
+
+/**
+ * Runs `command` in the shell of a real review session, the way the model would: the stand-in
+ * model asks for it once, then answers with an empty report. Returns what the shell gave back.
+ */
+export async function shellInReview(
+  command: string,
+  options: Partial<CodexEngineOptions> & { runDir: string },
+  change: Change,
+): Promise<ShellResult> {
+  const endpoint = responsesEndpoint((request) => (endpoint.requests.length === 1 ? { shell: command } : report([])));
+  try {
+    const engine = codexEngine(engineOptions({ ...options, baseUrl: endpoint.url }));
+    await engine.review({ prompt: "review", schema: reportSchema, change }, new AbortController().signal);
+    const input = (endpoint.requests[1]?.body.input ?? []) as { type: string; output?: { text: string }[] }[];
+    const output = input.find((item) => item.type === "custom_tool_call_output")?.output ?? [];
+    const result = output.map((part) => part.text).find((text) => text.startsWith("{"));
+    if (!result) throw new Error(`the shell call returned nothing: ${JSON.stringify(output)}`);
+    return JSON.parse(result) as ShellResult;
+  } finally {
+    endpoint.stop();
+  }
 }
 
 /** A Change for a plain checkout, as CI mode reviews it: the checkout's own .git, no snapshot. */

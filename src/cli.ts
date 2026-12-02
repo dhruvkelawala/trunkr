@@ -74,7 +74,7 @@ async function engineFor(repo: string | null, runDir: string, env: Record<string
   return codexEngine({
     codex: env.TRUNKR_CODEX || Bun.which("codex") || "codex",
     runDir,
-    runner: env.GITHUB_ACTIONS === "true" ? "ci" : "local",
+    runner: "local",
     baseUrl: env.TRUNKR_MODEL_URL as string,
     model: env.TRUNKR_MODEL as string,
     key: env.TRUNKR_MODEL_KEY as string,

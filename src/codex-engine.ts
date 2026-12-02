@@ -33,7 +33,7 @@ type JsonSchema = {
  * The schema as OpenAI's strict structured output needs it: every property required and no
  * extra properties. Optional properties become nullable instead.
  */
-export function strictSchema(input: object): Record<string, unknown> {
+function strictSchema(input: object): Record<string, unknown> {
   const schema = input as JsonSchema;
   const copy: Record<string, unknown> = { ...schema };
   if (schema.properties) {
@@ -43,7 +43,7 @@ export function strictSchema(input: object): Record<string, unknown> {
         const strict = strictSchema(property);
         if (required.has(name)) return [name, strict];
         const values = strict.enum as unknown[] | undefined;
-        return [name, values ? { ...strict, enum: [...values, null] } : { ...strict, type: [strict.type, "null"] }];
+        return [name, { ...strict, type: [strict.type, "null"], ...(values ? { enum: [...values, null] } : {}) }];
       }),
     );
     copy.required = Object.keys(schema.properties);
