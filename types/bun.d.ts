@@ -37,6 +37,7 @@ declare const Bun: {
   write(path: string, data: string): Promise<number>;
   sleep(ms: number): Promise<void>;
   which(command: string): string | null;
+  listen(options: { unix: string; socket: { data(): void } }): { stop(force?: boolean): void };
   serve(options: { port: number; hostname?: string; fetch(request: Request): Response | Promise<Response> }): {
     readonly port: number;
     stop(force?: boolean): void;

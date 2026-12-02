@@ -81,17 +81,71 @@ async function checkoutSkills(repo: string): Promise<string[]> {
   return found;
 }
 
+/** Sockets that reach Docker or tailscaled, wherever they exist on this machine. */
+const daemonPaths = ["/var/run/docker.sock", "/run/docker.sock", "/var/run/tailscale", "/run/tailscale", "/var/lib/tailscale"];
+
+type Access = "read" | "none";
+
+const real = (path: string) => realpath(path).catch(() => null);
+const within = (path: string, root: string) => path === root || path.startsWith(`${root}/`);
+
+/**
+ * Denies `root` except the paths in `keep` inside it. Codex can't re-allow a path under a
+ * denied one, so every entry beside the way down to a kept path is denied instead. Symlinks
+ * are left alone: bubblewrap can't mount over one, and its target is denied where it lives.
+ */
+async function denyAround(root: string, keep: string[], policy: Record<string, Access>): Promise<void> {
+  const inside = keep.filter((path) => within(path, root));
+  if (inside.length === 0) {
+    policy[root] = "none";
+    return;
+  }
+  if (inside.includes(root)) return;
+  for (const entry of await readdir(root, { withFileTypes: true })) {
+    if (!entry.isSymbolicLink()) await denyAround(`${root}/${entry.name}`, inside, policy);
+  }
+}
+
+/**
+ * What the review's shell may read: everything, except the runner's home, root and temp (CI)
+ * or the user's home and real git directory (local), daemon sockets, the change's secret paths
+ * and CODEX_HOME. The repo, the run directory and Codex's own install stay readable.
+ */
+async function filesystemPolicy(options: LaunchOptions, change: Change, codexHome: string): Promise<Record<string, Access>> {
+  const env = options.hostEnv;
+  const parent = (path: string | undefined) => (path ? dirname(path) : undefined);
+  const deniedRoots = [
+    env.HOME,
+    env.XDG_RUNTIME_DIR,
+    ...daemonPaths,
+    ...(options.runner === "ci"
+      ? [env.RUNNER_TEMP, parent(env.RUNNER_TEMP), parent(env.GITHUB_WORKSPACE), env.RUNNER_TOOL_CACHE]
+      : []),
+  ];
+  const deniedPaths = [codexHome, ...options.secretPaths.map((path) => `${change.repo}/${path}`)];
+  const readable = [change.repo, options.runDir, dirname(dirname(options.codex))];
+
+  const keep = (await Promise.all(readable.map(real))).filter((path) => path !== null);
+  const policy: Record<string, Access> = { "/": "read" };
+  for (const root of new Set(await Promise.all(deniedRoots.filter((path) => path !== undefined).map(real)))) {
+    if (root && root !== "/") await denyAround(root, keep, policy);
+  }
+  for (const path of await Promise.all(deniedPaths.map(real))) if (path) policy[path] = "none";
+  return policy;
+}
+
 let sessions = 0;
 
 export async function openSession(options: LaunchOptions, change: Change): Promise<Session> {
   const codex = await realpath(options.codex);
+  const launch = { ...options, codex };
   const dir = `${options.runDir}/codex-${(sessions += 1)}`;
   const home = `${dir}/home`;
   const codexHome = `${dir}/codex-home`;
   await mkdir(home, { recursive: true });
   await mkdir(codexHome, { recursive: true });
 
-  const filesystem = { "/": "read", [codexHome]: "none" };
+  const filesystem = await filesystemPolicy(launch, change, codexHome);
   const sandboxSettings = [
     'shell_environment_policy.inherit="core"',
     "shell_environment_policy.ignore_default_excludes=false",

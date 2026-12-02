@@ -1,5 +1,6 @@
 import { mkdir, mkdtemp, readdir, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
+import type { Change } from "../src/change.ts";
 import type { LaunchOptions } from "../src/codex-launch.ts";
 import type { Engine, Preflight } from "../src/engine.ts";
 import type { Formatted } from "../src/format.ts";
@@ -257,4 +258,20 @@ export function responsesEndpoint(reply: (request: EndpointRequest) => string | 
     },
   });
   return { url: `http://127.0.0.1:${server.port}/v1`, requests, stop: () => server.stop(true) };
+}
+
+/** A Change for a plain checkout, as CI mode reviews it: the checkout's own .git, no snapshot. */
+export async function checkoutChange(repo: Repo): Promise<Change> {
+  const head = (await repo.git("rev-parse", "HEAD")).trim();
+  const base = (await repo.git("rev-parse", "origin/main")).trim();
+  return {
+    repo: repo.dir,
+    policyCommit: base,
+    base,
+    head,
+    mergeBase: (await repo.git("merge-base", base, head)).trim(),
+    paths: [],
+    text: { body: "", origin: "unavailable" },
+    git: { GIT_DIR: `${repo.dir}/.git` },
+  };
 }

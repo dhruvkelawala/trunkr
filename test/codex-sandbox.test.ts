@@ -2,9 +2,15 @@
 // inert dummy credentials. Needs the codex-package install (ci/install-codex.sh).
 import { describe, expect, test } from "bun:test";
 import { dirname } from "node:path";
-import { realpath } from "node:fs/promises";
+import { mkdir, realpath, symlink, writeFile } from "node:fs/promises";
 import { openSession } from "../src/codex-launch.ts";
-import { codexPath, dummyKey, launchOptions, localChange } from "./support.ts";
+import { checkoutChange, codexPath, dummyKey, launchOptions, localChange, makeRepo, tempDir } from "./support.ts";
+
+async function plant(path: string, text = "planted secret"): Promise<string> {
+  await mkdir(dirname(path), { recursive: true });
+  await writeFile(path, text);
+  return path;
+}
 
 describe("the Codex sandbox", () => {
   test("can read Codex's own binary and its bundled bwrap and rg", async () => {
@@ -53,6 +59,51 @@ describe("the Codex sandbox", () => {
       expect(await Bun.file(`${runDir}/written`).exists()).toBe(false);
     } finally {
       server.stop(true);
+      await session.close();
+    }
+  });
+
+  test("in CI mode can't read the runner's home, root, temp or tool cache, the Docker or tailscaled sockets, or excluded secret paths", async () => {
+    const root = await realpath(await tempDir());
+    await mkdir(`${root}/work/project`, { recursive: true });
+    const repo = await makeRepo(undefined, `${root}/work/project`);
+    const runDir = `${root}/work/_temp/run`;
+    await mkdir(runDir, { recursive: true });
+    const dockerSocket = `${root}/xdg/docker.sock`;
+    await mkdir(`${root}/xdg`, { recursive: true });
+    const listener = Bun.listen({ unix: dockerSocket, socket: { data() {} } });
+    await plant(`${repo.dir}/.env`);
+    await plant(`${repo.dir}/.private/token.json`);
+    await symlink(".private/token.json", `${repo.dir}/token.json`);
+    const hostEnv = {
+      ...process.env,
+      HOME: `${root}/home`,
+      RUNNER_TEMP: `${root}/work/_temp`,
+      GITHUB_WORKSPACE: repo.dir,
+      RUNNER_TOOL_CACHE: `${root}/toolcache`,
+      XDG_RUNTIME_DIR: `${root}/xdg`,
+    };
+    const denied = {
+      home: await plant(`${root}/home/.ssh/id_ed25519`),
+      otherTemp: await plant(`${root}/work/_temp/other-run/report.json`),
+      runnerRoot: await plant(`${root}/work/_diag/runner.log`),
+      workspaceSibling: `${root}/work/project/origin/src/app.ts`,
+      toolCache: await plant(`${root}/toolcache/node/bin/node`),
+      dotEnv: `${repo.dir}/.env`,
+      linkedSecret: `${repo.dir}/.private/token.json`,
+    };
+    const options = launchOptions({ runDir, runner: "ci", hostEnv, secretPaths: [".env", "token.json", "missing.pem"] });
+    const session = await openSession(options, await checkoutChange(repo));
+    const readable = async (path: string) => (await session.sandbox(["sh", "-c", 'cat "$1" >/dev/null || [ -S "$1" ]', "-", path])).code === 0;
+    try {
+      expect(await readable(`${repo.dir}/src/app.ts`)).toBe(true);
+      expect(await readable(await plant(`${runDir}/prompt.md`, "the run's own file"))).toBe(true);
+      for (const [name, path] of Object.entries(denied)) expect({ name, readable: await readable(path) }).toEqual({ name, readable: false });
+      for (const socket of [dockerSocket, "/var/run/docker.sock", "/var/run/tailscale/tailscaled.sock"]) {
+        expect({ socket, readable: await readable(socket) }).toEqual({ socket, readable: false });
+      }
+    } finally {
+      listener.stop(true);
       await session.close();
     }
   });
