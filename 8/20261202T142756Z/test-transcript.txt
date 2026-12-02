@@ -1,0 +1,29 @@
+# bun test, at e393d46975785b006035eb2afc1fda381656abb3 (2026-12-02T14:27:47Z)
+(pass) Pipeline.run > reviews the snapshot, keeps only verified findings and hands them to the sink [47ms]
+(pass) Pipeline.run > a review with no findings skips verify [35ms]
+(pass) the trunkr shim > reviews the caller's repo from a subdirectory, and the repo's .env and bunfig.toml have no effect [52ms]
+(pass) the trunkr shim > trunkr's own directory loads no .env and no bunfig.toml either [54ms]
+(pass) the trunkr shim > resolves relative --saved-report and --out against the caller's directory [50ms]
+(pass) the trunkr shim > refuses to write its report over the saved report it replays, however the path is spelled [41ms]
+(pass) trunkr replay > writes report.json and summary.md for a past PR, and only reads from GitHub [91ms]
+(pass) trunkr replay > runs outside any git repository and never runs git in the caller's directory [89ms]
+(pass) trunkr replay > asks the gh CLI for the token of the host the API calls go to, and refuses a server on another host [91ms]
+(pass) replay > records where repo, PR, head, base and text came from, in report.json and summary.md [62ms]
+(pass) replay > the store holds only the frozen base and head histories, and later commits can't be read through the change's git [65ms]
+(pass) replay > the GitHub token never reaches the store's config, a warning, report.json or summary.md [63ms]
+(pass) replay > text is unavailable when the PR didn't exist yet or its edit history has deleted entries [99ms]
+(pass) replay > the base follows the branch the PR targeted at the time, and falls back to a merge base when that branch is gone [112ms]
+(pass) replay > a forge failure, a rate limit or a head GitHub can't serve fails soft and leaves no git directory behind [27ms]
+(pass) replay > a deadline during a hung GitHub read or git fetch still ends the run with a failed record [623ms]
+(pass) replay > replaying a merged PR's current head uses its historical cutoff, and a base that already holds the head stops the replay [91ms]
+(pass) the GitHub forge client > reads a pull request over REST and its whole edit and timeline history over GraphQL, page by page [1ms]
+(pass) the GitHub forge client > an API error names the status and never the token [0ms]
+(pass) the GitHub forge client > refuses a repo name that isn't owner/name [0ms]
+(pass) the GitHub forge client > fetches commits from github.com with the token only in the environment [0ms]
+(pass) the GitHub forge client > on GitHub Enterprise Server, GraphQL goes to /api/graphql beside the /api/v3 REST base [0ms]
+
+# full suite
+ 54 pass
+ 0 fail
+ 323 expect() calls
+Ran 54 tests across 11 files. [2.20s]
