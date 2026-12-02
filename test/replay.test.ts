@@ -202,4 +202,29 @@ describe("replay", () => {
       how: `merge-base: deleted-branch no longer exists, so the merge base of the head and the PR's current base ${remote.laterBase.slice(0, 12)}, computed at replay time`,
     });
   });
+
+  test("a forge failure, a rate limit or a head GitHub can't serve fails soft and leaves no git directory behind", async () => {
+    const remote = await pastPullRequest();
+    const cases = [
+      { fail: { getPullRequest: new Error("GitHub GET /repos/octo/app/pulls/7 failed (502)") }, head: remote.head, expect: "(502)" },
+      { fail: { pullRequestHistory: new Error("GitHub GraphQL error: API rate limit exceeded") }, head: remote.head, expect: "rate limit" },
+      { fail: {}, head: "a".repeat(40), expect: `head ${"a".repeat(40)} could not be fetched` },
+    ];
+    for (const scenario of cases) {
+      const runDir = await tempDir();
+      const result = await Pipeline.run(
+        replay({ forge: fakeForge({ remote: remote.dir, pull: remote.pull, history: remote.history, fail: scenario.fail }), repo: "octo/app", pr: 7, head: scenario.head, runDir }),
+        config(),
+        fakeEngine({}),
+        recordingSink(),
+        fakeClock(),
+      );
+
+      expect(result.exitCode).toBe(0);
+      expect(result.status).toBe("failed");
+      expect(result.warning).toContain(scenario.expect);
+      expect(await readdir(runDir)).toEqual([]);
+    }
+  });
 });
+
