@@ -471,9 +471,10 @@ trunkr is an open-source (Apache-2.0), advisory-only AI code reviewer. It treats
     - the PR title and body as they were then, from edit history, or "unavailable"
   - **Where the manifest lives.** It holds private PR text, so it is kept outside the trunkr repo, in `~/.trunkr-gate/` on omatron. trunkr commits only the manifest's schema, its sha256 and sanitized fixtures.
   - **Deciding cohort.** Only snapshots with an exact base and available text count towards the pass rule. Flagged snapshots are reported separately.
-    - An exact base comes from the saved GitHub events, which hold each review's base SHA. They were saved on 2026-12-02 to `~/.trunkr-gate/events/` on omatron, with checksums: 15 Codex review events, 11 on lore and 4 on visaroy. The Events API is losing older entries.
-    - For the others, the base is exact only when recorded data shows `main`'s tip at `submitted_at` (a saved push event or ref update covering that time). A merge base computed afterwards is never exact: on lore #124 the recorded base `fa3128ad` differs from the merge base `ec7c37d0`, and a council member found the two differ for 13 of the 15 saved events. Snapshots without recorded data are "inferred" and reported outside the deciding cohort.
-    - With only the saved events exact, the deciding cohort is those 15 snapshots, none of them a clean review. The gate is then likely to report "inconclusive", and trunkr's noise on clean code is measured only in the inferred cohort. This is stated in the report.
+    - The saved GitHub events were saved on 2026-12-02 to `~/.trunkr-gate/events/` on omatron, with checksums: 15 Codex review events, 11 on lore and 4 on visaroy, and the push events on `main` around them. The Events API is losing older entries.
+    - A review event's PR object shows the PR as it was later, not at the review, so its base SHA is not the review-time base (see "Facts this spec relies on").
+    - A base is exact only when recorded data shows `main`'s tip at `submitted_at`: an unbroken chain of saved push events on `main` (each push's `before` is the previous push's `head`) covering that time. The base is that tip. A merge base computed afterwards is never exact either. Snapshots without recorded data are "inferred" and reported outside the deciding cohort.
+    - Under this rule 5 of the 15 saved review events have an exact base, and they form the deciding cohort, none of them a clean review. The other 10 are inferred, each with its reason (the event's base reached `main` after the review, or the push chain has a gap), and are reported as counts outside the pass rule. The gate is then likely to report "inconclusive", and trunkr's noise on clean code is measured only in the inferred cohort. This is stated in the report.
     - Codex reviews that found nothing are read from the edit history of the PR's `codex-pull-request-review-summary` comment (`codex-review-state:v1` entries, with the state JSON nested under `code_review`).
   - **Freeze.** The corpus and the production prompt are frozen before any scoring run. Any tuning uses PRs outside the corpus.
   - **Runs.** trunkr replays each snapshot twice with the production settings. A failed replay counts as a run with no findings and is listed.
@@ -536,6 +537,7 @@ trunkr is an open-source (Apache-2.0), advisory-only AI code reviewer. It treats
   - Fixtures: kept, as an approved selector deviation.
   - Repo: private `dhruvkelawala/trunkr`. Making it public still needs his OK.
 - **Facts this spec relies on**, each checked on 2026-12-01/02:
+  - The PR object in a saved `PullRequestReviewEvent` shows the PR as it was later, not at the review: its head differs from the review's `commit_id` in 14 of the 15 saved Codex review events, and its base reached `main` only after the review in 5 of them. An unbroken chain of saved push events gives the review-time tip of `main` for 5 of the 15. Checked on 2026-12-02.
   - Codex CLI accepts only `wire_api = "responses"` (openai/codex#41816, discussion #7782).
   - `resolveReviewThread` needs Contents: write (github/gh-aw#35726).
   - Boat runners are full Linux VMs; the $20 plan includes 200 starts a day. Whether the Codex sandbox's userns sysctl works there is **unverified**, and the M2 canary checks it.
