@@ -68,7 +68,7 @@ cd "$tree"
 TMPDIR=$scratch
 export TMPDIR
 
-# CI's pinned, checksummed tools, installed once per machine and again when ci/install-tools.sh changes.
+# CI's pinned, checksummed tools and Codex, installed once per machine and again when their install script changes.
 tools="${XDG_CACHE_HOME:-$HOME/.cache}/trunkr/tools"
 stamp=$(sha256sum ci/install-tools.sh | cut -d' ' -f1)
 if [ "$(cat "$tools/stamp" 2>/dev/null || true)" != "$stamp" ]; then
@@ -76,6 +76,15 @@ if [ "$(cat "$tools/stamp" 2>/dev/null || true)" != "$stamp" ]; then
   ci/install-tools.sh "$tools"
   echo "$stamp" >"$tools/stamp"
 fi
+# The pinned Codex package, for the sandbox boundary tests.
+codex_stamp=$(sha256sum ci/install-codex.sh | cut -d' ' -f1)
+if [ "$(cat "$tools/codex-stamp" 2>/dev/null || true)" != "$codex_stamp" ]; then
+  echo "pre-push: installing pinned Codex into $tools"
+  ci/install-codex.sh "$tools" >/dev/null
+  echo "$codex_stamp" >"$tools/codex-stamp"
+fi
+TRUNKR_CODEX="$tools/codex/bin/codex"
+export TRUNKR_CODEX
 PATH="$tools/bin:$PATH"
 export PATH
 
