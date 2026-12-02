@@ -58,3 +58,23 @@ describe("rule resolution", () => {
     expect(rulesIn(prompt)).toEqual({ "lib/util.ts": "base/any-file", "App.swift": "swift-ios/app-code" });
   });
 });
+
+describe("a .trunkr/config.json trunkr can't use", () => {
+  for (const [name, text, problem] of [
+    ["invalid JSON", "{ nope", " is not valid JSON"],
+    ["an unknown stack", JSON.stringify({ stacks: ["cobol"] }), ": unknown stack cobol"],
+    ["a malformed rule", JSON.stringify({ rules: [{ path: "**" }] }), ': each rule needs a "path" and a "rule" string'],
+  ] as const) {
+    test(`fails soft with a warning naming the file, for ${name}`, async () => {
+      const repo = await makeRepo({ "src/app.ts": "export const a = 1;\n", ".trunkr/config.json": text });
+      await repo.write("src/app.ts", "export const a = 2;\n");
+
+      const { result, outcome } = await reviewLocal(repo);
+
+      expect(result.exitCode).toBe(0);
+      expect(result.status).toBe("failed");
+      expect(result.warning).toMatch(new RegExp(`^review failed at [0-9a-f]{12}: \\.trunkr/config\\.json at [0-9a-f]{12}${problem.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`));
+      expect(outcome.selection).toBe(null);
+    });
+  }
+});
