@@ -97,4 +97,20 @@ describe("the GitHub forge client", () => {
     });
     expect(githubForge({}).gitRemote("octo/app").env).toEqual({});
   });
+
+  test("on GitHub Enterprise Server, GraphQL goes to /api/graphql beside the /api/v3 REST base", async () => {
+    const github = fakeGitHub({ edits: [[]], timeline: [[]] });
+    const urls: string[] = [];
+    const recording = ((url: string, init?: object) => {
+      urls.push(url);
+      return github.fetch(url.replace("/api/graphql", "/graphql"), init);
+    }) as unknown as typeof fetch;
+    const forge = githubForge({ token, fetch: recording, apiUrl: "https://ghe.example/api/v3" });
+
+    const history = await forge.pullRequestHistory("octo/app", 7).catch(() => null);
+
+    expect(history).toEqual({ edits: [], renames: [], baseChanges: [] });
+    expect(urls).toEqual(["https://ghe.example/api/graphql", "https://ghe.example/api/graphql"]);
+  });
 });
+
