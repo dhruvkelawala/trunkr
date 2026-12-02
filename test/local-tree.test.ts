@@ -81,4 +81,25 @@ describe("LocalTree", () => {
       }
     }
   });
+
+  test("an unmerged index stops with \"resolve conflicts first\" and reviews nothing", async () => {
+    const repo = await makeRepo({ "src/app.ts": "one\n" });
+    await repo.write("src/app.ts", "two\n");
+    await repo.git("commit", "-q", "-am", "work side");
+    await repo.git("checkout", "-q", "-b", "other", "origin/main");
+    await repo.write("src/app.ts", "three\n");
+    await repo.git("commit", "-q", "-am", "other side");
+    await run(["git", "merge", "-q", "work"], { cwd: repo.dir, allowFailure: true });
+    expect(await repo.git("ls-files", "-u")).toContain("src/app.ts");
+
+    const runDir = await tempDir();
+    const engine = fakeEngine({});
+    const sink = recordingSink();
+    const result = await Pipeline.run(localTree({ repo: repo.dir, runDir }), config(), engine, sink, fakeClock());
+
+    expect(result).toEqual({ exitCode: 0, status: "stopped", warning: "resolve conflicts first", findings: 0 });
+    expect(engine.calls).toEqual(["preflight"]);
+    expect(sink.delivered[0]?.summary).toContain("**Stopped:** resolve conflicts first");
+    expect(await Bun.file(`${runDir}/git/HEAD`).exists()).toBe(false);
+  });
 });
