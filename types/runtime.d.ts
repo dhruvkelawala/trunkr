@@ -70,6 +70,7 @@ declare module "node:fs/promises" {
   export function mkdir(path: string, options: { recursive: true }): Promise<string | undefined>;
   export function mkdtemp(prefix: string): Promise<string>;
   export function rm(path: string, options: { recursive?: true; force: true }): Promise<void>;
+  export function symlink(target: string, path: string): Promise<void>;
 }
 
 declare module "node:path" {

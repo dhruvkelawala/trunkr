@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { writeFile } from "node:fs/promises";
+import { rm, symlink, writeFile } from "node:fs/promises";
 import type { Change } from "../src/change.ts";
 import { localTree } from "../src/local-tree.ts";
 import { Pipeline } from "../src/pipeline.ts";
@@ -106,6 +106,33 @@ describe("LocalTree", () => {
     } finally {
       process.env.HOME = saved;
     }
+  });
+
+  test("stores untracked and modified symlinks as links, never their targets' bytes, and keeps gitlinks", async () => {
+    const repo = await makeRepo({ "src/app.ts": "export const a = 1;\n", "config.ts": "tracked\n" });
+    const outside = await tempDir();
+    await writeFile(`${outside}/secret.txt`, "OUTSIDE-SECRET\n");
+    await repo.write(".env", "INSIDE-SECRET\n");
+    await repo.write("dir/file.ts", "DIR-CONTENT\n");
+    await symlink(".env", `${repo.dir}/to-inside`);
+    await symlink(`${outside}/secret.txt`, `${repo.dir}/to-outside`);
+    await symlink("dir", `${repo.dir}/to-dir`);
+    await rm(`${repo.dir}/config.ts`, { force: true });
+    await symlink(`${outside}/secret.txt`, `${repo.dir}/config.ts`);
+    const submodule = (await repo.git("rev-parse", "HEAD")).trim();
+    await repo.git("update-index", "--add", "--cacheinfo", `160000,${submodule},vendor/sub`);
+
+    await reviewSeeing(repo.dir, async (git, change) => {
+      const entry = async (path: string) => (await git("ls-tree", change.head, path)).split(/\s+/);
+      for (const [path, target] of [["to-inside", ".env"], ["to-outside", `${outside}/secret.txt`], ["to-dir", "dir"], ["config.ts", `${outside}/secret.txt`]]) {
+        expect((await entry(path as string))[0]).toBe("120000");
+        expect(await git("cat-file", "blob", `${change.head}:${path}`)).toBe(target as string);
+      }
+      expect((await entry("vendor/sub")).slice(0, 3)).toEqual(["160000", "commit", submodule]);
+      const everything = await git("cat-file", "--batch-all-objects", "--batch");
+      expect(everything).not.toContain("OUTSIDE-SECRET");
+      expect(everything).not.toContain("INSIDE-SECRET");
+    });
   });
 
   test("ignores the user's global git config and inherited GIT_* variables", async () => {
