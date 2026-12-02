@@ -13,7 +13,7 @@ trunkr review --saved-report <dir>   # replay report.json and verdicts.json from
 trunkr review --out <dir>            # where report.json and summary.md go (default: a temporary directory)
 ```
 
-It reviews `origin/main..HEAD` plus your tracked edits, from a snapshot in a private git directory that is deleted afterwards. Your `.git` is only read. trunkr runs from its own directory with no `.env` and no `bunfig.toml`, so nothing in your checkout loads. Once the review starts it always exits 0: a failure prints a warning with the key removed. No model engine is wired in yet, so without `--saved-report` the review stops at preflight with a warning.
+It reviews `origin/main..HEAD` plus your staged, unstaged and untracked work, from a snapshot in a private git directory that is deleted afterwards. Untracked files are picked by `origin/main`'s `.gitignore` files, then your local and global excludes; credential files such as `.env` and SSH keys, and untracked files over 1 MiB, are left out. Symlinks are stored as links and never followed. Your `.git` is only read. trunkr runs from its own directory with no `.env` and no `bunfig.toml`, so nothing in your checkout loads. Once the review starts it always exits 0: a failure prints a warning with the key removed. No model engine is wired in yet, so without `--saved-report` the review stops at preflight with a warning.
 
 ## Development
 
