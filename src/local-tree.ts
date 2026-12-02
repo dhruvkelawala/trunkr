@@ -106,6 +106,7 @@ export function localTree({ repo, runDir }: { repo: string; runDir: string }): C
    */
   async function untrackedFiles(ignores: Ignores): Promise<{ path: string; stats: Stats }[]> {
     const files: { path: string; stats: Stats }[] = [];
+    const stagedDeletions = new Set(nulSeparated(await inRepo(["diff-index", "--cached", "--no-renames", "--name-only", "--diff-filter=D", "-z", "HEAD"])));
     let level = nulSeparated(await inRepo(["ls-files", "-z", "--others", "--directory"])).map((path) => path.replace(/\/$/, ""));
     while (level.length > 0) {
       stillWanted();
@@ -118,7 +119,7 @@ export function localTree({ repo, runDir }: { repo: string; runDir: string }): C
       const next: string[] = [];
       for (const { path, stats } of found) {
         if (!stats.isDirectory()) {
-          if (!ignored.has(path) && stats.size <= maxUntrackedBytes) files.push({ path, stats });
+          if (!ignored.has(path) && !stagedDeletions.has(path) && stats.size <= maxUntrackedBytes) files.push({ path, stats });
         } else if (!ignored.has(`${path}/`) && !(await unlessUnreadable(lstatInRepo(`${path}/.git`)))) {
           for (const name of (await unlessUnreadable(readdir(`${repo}/${path}`))) ?? []) next.push(`${path}/${name}`);
         }
