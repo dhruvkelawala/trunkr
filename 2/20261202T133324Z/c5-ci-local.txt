@@ -1,0 +1,75 @@
+# trunkr #2 evidence: criterion 5, project CI (local run of every CI step)
+# head 77d4ae92751b439840679b12ff21b9786ffb304d, captured 2026-12-02T13:33:15Z on omatron (Linux x86_64)
+
+$ cat .github/workflows/ci.yml
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: Check
+    runs-on: ${{ vars.CI_RUNS_ON || 'ubuntu-latest' }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Pinned downloads checked by sha256. No setup-bun and no Actions cache.
+      - name: Install pinned tools
+        run: ci/install-tools.sh "$RUNNER_TEMP/tools"
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile --ignore-scripts
+
+      - name: Test
+        run: bun run test
+
+      - name: Typecheck
+        run: bun run typecheck
+
+      - name: Shellcheck
+        run: git ls-files -z '*.sh' | xargs -0 --no-run-if-empty shellcheck
+
+      - name: Actionlint
+        run: actionlint
+
+      - name: Zizmor
+        run: zizmor --offline --format=github .github/workflows
+[exit 0]
+
+$ bun test test/workflows.test.ts
+bun test v1.4.5 (a7733435c)
+
+ 7 pass
+ 0 fail
+ 16 expect() calls
+Ran 7 tests across 1 file. [4.00ms]
+[exit 0]
+
+$ git ls-files -z '*.sh' | xargs -0 --no-run-if-empty shellcheck
+[exit 0]
+
+$ actionlint -verbose 2>&1 | tail -3
+verbose: Found 0 parse errors in 0 ms for .github/workflows/ci.yml
+verbose: Rule "pyflakes" was disabled: exec: "pyflakes": executable file not found in $PATH
+verbose: Found total 0 errors in 4 ms for .github/workflows/ci.yml
+[exit 0]
+
+$ zizmor --offline .github/workflows
+ INFO zizmor: 🌈 zizmor v1.33.1
+ INFO audit: zizmor: 🌈 completed .github/workflows/ci.yml
+No findings to report. Good job!
+[exit 0]
+

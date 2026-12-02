@@ -1,0 +1,23 @@
+# trunkr #2 evidence: risk 1, checksum mismatch stops the install
+# head 77d4ae92751b439840679b12ff21b9786ffb304d, captured 2026-12-02 on omatron (Linux x86_64)
+
+$ # install-tools.sh with Bun's pinned sha256 changed by one character (…66eb -> …66ec)
+$ diff ci/install-tools.sh tampered/install-tools.sh
+29c29
+< bun https://github.com/oven-sh/bun/releases/download/bun-v${bun_version}/bun-linux-x64.zip 94559b3b528995a49452f9f2404cec74f2efd7d06e0a000a8cd214b02c3666eb
+---
+> bun https://github.com/oven-sh/bun/releases/download/bun-v${bun_version}/bun-linux-x64.zip 94559b3b528995a49452f9f2404cec74f2efd7d06e0a000a8cd214b02c3666ec
+$ tampered/install-tools.sh "$tools"
+$tmp/bun-linux-x64.zip: FAILED
+sha256sum: WARNING: 1 computed checksum did NOT match
+install-tools: sha256 mismatch for bun from https://github.com/oven-sh/bun/releases/download/bun-v1.4.5/bun-linux-x64.zip
+exit status: 1
+$ ls $tools/bin
+(empty: nothing installed)
+
+$ ci/install-tools.sh "$tools"   # the real pins
+bun: 1.4.5
+actionlint: 1.7.12
+zizmor: zizmor 1.33.1
+shellcheck: version: 0.11.0
+exit status: 0

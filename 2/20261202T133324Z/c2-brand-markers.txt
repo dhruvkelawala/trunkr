@@ -1,0 +1,28 @@
+# trunkr #2 evidence: criterion 2, brand module and fixed markers
+# head 77d4ae92751b439840679b12ff21b9786ffb304d, captured 2026-12-02T13:33:15Z on omatron (Linux x86_64)
+
+$ cat src/brand.ts src/markers.ts
+// The name people see. Change it here and nowhere else.
+export const displayName = "trunkr";
+// Hidden-state markers in comments, issues and check runs. They are stored on
+// GitHub, so they stay fixed even if the display name changes.
+export const markers = {
+  summary: "trunkr:summary",
+  state: "trunkr:state",
+  finding: "trunkr:finding",
+} as const;
+[exit 0]
+
+$ grep -rn '"trunkr"' src
+src/brand.ts:2:export const displayName = "trunkr";
+[exit 0]
+
+$ bun test test/brand.test.ts
+bun test v1.4.5 (a7733435c)
+
+ 3 pass
+ 0 fail
+ 3 expect() calls
+Ran 3 tests across 1 file. [2.00ms]
+[exit 0]
+
