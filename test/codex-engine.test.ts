@@ -117,6 +117,18 @@ describe("the Codex engine", () => {
       });
     }
 
+    test("gives up on an endpoint that never answers", async () => {
+      const endpoint = responsesEndpoint(() => new Response(new ReadableStream({ start() {} })));
+      try {
+        const started = Date.now();
+        const result = await preflight(endpoint.url, { preflightTimeoutMs: 300 });
+        expect(result.ok ? "" : result.reason).toMatch(/did not answer within 0\.3 s/);
+        expect(Date.now() - started).toBeLessThan(5_000);
+      } finally {
+        endpoint.stop();
+      }
+    });
+
     test("reports a Codex that is not a codex-package install", async () => {
       const endpoint = responsesEndpoint();
       const lone = `${await tempDir()}/codex`;
@@ -178,6 +190,7 @@ describe("the Codex engine", () => {
       ["include.path", ["config", "include.path", "/dev/null"]],
       ["includeif.gitdir:/tmp/.path", ["config", "includeIf.gitdir:/tmp/.path", "/dev/null"]],
       ["remote.origin.url", ["remote", "set-url", "origin", "https://x-access-token:dummy@github.com/o/r.git"]],
+      ["url.https://***@github.com/.insteadof", ["config", "url.https://x-access-token:dummy@github.com/.insteadOf", "https://github.com/"]],
     ];
     for (const [key, command] of refused) {
       test(`refuses to start Codex when .git/config holds ${key}`, async () => {
@@ -185,6 +198,7 @@ describe("the Codex engine", () => {
 
         expect(result.status).toBe("failed");
         expect(result.warning ?? "").toContain(`refusing to start Codex: the checkout's git config holds ${key}`);
+        expect(result.warning ?? "").not.toContain("dummy");
         expect(codexRequests).toEqual([]);
       });
     }
@@ -230,5 +244,38 @@ describe("the Codex engine", () => {
       const pid = Number((await Bun.file(`${dir}/${name}`).text()).trim());
       expect({ name, alive: (await run(["kill", "-0", String(pid)], { cwd: dir, allowFailure: true })).code === 0 }).toEqual({ name, alive: false });
     }
+  });
+
+  test("sends a prompt larger than one command-line argument may be", async () => {
+    const endpoint = responsesEndpoint();
+    try {
+      const { runDir, change } = await localChange();
+      const prompt = `${"x".repeat(200 * 1024)} PROMPT-END-MARKER`;
+
+      await codexEngine(engineOptions({ runDir, baseUrl: endpoint.url })).review({ prompt, schema: reportSchema, change }, new AbortController().signal);
+
+      expect(JSON.stringify(endpoint.requests[0]?.body.input)).toContain("PROMPT-END-MARKER");
+    } finally {
+      endpoint.stop();
+    }
+  });
+
+  test("keeps the key out of the warning when Codex prints it on failing", async () => {
+    const standIn = `${await tempDir()}/codex`;
+    await writeFile(standIn, `#!/bin/sh\necho "auth failed for ${dummyKey}" >&2\nexit 3\n`);
+    await chmod(standIn, 0o755);
+    const repo = await makeRepo();
+    await repo.write("src/app.ts", "export const a = 7;\n");
+    const runDir = await tempDir();
+    const engine = codexEngine(engineOptions({ runDir, codex: standIn }));
+    const result = await Pipeline.run(
+      localTree({ repo: repo.dir, runDir }),
+      config({ secrets: [dummyKey] }),
+      { ...engine, preflight: async () => ({ ok: true }) },
+      recordingSink(),
+      fakeClock(),
+    );
+
+    expect(result.warning ?? "").toContain("codex exited 3 in the review pass: auth failed for [redacted]");
   });
 });

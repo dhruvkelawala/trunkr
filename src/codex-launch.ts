@@ -181,8 +181,9 @@ async function refuseCredentialConfig(change: Change): Promise<void> {
       const newline = entry.indexOf("\n");
       const key = newline === -1 ? entry : entry.slice(0, newline);
       const value = newline === -1 ? "" : entry.slice(newline + 1);
-      if (credentialKey(key) || urlWithCredential(value)) {
-        throw new Error(`refusing to start Codex: the checkout's git config holds ${key}`);
+      const subsection = key.slice(key.indexOf(".") + 1);
+      if (credentialKey(key) || urlWithCredential(value) || urlWithCredential(subsection)) {
+        throw new Error(`refusing to start Codex: the checkout's git config holds ${key.replace(/\/\/[^/@]*@/, "//***@")}`);
       }
     }
   }
@@ -252,10 +253,11 @@ export async function openSession(options: LaunchOptions, change: Change): Promi
         ...settings(effort).flatMap((setting) => ["-c", setting]),
         ...featuresOff.flatMap((feature) => ["--disable", feature]),
         "--output-schema", schemaFile, "-o", lastMessageFile,
-        prompt,
+        "-",
       ];
       const stoppedFor: string[] = [];
-      const ran = await run(codex, args, { cwd: change.repo, env, signal }, (line, stop) => {
+      // On stdin, because one command-line argument is capped at 128 KiB on Linux.
+      const ran = await run(codex, args, { cwd: change.repo, env, signal, input: prompt }, (line, stop) => {
         const item = parseEvents(line)[0]?.item;
         if (!item?.type || allowedItems.has(item.type)) return;
         stoppedFor.push(item.type === "mcp_tool_call" ? `mcp_tool_call(${item.server}/${item.tool})` : item.type);
@@ -319,11 +321,13 @@ function lastError(events: Event[]): string | null {
 function run(
   command: string,
   args: string[],
-  options: { cwd: string; env: Record<string, string>; signal?: AbortSignal },
+  options: { cwd: string; env: Record<string, string>; signal?: AbortSignal; input: string },
   onLine?: (line: string, stop: () => void) => void,
 ): Promise<Ran> {
   return new Promise((resolve) => {
-    const child = spawn(command, args, { cwd: options.cwd, env: options.env, stdio: ["ignore", "pipe", "pipe"], detached: true });
+    const child = spawn(command, args, { cwd: options.cwd, env: options.env, stdio: ["pipe", "pipe", "pipe"], detached: true });
+    child.stdin.on("error", () => {});
+    child.stdin.end(options.input);
     const signalGroup = (signal: string) => {
       try {
         if (child.pid) process.kill(-child.pid, signal);

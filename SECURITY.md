@@ -18,7 +18,7 @@ Anyone who can push to a repository that runs trunkr is trusted, including codin
 
 ### Code under review runs only inside the Codex sandbox
 
-The model's shell runs in Codex's sandbox (bubblewrap on Linux) with no network and a read-only filesystem. Codex gets a fresh `HOME` and `CODEX_HOME`, all its settings come from command-line overrides, and project docs, skills, plugins and every tool but the shell are off. A session stops at the first event that isn't a message, a reasoning step or a shell command.
+The model's shell runs in Codex's sandbox (bubblewrap on Linux) with no network and a read-only filesystem. Codex gets a fresh `HOME` and `CODEX_HOME`, all its settings come from command-line overrides, and project docs, skills, plugins and every tool but the shell are off. A session stops at the first event that isn't a message, a reasoning step, a shell command or one of Codex's own error notices.
 
 The endpoint key reaches Codex only through `env_key`, and the shell's environment never holds it. The shell can't read:
 

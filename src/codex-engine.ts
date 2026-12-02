@@ -9,7 +9,12 @@ import type { Engine, PassUsage, Preflight } from "./engine.ts";
 import { renderVerifyPrompt } from "./prompt.ts";
 import { parseReport, reportSchema } from "./report.ts";
 
-export type CodexEngineOptions = LaunchOptions & { effort: string; verifyEffort: string };
+export type CodexEngineOptions = LaunchOptions & {
+  effort: string;
+  verifyEffort: string;
+  /** How long preflight waits for the endpoint's answer. Default two minutes. */
+  preflightTimeoutMs?: number;
+};
 
 const hostNote = (what: string) =>
   [
@@ -90,7 +95,12 @@ function errorText(text: string): string {
 async function probe(options: CodexEngineOptions, signal: AbortSignal): Promise<Preflight> {
   const url = `${options.baseUrl.replace(/\/+$/, "")}/responses`;
   const refuse = (reason: string): Preflight => ({ ok: false, reason });
+  const limit = options.preflightTimeoutMs ?? 120_000;
+  const timeout = new AbortController();
+  const timer = setTimeout(() => timeout.abort(), limit);
+  signal.addEventListener("abort", () => timeout.abort(), { once: true });
   let response: Response;
+  let text: string;
   try {
     response = await fetch(url, {
       method: "POST",
@@ -101,12 +111,15 @@ async function probe(options: CodexEngineOptions, signal: AbortSignal): Promise<
         store: false,
         text: { format: { type: "json_schema", name: "review_report", strict: true, schema: strictSchema(reportSchema) } },
       }),
-      signal,
+      signal: timeout.signal,
     });
+    text = await response.text();
   } catch (error) {
+    if (timeout.signal.aborted && !signal.aborted) return refuse(`${url} did not answer within ${limit / 1000} s`);
     return refuse(`could not reach ${url}: ${error instanceof Error ? error.message : String(error)}`);
+  } finally {
+    clearTimeout(timer);
   }
-  const text = await response.text();
   if (response.status === 401 || response.status === 403) return refuse(`${url} refused the key (HTTP ${response.status})`);
   if ([404, 405, 501].includes(response.status)) return refuse(`${url} has no Responses API (HTTP ${response.status})`);
   if (!response.ok) {

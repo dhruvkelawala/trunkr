@@ -11,13 +11,22 @@ async function reviewWith(env: Record<string, string>) {
 }
 
 describe("trunkr review's engine settings", () => {
-  test("names the settings that are missing when only some are given, and exits 0", async () => {
-    const { code, stderr, report } = await reviewWith({ TRUNKR_MODEL_URL: "http://127.0.0.1:9/v1" });
+  const given = { TRUNKR_MODEL_URL: "http://127.0.0.1:9/v1", TRUNKR_MODEL: "gpt-6.2-sol", TRUNKR_MODEL_KEY: dummyKey };
+  const partial: [Partial<typeof given>, string][] = [
+    [{ TRUNKR_MODEL_URL: given.TRUNKR_MODEL_URL }, "TRUNKR_MODEL and TRUNKR_MODEL_KEY are not set"],
+    [{ TRUNKR_MODEL: given.TRUNKR_MODEL, TRUNKR_MODEL_KEY: dummyKey }, "TRUNKR_MODEL_URL is not set"],
+    [{ TRUNKR_MODEL_URL: given.TRUNKR_MODEL_URL, TRUNKR_MODEL_KEY: dummyKey }, "TRUNKR_MODEL is not set"],
+    [{ TRUNKR_MODEL_URL: given.TRUNKR_MODEL_URL, TRUNKR_MODEL: given.TRUNKR_MODEL }, "TRUNKR_MODEL_KEY is not set"],
+  ];
+  for (const [settings, missing] of partial) {
+    test(`says "${missing}" and exits 0`, async () => {
+      const { code, stderr, report } = await reviewWith(settings as Record<string, string>);
 
-    expect(code).toBe(0);
-    expect(stderr).toContain("engine preflight refused: TRUNKR_MODEL and TRUNKR_MODEL_KEY are not set");
-    expect(report.status).toBe("failed");
-  });
+      expect(code).toBe(0);
+      expect(stderr).toContain(`engine preflight refused: ${missing}`);
+      expect(report.status).toBe("failed");
+    });
+  }
 
   test("keeps the key out of the warning and the report when the endpoint echoes it back", async () => {
     const endpoint = responsesEndpoint(() => Response.json({ error: { message: `no quota left for ${dummyKey}` } }, { status: 429 }));

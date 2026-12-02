@@ -4,6 +4,7 @@
 interface ReadableStream {
   getReader(): { read(): Promise<{ done: boolean; value?: Uint8Array }>; cancel(): Promise<void> };
 }
+declare var ReadableStream: { new (source: { start(): void }): ReadableStream };
 declare class Blob {
   constructor(parts: (string | Uint8Array)[]);
 }
@@ -111,8 +112,13 @@ declare module "node:child_process" {
   interface Readable {
     on(event: "data", listener: (chunk: string) => void): void;
   }
+  interface Writable {
+    end(data: string): void;
+    on(event: "error", listener: (error: Error) => void): void;
+  }
   interface ChildProcess {
     readonly pid?: number;
+    stdin: Writable;
     stdout: Readable;
     stderr: Readable;
     kill(signal?: string): boolean;
@@ -122,7 +128,7 @@ declare module "node:child_process" {
   export function spawn(
     command: string,
     args: string[],
-    options: { cwd: string; env: Record<string, string>; stdio: ["ignore", "pipe", "pipe"]; detached?: boolean },
+    options: { cwd: string; env: Record<string, string>; stdio: ["pipe", "pipe", "pipe"]; detached?: boolean },
   ): ChildProcess;
 }
 
