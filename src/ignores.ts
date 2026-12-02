@@ -1,4 +1,5 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { resolve } from "node:path";
 import { git, gitBytes } from "./git.ts";
 
 export type Ignores = {
@@ -14,7 +15,7 @@ async function readOrEmpty(path: string): Promise<string> {
   }
 }
 
-/** The excludes file git would use: the repo's core.excludesFile, then ~/.gitconfig's, then XDG's. */
+/** The excludes file git would use: the repo's core.excludesFile, then ~/.gitconfig's, then XDG's. Relative to the repo's top level. */
 async function globalExcludesFile(repo: string): Promise<string | null> {
   const home = process.env.HOME;
   const xdg = process.env.XDG_CONFIG_HOME || (home ? `${home}/.config` : null);
@@ -55,7 +56,8 @@ export async function loadIgnores({ repo, privateDir, policyCommit }: { repo: st
     await writeFile(`${policyTree}/${path}`, await gitBytes(["cat-file", "blob", object], { cwd: privateDir, env }));
   }
 
-  const global = await globalExcludesFile(repo);
+  const configured = await globalExcludesFile(repo);
+  const global = configured ? resolve(repo, configured) : null;
   const infoExclude = (await git(["rev-parse", "--path-format=absolute", "--git-path", "info/exclude"], { cwd: repo })).trim();
   await writeFile(userExcludes, `${global ? await readOrEmpty(global) : ""}\n${await readOrEmpty(infoExclude)}\n`);
 
