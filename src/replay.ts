@@ -64,10 +64,14 @@ export function replay(options: ReplayOptions): ChangeSource {
   const storeDir = `${runDir}/git`;
   let abandoned = false;
   let building: Promise<Change> | null = null;
+  let signal: AbortSignal | undefined;
   const remote = () => forge.gitRemote(repo);
-  const inRepo = (dir: string, args: string[], extra: Record<string, string> = {}) => {
+  const stillWanted = () => {
     if (abandoned) throw new Error("the replay was abandoned");
-    return git(args, { cwd: runDir, env: { GIT_DIR: dir, ...extra } }).then((text) => text.trim());
+  };
+  const inRepo = (dir: string, args: string[], extra: Record<string, string> = {}) => {
+    stillWanted();
+    return git(args, { cwd: runDir, env: { GIT_DIR: dir, ...extra }, ...(signal ? { signal } : {}) }).then((text) => text.trim());
   };
   const inHistory = (args: string[]) => inRepo(historyDir, args);
   const fetchHistory = (refspecs: string[]) => {
@@ -75,6 +79,7 @@ export function replay(options: ReplayOptions): ChangeSource {
     return inRepo(historyDir, ["fetch", "-q", "--no-tags", url, ...refspecs], env);
   };
   const initBare = async (dir: string) => {
+    stillWanted();
     await git(["init", "-q", "--bare", "--initial-branch=trunkr", dir], { cwd: runDir });
     await inRepo(dir, ["config", "core.hooksPath", "/dev/null"]);
   };
@@ -123,9 +128,10 @@ export function replay(options: ReplayOptions): ChangeSource {
     for (const sha of [options.head, options.base]) {
       if (sha !== undefined && !commitId.test(sha)) throw new Error(`${sha} is not a full commit id`);
     }
-    const pull = await forge.getPullRequest(repo, pr);
-    const history = await forge.pullRequestHistory(repo, pr);
+    const pull = await forge.getPullRequest(repo, pr, signal);
+    const history = await forge.pullRequestHistory(repo, pr, signal);
 
+    stillWanted();
     await mkdir(runDir, { recursive: true });
     await initBare(historyDir);
     const head = await fetchHead(options.head ?? pull.headRefOid);
@@ -191,7 +197,8 @@ export function replay(options: ReplayOptions): ChangeSource {
   }
 
   return {
-    resolve() {
+    resolve(abort) {
+      signal = abort;
       building = build();
       return building;
     },

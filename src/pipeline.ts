@@ -80,7 +80,7 @@ async function run(source: ChangeSource, config: PipelineConfig, engine: Engine,
   const body = async (): Promise<Outcome> => {
     const preflight = await engine.preflight(work.signal);
     if (!preflight.ok) throw new Error(`engine preflight refused: ${preflight.reason}`);
-    change = await source.resolve();
+    change = await source.resolve(work.signal);
     return review(change, engine, config, work.signal);
   };
   const deadline = clock.sleep(config.deadlineMs, work.signal).then(() => {

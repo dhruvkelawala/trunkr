@@ -41,6 +41,7 @@ declare const Bun: {
       stdin: "ignore" | Blob;
       stdout: "pipe";
       stderr: "pipe";
+      signal?: AbortSignal;
     },
   ): { stdout: ReadableStream; stderr: ReadableStream; exited: Promise<number> };
   serve(options: {
