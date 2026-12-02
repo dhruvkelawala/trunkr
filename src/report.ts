@@ -1,0 +1,208 @@
+// The review report and verify verdicts, ported from Lakitu's report.schema.json
+// and codex-review.mjs (Argent Labs, with permission; see NOTICE).
+
+type Schema =
+  | { type: "string"; enum?: readonly string[] }
+  | { type: "integer" }
+  | { type: "array"; items: Schema }
+  | { type: "object"; required?: readonly string[]; properties: Record<string, Schema> };
+
+const severity = ["critical", "high", "medium", "low"] as const;
+const category = ["security", "performance", "concurrency", "correctness", "data", "operations", "tests"] as const;
+const confidence = ["high", "medium", "low"] as const;
+
+export const reportSchema = {
+  type: "object",
+  required: ["change_model", "findings", "coverage"],
+  properties: {
+    change_model: { type: "string" },
+    findings: {
+      type: "array",
+      items: {
+        type: "object",
+        required: ["path", "severity", "category", "confidence", "title", "input", "operation", "consequence"],
+        properties: {
+          path: { type: "string" },
+          start_line: { type: "integer" },
+          end_line: { type: "integer" },
+          severity: { type: "string", enum: severity },
+          category: { type: "string", enum: category },
+          confidence: { type: "string", enum: confidence },
+          title: { type: "string" },
+          input: { type: "string" },
+          operation: { type: "string" },
+          consequence: { type: "string" },
+          suggestion: { type: "string" },
+        },
+      },
+    },
+    coverage: {
+      type: "object",
+      required: ["status", "all_changed_files", "selected_files", "reviewed_files"],
+      properties: {
+        status: { type: "string", enum: ["complete", "incomplete", "nothing-selected"] },
+        all_changed_files: { type: "integer" },
+        selected_files: { type: "integer" },
+        reviewed_files: { type: "integer" },
+        skipped: {
+          type: "array",
+          items: {
+            type: "object",
+            required: ["path", "reason"],
+            properties: { path: { type: "string" }, reason: { type: "string" } },
+          },
+        },
+        context_limits: { type: "array", items: { type: "string" } },
+      },
+    },
+  },
+} as const satisfies Schema;
+
+const answer = ["yes", "no", "unclear"] as const;
+
+export const verdictSchema = {
+  type: "object",
+  required: ["verdicts"],
+  properties: {
+    verdicts: {
+      type: "array",
+      items: {
+        type: "object",
+        required: ["index", "new_in_change", "intended", "premise", "matters", "reason"],
+        properties: {
+          index: { type: "integer" },
+          new_in_change: { type: "string", enum: answer },
+          intended: { type: "string", enum: answer },
+          premise: { type: "string", enum: ["holds", "fails", "unclear"] },
+          matters: { type: "string", enum: answer },
+          reason: { type: "string" },
+        },
+      },
+    },
+  },
+} as const satisfies Schema;
+
+export type Finding = {
+  path: string;
+  start_line?: number;
+  end_line?: number;
+  severity: (typeof severity)[number];
+  category: (typeof category)[number];
+  confidence: (typeof confidence)[number];
+  title: string;
+  input: string;
+  operation: string;
+  consequence: string;
+  suggestion?: string;
+};
+
+export type Report = {
+  change_model: string;
+  findings: Finding[];
+  coverage: {
+    status: "complete" | "incomplete" | "nothing-selected";
+    all_changed_files: number;
+    selected_files: number;
+    reviewed_files: number;
+    skipped?: { path: string; reason: string }[];
+    context_limits?: string[];
+  };
+};
+
+export type Verdict = {
+  index: number;
+  new_in_change: (typeof answer)[number];
+  intended: (typeof answer)[number];
+  premise: "holds" | "fails" | "unclear";
+  matters: (typeof answer)[number];
+  reason: string;
+};
+
+export class InvalidOutput extends Error {
+  override name = "InvalidOutput";
+}
+
+function check(value: unknown, schema: Schema, at: string): void {
+  const fail = (what: string) => {
+    throw new InvalidOutput(`${at} ${what}`);
+  };
+  switch (schema.type) {
+    case "string":
+      if (typeof value !== "string") fail("is not a string");
+      if (schema.enum && !schema.enum.includes(value as string)) fail(`is not one of ${schema.enum.join(", ")}`);
+      return;
+    case "integer":
+      if (!Number.isInteger(value)) fail("is not an integer");
+      return;
+    case "array":
+      if (!Array.isArray(value)) fail("is not an array");
+      (value as unknown[]).forEach((item, index) => check(item, schema.items, `${at}[${index}]`));
+      return;
+    case "object": {
+      if (typeof value !== "object" || value === null || Array.isArray(value)) fail("is not an object");
+      const record = value as Record<string, unknown>;
+      for (const name of schema.required ?? []) if (!(name in record)) fail(`is missing ${name}`);
+      for (const [name, property] of Object.entries(schema.properties)) {
+        if (record[name] !== undefined && record[name] !== null) check(record[name], property, `${at}.${name}`);
+      }
+    }
+  }
+}
+
+function withoutNulls(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(withoutNulls);
+  if (typeof value !== "object" || value === null) return value;
+  return Object.fromEntries(
+    Object.entries(value)
+      .filter(([, item]) => item !== null)
+      .map(([name, item]) => [name, withoutNulls(item)]),
+  );
+}
+
+function parse(text: string, schema: Schema, what: string): unknown {
+  let value: unknown;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    throw new InvalidOutput(`${what} is not valid JSON`);
+  }
+  value = withoutNulls(value);
+  check(value, schema, what);
+  return value;
+}
+
+export function parseReport(text: string): Report {
+  return parse(text, reportSchema, "review report") as Report;
+}
+
+/**
+ * Splits findings by their verdicts, keeping order. A finding survives only when no check
+ * fails, and an unsettled check keeps it only at high or critical severity.
+ */
+export function applyVerdicts(findings: Finding[], text: string): { kept: Finding[]; dropped: Finding[] } {
+  const { verdicts } = parse(text, verdictSchema, "verify verdicts") as { verdicts: Verdict[] };
+  const byIndex = new Map<number, Verdict>();
+  for (const verdict of verdicts) {
+    if (verdict.index < 0 || verdict.index >= findings.length) {
+      throw new InvalidOutput(`verdict for unknown finding ${verdict.index}`);
+    }
+    if (byIndex.has(verdict.index)) throw new InvalidOutput(`more than one verdict for finding ${verdict.index}`);
+    byIndex.set(verdict.index, verdict);
+  }
+  const kept: Finding[] = [];
+  const dropped: Finding[] = [];
+  findings.forEach((finding, index) => {
+    const verdict = byIndex.get(index);
+    if (!verdict) throw new InvalidOutput(`no verdict for finding ${index}`);
+    (keeps(finding, verdict) ? kept : dropped).push(finding);
+  });
+  return { kept, dropped };
+}
+
+function keeps(finding: Finding, verdict: Verdict): boolean {
+  if (verdict.new_in_change === "no" || verdict.intended === "yes" || verdict.premise === "fails" || verdict.matters === "no") {
+    return false;
+  }
+  const unsettled = [verdict.new_in_change, verdict.intended, verdict.premise, verdict.matters].includes("unclear");
+  return !unsettled || finding.severity === "high" || finding.severity === "critical";
+}

@@ -1,0 +1,29 @@
+export type ChangedPath = {
+  path: string;
+  status: "A" | "M" | "D" | "T";
+  added: number | null;
+  removed: number | null;
+};
+
+/** What the pipeline reviews: real commits plus the git environment that can read them. */
+export type Change = {
+  repo: string;
+  policyCommit: string;
+  base: string;
+  head: string;
+  mergeBase: string;
+  paths: ChangedPath[];
+  text: { body: string; origin: "exact" | "inferred" | "unavailable" };
+  git: { GIT_DIR: string; GIT_INDEX_FILE?: string; GIT_WORK_TREE?: string };
+};
+
+export interface ChangeSource {
+  resolve(): Promise<Change>;
+  /** Removes anything resolve() created. Safe to call when resolve() never ran or failed. */
+  dispose(): Promise<void>;
+}
+
+/** A refusal to review that is the user's to fix, not a failure. */
+export class StopReview extends Error {
+  override name = "StopReview";
+}

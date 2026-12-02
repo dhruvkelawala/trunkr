@@ -1,0 +1,71 @@
+// The web and node APIs this repo uses, as Bun provides them. @types/node would
+// be a second dev dependency, and the spec allows only TypeScript.
+
+interface ReadableStream {}
+declare class Blob {
+  constructor(parts: (string | Uint8Array)[]);
+}
+declare class Response {
+  constructor(body: ReadableStream);
+  bytes(): Promise<Uint8Array>;
+  text(): Promise<string>;
+}
+declare class TextDecoder {
+  decode(bytes: Uint8Array): string;
+}
+declare class TextEncoder {
+  encode(text: string): Uint8Array;
+}
+interface AbortSignal {
+  readonly aborted: boolean;
+  addEventListener(type: "abort", listener: () => void, options?: { once?: boolean }): void;
+}
+declare class AbortController {
+  readonly signal: AbortSignal;
+  abort(): void;
+}
+declare function setTimeout(callback: () => void, ms: number): number;
+declare function clearTimeout(timer: number): void;
+declare function btoa(binary: string): string;
+
+declare const process: {
+  env: Record<string, string | undefined>;
+  argv: string[];
+  exit(code: number): never;
+  stdout: { write(text: string): void };
+  stderr: { write(text: string): void };
+};
+
+declare module "node:fs" {
+  export const constants: { O_RDONLY: number; O_NOFOLLOW: number };
+}
+
+declare module "node:fs/promises" {
+  interface Stats {
+    mode: number;
+    isFile(): boolean;
+    isSymbolicLink(): boolean;
+  }
+  interface FileHandle {
+    readFile(): Promise<Uint8Array>;
+    close(): Promise<void>;
+  }
+  interface Dirent {
+    name: string;
+    parentPath: string;
+    isFile(): boolean;
+  }
+  export function lstat(path: string): Promise<Stats>;
+  export function readdir(path: string, options: { recursive: true; withFileTypes: true }): Promise<Dirent[]>;
+  export function readFile(path: string): Promise<Uint8Array>;
+  export function writeFile(path: string, data: string | Uint8Array): Promise<void>;
+  export function readlink(path: string): Promise<string>;
+  export function open(path: string, flags: number): Promise<FileHandle>;
+  export function mkdir(path: string, options: { recursive: true }): Promise<string | undefined>;
+  export function mkdtemp(prefix: string): Promise<string>;
+  export function rm(path: string, options: { recursive: true; force: true }): Promise<void>;
+}
+
+declare module "node:os" {
+  export function tmpdir(): string;
+}

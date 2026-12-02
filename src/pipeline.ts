@@ -1,0 +1,132 @@
+import { StopReview, type Change, type ChangeSource } from "./change.ts";
+import type { Engine } from "./engine.ts";
+import { format, type Outcome } from "./format.ts";
+import { renderPrompt } from "./prompt.ts";
+import { redact } from "./redact.ts";
+import { applyVerdicts, parseReport, reportSchema, verdictSchema } from "./report.ts";
+import { resolveRules } from "./rules.ts";
+import { select } from "./select.ts";
+import type { Sink } from "./terminal-sink.ts";
+
+export interface Clock {
+  now(): number;
+  /** Resolves after `ms`, or never once `signal` aborts. */
+  sleep(ms: number, signal: AbortSignal): Promise<void>;
+}
+
+export const systemClock: Clock = {
+  now: () => Date.now(),
+  sleep: (ms, signal) =>
+    new Promise((resolve) => {
+      const timer = setTimeout(resolve, ms);
+      signal.addEventListener("abort", () => clearTimeout(timer), { once: true });
+    }),
+};
+
+export type PipelineConfig = {
+  /** How long the whole run may take before it fails soft. */
+  deadlineMs: number;
+  /** Values that must never appear in a warning or a failed record. */
+  secrets: readonly string[];
+  model: string | null;
+};
+
+export type RunResult = {
+  exitCode: 0;
+  status: Outcome["status"];
+  warning: string | null;
+  findings: number;
+};
+
+function messageOf(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+class DeadlineReached extends Error {
+  constructor(ms: number) {
+    super(`the review passed its ${Math.round(ms / 60_000)}-minute deadline`);
+  }
+}
+
+async function review(change: Change, engine: Engine, config: PipelineConfig, signal: AbortSignal): Promise<Outcome> {
+  const selection = select(change);
+  const rules = resolveRules(change, selection);
+  const prompt = renderPrompt(change, selection, rules);
+  const report = parseReport(await engine.review({ prompt, schema: reportSchema, change }, signal));
+  const { kept, dropped } = report.findings.length
+    ? applyVerdicts(report.findings, await engine.verify({ findings: report.findings, schema: verdictSchema, change }, signal))
+    : { kept: [], dropped: [] };
+  return {
+    status: "complete",
+    reason: null,
+    head: change.head,
+    base: change.base,
+    engine: engine.name,
+    model: config.model,
+    findings: kept,
+    dropped: dropped.length,
+    coverage: report.coverage,
+  };
+}
+
+/**
+ * Preflight, snapshot, select, rules, prompt, review, verify, format, sink. Every failure
+ * becomes a redacted warning, a best-effort failed record in the sink, and exit code 0.
+ */
+async function run(source: ChangeSource, config: PipelineConfig, engine: Engine, sink: Sink, clock: Clock): Promise<RunResult> {
+  const work = new AbortController();
+  let change: Change | null = null;
+  const body = async (): Promise<Outcome> => {
+    const preflight = await engine.preflight(work.signal);
+    if (!preflight.ok) throw new Error(`engine preflight refused: ${preflight.reason}`);
+    change = await source.resolve();
+    return review(change, engine, config, work.signal);
+  };
+  const deadline = clock.sleep(config.deadlineMs, work.signal).then(() => {
+    throw new DeadlineReached(config.deadlineMs);
+  });
+
+  const running = body();
+  running.catch(() => {});
+
+  let outcome: Outcome;
+  let warning: string | null = null;
+  const warn = (message: string) => {
+    const clean = redact(message, config.secrets);
+    warning = warning ? `${warning}; ${clean}` : clean;
+  };
+  try {
+    outcome = await Promise.race([running, deadline]);
+  } catch (error) {
+    const stopped = error instanceof StopReview;
+    const message = messageOf(error);
+    const head = (change as Change | null)?.head ?? null;
+    warning = redact(stopped ? message : `review failed${head ? ` at ${head.slice(0, 12)}` : ""}: ${message}`, config.secrets);
+    outcome = {
+      status: stopped ? "stopped" : "failed",
+      reason: warning,
+      head,
+      base: (change as Change | null)?.base ?? null,
+      engine: engine.name,
+      model: config.model,
+      findings: [],
+      dropped: 0,
+      coverage: null,
+    };
+  } finally {
+    work.abort();
+  }
+  try {
+    await source.dispose();
+  } catch (error) {
+    warn(`could not remove the private snapshot: ${messageOf(error)}`);
+  }
+  try {
+    await sink.deliver(format(outcome));
+  } catch (error) {
+    warn(`could not write the review: ${messageOf(error)}`);
+  }
+  return { exitCode: 0, status: outcome.status, warning, findings: outcome.findings.length };
+}
+
+export const Pipeline = { run };

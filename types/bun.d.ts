@@ -23,6 +23,17 @@ declare namespace Bun {
 
 declare const Bun: {
   file(path: string): Bun.BunFile;
+  write(path: string, data: string): Promise<number>;
+  spawn(
+    cmd: string[],
+    options: {
+      cwd: string;
+      env: Record<string, string>;
+      stdin: "ignore" | Blob;
+      stdout: "pipe";
+      stderr: "pipe";
+    },
+  ): { stdout: ReadableStream; stderr: ReadableStream; exited: Promise<number> };
   YAML: { parse(text: string): unknown };
   Glob: new (pattern: string) => {
     scan(options: { cwd: string; onlyFiles?: boolean }): AsyncIterable<string>;

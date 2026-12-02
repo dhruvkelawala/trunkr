@@ -1,0 +1,183 @@
+import { mkdir, mkdtemp, readdir, readFile, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import type { Engine, Preflight } from "../src/engine.ts";
+import type { Formatted } from "../src/format.ts";
+import type { Clock, PipelineConfig } from "../src/pipeline.ts";
+import type { Finding } from "../src/report.ts";
+import type { Sink } from "../src/terminal-sink.ts";
+
+export const trunkrHome = `${import.meta.dir}/..`;
+
+export const testEnv: Record<string, string> = {
+  PATH: process.env.PATH ?? "/usr/bin:/bin",
+  HOME: tmpdir(),
+  GIT_CONFIG_GLOBAL: "/dev/null",
+  GIT_CONFIG_NOSYSTEM: "1",
+  GIT_AUTHOR_NAME: "Test",
+  GIT_AUTHOR_EMAIL: "test@example.com",
+  GIT_COMMITTER_NAME: "Test",
+  GIT_COMMITTER_EMAIL: "test@example.com",
+};
+
+export async function run(
+  cmd: string[],
+  options: { cwd: string; env?: Record<string, string>; input?: string; allowFailure?: boolean },
+): Promise<{ code: number; stdout: string; stderr: string }> {
+  const child = Bun.spawn(cmd, {
+    cwd: options.cwd,
+    env: options.env ?? testEnv,
+    stdin: options.input === undefined ? "ignore" : new Blob([options.input]),
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  const [stdout, stderr, code] = await Promise.all([
+    new Response(child.stdout).text(),
+    new Response(child.stderr).text(),
+    child.exited,
+  ]);
+  if (code !== 0 && !options.allowFailure) throw new Error(`${cmd.join(" ")} failed (${code}): ${stderr}`);
+  return { code, stdout, stderr };
+}
+
+export async function tempDir(prefix = "trunkr-test-"): Promise<string> {
+  return mkdtemp(`${tmpdir()}/${prefix}`);
+}
+
+export type Repo = {
+  dir: string;
+  git(...args: string[]): Promise<string>;
+  write(path: string, text: string | Uint8Array): Promise<void>;
+};
+
+export function repoAt(dir: string): Repo {
+  return {
+    dir,
+    git: async (...args) => (await run(["git", ...args], { cwd: dir })).stdout,
+    write: async (path, text) => {
+      await mkdir(`${dir}/${path}`.replace(/\/[^/]*$/, ""), { recursive: true });
+      await writeFile(`${dir}/${path}`, text);
+    },
+  };
+}
+
+/** A clone with `origin/main` at one commit holding `files`, checked out on branch `work`. */
+export async function makeRepo(
+  files: Record<string, string> = { "src/app.ts": "export const a = 1;\n" },
+  root?: string,
+): Promise<Repo> {
+  const parent = root ?? (await tempDir());
+  const origin = repoAt(`${parent}/origin`);
+  await run(["git", "init", "-q", "--initial-branch=main", origin.dir], { cwd: parent });
+  for (const [path, text] of Object.entries(files)) await origin.write(path, text);
+  await origin.git("add", "-A");
+  await origin.git("commit", "-q", "-m", "base");
+  await run(["git", "clone", "-q", origin.dir, `${parent}/work`], { cwd: parent });
+  const repo = repoAt(`${parent}/work`);
+  await repo.git("checkout", "-q", "-b", "work");
+  return repo;
+}
+
+/** Every file under `dir` with its bytes, for byte-for-byte comparisons. */
+export async function snapshotDir(dir: string): Promise<Map<string, string>> {
+  const files = new Map<string, string>();
+  for (const entry of await readdir(dir, { recursive: true, withFileTypes: true })) {
+    if (!entry.isFile()) continue;
+    const path = `${entry.parentPath}/${entry.name}`;
+    files.set(path.slice(dir.length), new TextDecoder().decode(await readFile(path)));
+  }
+  return files;
+}
+
+export const finding = (overrides: Partial<Finding> = {}): Finding => ({
+  path: "src/app.ts",
+  start_line: 1,
+  end_line: 1,
+  severity: "high",
+  category: "correctness",
+  confidence: "high",
+  title: "Off by one in the counter",
+  input: "a counter at its limit",
+  operation: "increments past the limit",
+  consequence: "the total is wrong",
+  ...overrides,
+});
+
+export const report = (findings: Finding[], reviewed = 1): string =>
+  JSON.stringify({
+    change_model: "Changes the counter.",
+    findings,
+    coverage: { status: "complete", all_changed_files: reviewed, selected_files: reviewed, reviewed_files: reviewed },
+  });
+
+export const verdicts = (answers: { matters?: "yes" | "no" }[]): string =>
+  JSON.stringify({
+    verdicts: answers.map((answer, index) => ({
+      index,
+      new_in_change: "yes",
+      intended: "no",
+      premise: "holds",
+      matters: answer.matters ?? "yes",
+      reason: "checked",
+    })),
+  });
+
+type Step<I> = string | ((input: I) => Promise<string> | string);
+
+export type FakeEngine = Engine & { calls: string[]; prompts: string[] };
+
+/** A scripted engine. Each step is the text to return, or a function run with the call's input. */
+export function fakeEngine(script: {
+  preflight?: Preflight;
+  review?: Step<Parameters<Engine["review"]>[0]>;
+  verify?: Step<Parameters<Engine["verify"]>[0]>;
+}): FakeEngine {
+  const calls: string[] = [];
+  const prompts: string[] = [];
+  return {
+    name: "fake",
+    calls,
+    prompts,
+    async preflight() {
+      calls.push("preflight");
+      return script.preflight ?? { ok: true };
+    },
+    async review(input) {
+      calls.push("review");
+      prompts.push(input.prompt);
+      const step = script.review ?? report([]);
+      return typeof step === "string" ? step : step(input);
+    },
+    async verify(input) {
+      calls.push("verify");
+      const step = script.verify ?? verdicts(input.findings.map(() => ({})));
+      return typeof step === "string" ? step : step(input);
+    },
+  };
+}
+
+export type RecordingSink = Sink & { delivered: Formatted[] };
+
+export function recordingSink(): RecordingSink {
+  const delivered: Formatted[] = [];
+  return {
+    delivered,
+    async deliver(result) {
+      delivered.push(result);
+    },
+  };
+}
+
+/** A clock whose deadline fires at once when `expired`, and never otherwise. */
+export function fakeClock(expired = false): Clock {
+  return {
+    now: () => 0,
+    sleep: () => (expired ? Promise.resolve() : new Promise(() => {})),
+  };
+}
+
+export const config = (overrides: Partial<PipelineConfig> = {}): PipelineConfig => ({
+  deadlineMs: 55 * 60_000,
+  secrets: [],
+  model: null,
+  ...overrides,
+});
