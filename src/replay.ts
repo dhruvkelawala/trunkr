@@ -17,6 +17,16 @@ export type ReplayOptions = {
 };
 
 const commitId = /^[0-9a-f]{40}([0-9a-f]{24})?$/;
+
+/** Why these replay inputs can't be used, or null when they can. */
+export function replayInputError({ head, at, base }: { head?: string | undefined; at?: string | undefined; base?: string | undefined }): string | null {
+  if (at !== undefined && head === undefined) return "--at needs --head";
+  if (at !== undefined && Number.isNaN(Date.parse(at))) return `--at ${at} is not a time`;
+  for (const sha of [head, base]) {
+    if (sha !== undefined && !commitId.test(sha)) return `${sha} is not a full commit id`;
+  }
+  return null;
+}
 const time = (iso: string) => Date.parse(iso);
 
 /** The value of a renamed field at `at`. Ported from Lakitu's replay-context. */
@@ -123,10 +133,8 @@ export function replay(options: ReplayOptions): ChangeSource {
   }
 
   async function build(): Promise<Change> {
-    if (options.at !== undefined && options.head === undefined) throw new Error("--at needs --head");
-    for (const sha of [options.head, options.base]) {
-      if (sha !== undefined && !commitId.test(sha)) throw new Error(`${sha} is not a full commit id`);
-    }
+    const invalid = replayInputError(options);
+    if (invalid) throw new Error(invalid);
     const pull = await forge.getPullRequest(repo, pr, signal);
     const history = await forge.pullRequestHistory(repo, pr, signal);
 

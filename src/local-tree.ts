@@ -10,7 +10,6 @@ type IndexEntry = { mode: string; object: string; path: string; sparse?: boolean
 /** Untracked files larger than this are left out of the snapshot. */
 export const maxUntrackedBytes = 1024 * 1024;
 
-
 const snapshotIdentity = {
   GIT_AUTHOR_NAME: "trunkr",
   GIT_AUTHOR_EMAIL: "trunkr@localhost",
