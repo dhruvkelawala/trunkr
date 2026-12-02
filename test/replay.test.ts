@@ -135,4 +135,35 @@ describe("replay", () => {
     expect(written).toContain("401 for [redacted]");
     for (const form of [token, btoa(token), btoa(`x-access-token:${token}`)]) expect(written).not.toContain(form);
   });
+
+  test("text is unavailable when the PR didn't exist yet or its edit history has deleted entries", async () => {
+    const remote = await pastPullRequest();
+    const snapshotOf = async (at: string, history = remote.history) => {
+      const engine = fakeEngine({ review: report([]) });
+      const sink = recordingSink();
+      await Pipeline.run(
+        replay({ forge: fakeForge({ remote: remote.dir, pull: remote.pull, history }), repo: "octo/app", pr: 7, head: remote.head, at, runDir: await tempDir() }),
+        config(),
+        engine,
+        sink,
+        fakeClock(),
+      );
+      return { snapshot: sink.delivered[0]?.outcome.snapshot, prompt: engine.prompts[0] ?? "" };
+    };
+
+    const early = await snapshotOf("2026-11-11T08:00:00Z");
+    const notYet = { value: null, provenance: "unavailable", how: "the PR was opened at 2026-11-11T09:00:00Z, after the replay time" };
+    expect(early.snapshot?.title).toEqual(notYet);
+    expect(early.snapshot?.body).toEqual(notYet);
+    expect(early.prompt).not.toContain("The pull request as it read then");
+
+    const pruned = await snapshotOf("2026-11-12T00:00:00Z", {
+      ...remote.history,
+      edits: [...remote.history.edits, { at: "2026-11-11T12:00:00Z", text: null, deleted: true }],
+    });
+    expect(pruned.snapshot?.body).toEqual({ value: null, provenance: "unavailable", how: "the description's edit history has deleted entries" });
+    expect(pruned.snapshot?.title).toEqual({ value: "First title", provenance: "exact", how: "title rename history" });
+    expect(pruned.prompt).toContain("Title: First title");
+    expect(pruned.prompt).not.toContain("as opened");
+  });
 });
