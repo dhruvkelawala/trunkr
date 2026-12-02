@@ -120,3 +120,16 @@ describe("attributes come from the policy commit", () => {
     expect(seen).toBe("1\t1\tsrc/app.ts\n1\t1\tsrc/run.js\n");
   });
 });
+
+describe("fixtures", () => {
+  test("fixture files are selected, unlike OCR's default (an approved deviation, decided 2026-12-02)", async () => {
+    const repo = await makeRepo();
+    await repo.write("src/fixtures/payload.json", "{\"a\":1}\n");
+    await repo.write("lib/fixtures/build.ts", "export const f = 1;\n");
+    await repo.git("add", "-A");
+
+    const { outcome } = await reviewLocal(repo);
+
+    expect(outcome.selection?.selected.map(({ path }) => path)).toEqual(["lib/fixtures/build.ts", "src/fixtures/payload.json"]);
+  });
+});
