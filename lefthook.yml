@@ -1,0 +1,7 @@
+# Trunk-based development: nothing reaches main unless CI's checks pass here first.
+# Run `lefthook install` once in each clone; its worktrees share the hook.
+pre-push:
+  commands:
+    trunk-gate:
+      run: scripts/pre-push.sh
+      use_stdin: true

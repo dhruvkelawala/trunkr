@@ -63,10 +63,17 @@ describe("project CI", () => {
     return found?.workflow ?? {};
   }
 
-  test("runs on pull requests and on pushes to main", async () => {
+  test("runs on every push and on demand, never on pull requests", async () => {
     const on = (await ci()).on as Record<string, { branches?: string[] } | null> | undefined;
-    expect(on !== undefined && "pull_request" in on).toBe(true);
-    expect(on?.push?.branches).toEqual(["main"]);
+    expect(Object.keys(on ?? {}).sort()).toEqual(["push", "workflow_dispatch"]);
+    expect(on?.push?.branches).toBe(undefined);
+  });
+
+  test("cancels an older run in progress only off main", async () => {
+    const concurrency = (await ci()) as Workflow & { concurrency?: { group?: string; "cancel-in-progress"?: unknown } };
+    // A per-commit group on main, so a waiting run on main is never replaced by a newer one either.
+    expect(concurrency.concurrency?.group).toBe("ci-${{ github.ref }}-${{ github.ref == 'refs/heads/main' && github.sha || 'latest' }}");
+    expect(concurrency.concurrency?.["cancel-in-progress"]).toBe("${{ github.ref != 'refs/heads/main' }}");
   });
 
   test("takes runs-on from vars.CI_RUNS_ON, falling back to ubuntu-latest", async () => {

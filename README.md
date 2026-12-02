@@ -33,6 +33,7 @@ trunkr needs [Bun](https://bun.sh) 1.4.
 bun install
 bun run test
 bun run typecheck
+lefthook install   # the pre-push gate; see AGENTS.md
 ```
 
 ## Security
