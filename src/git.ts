@@ -42,6 +42,31 @@ export async function gitBytes(args: string[], options: GitOptions): Promise<Uin
   return stdout;
 }
 
+/** The first `limit` bytes git writes to stdout. git is stopped there, so a large blob is never read whole. */
+export async function gitPrefix(args: string[], options: GitOptions, limit: number): Promise<Uint8Array> {
+  const child = Bun.spawn(["git", ...args], { cwd: options.cwd, env: environment(options.env), stdin: "ignore", stdout: "pipe", stderr: "pipe" });
+  const stderr = new Response(child.stderr).text();
+  const reader = child.stdout.getReader();
+  const prefix = new Uint8Array(limit);
+  let filled = 0;
+  while (filled < limit) {
+    const { done, value } = await reader.read();
+    if (done || !value) break;
+    const take = value.subarray(0, limit - filled);
+    prefix.set(take, filled);
+    filled += take.length;
+  }
+  if (filled < limit) {
+    const code = await child.exited;
+    if (code !== 0) throw new GitError(`git ${args[0]} failed (${code}): ${(await stderr).trim()}`);
+  } else {
+    await reader.cancel();
+    child.kill();
+    await child.exited;
+  }
+  return prefix.subarray(0, filled);
+}
+
 export async function git(args: string[], options: GitOptions): Promise<string> {
   return new TextDecoder().decode(await gitBytes(args, options));
 }

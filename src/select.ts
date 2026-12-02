@@ -1,5 +1,5 @@
 import type { Change, ChangedPath } from "./change.ts";
-import { gitBytes } from "./git.ts";
+import { git, gitPrefix } from "./git.ts";
 import { anyGlob } from "./glob.ts";
 import type { Policy } from "./policy.ts";
 import { isSetupPath } from "./rules.ts";
@@ -20,24 +20,25 @@ export type Selection = { selected: ChangedPath[]; leftOut: LeftOut[] };
 
 const sniffBytes = 8192;
 
-/** Paths whose blob at `head` has a NUL byte in its first 8 KB. Attributes play no part. */
+/** Paths whose blob at `head` has a NUL byte in its first 8 KB. Only that much of each blob is read; attributes play no part. */
 async function binaryPaths(change: Change, paths: string[]): Promise<Set<string>> {
   if (paths.length === 0) return new Set();
-  const output = await gitBytes(["cat-file", "--batch", "-z"], {
-    cwd: change.git.GIT_DIR,
-    env: { GIT_DIR: change.git.GIT_DIR, GIT_ATTR_SOURCE: change.git.GIT_ATTR_SOURCE },
+  const options = { cwd: change.git.GIT_DIR, env: { GIT_DIR: change.git.GIT_DIR, GIT_ATTR_SOURCE: change.git.GIT_ATTR_SOURCE } };
+  const listing = await git(["cat-file", "--batch-check=%(objectname) %(objecttype)", "-z"], {
+    ...options,
     input: paths.map((path) => `${change.head}:${path}\0`).join(""),
   });
+  const blobs = listing
+    .split("\n")
+    .slice(0, paths.length)
+    .map((line, index) => ({ path: paths[index] as string, object: /^([0-9a-f]+) blob$/.exec(line)?.[1] }));
   const binary = new Set<string>();
-  let offset = 0;
-  for (const path of paths) {
-    const newline = output.indexOf(0x0a, offset);
-    const header = /^[0-9a-f]+ ([a-z]+) (\d+)$/.exec(new TextDecoder().decode(output.subarray(offset, newline)));
-    offset = newline + 1;
-    if (!header) continue;
-    const size = Number(header[2]);
-    if (header[1] === "blob" && output.subarray(offset, offset + Math.min(size, sniffBytes)).includes(0)) binary.add(path);
-    offset += size + 1;
+  for (let start = 0; start < blobs.length; start += 16) {
+    await Promise.all(
+      blobs.slice(start, start + 16).map(async ({ path, object }) => {
+        if (object && (await gitPrefix(["cat-file", "blob", object], options, sniffBytes)).includes(0)) binary.add(path);
+      }),
+    );
   }
   return binary;
 }

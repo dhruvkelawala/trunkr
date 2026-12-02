@@ -173,3 +173,22 @@ describe(".gitignore at the policy commit", () => {
     ]);
   });
 });
+
+describe("binary detection", () => {
+  test("looks for a NUL byte in the first 8 KB only", async () => {
+    const withNulAt = (index: number) => {
+      const bytes = new Uint8Array(20_000).fill(0x61);
+      bytes[index] = 0;
+      return bytes;
+    };
+    const repo = await makeRepo();
+    await repo.write("src/inside.ts", withNulAt(8191));
+    await repo.write("src/past.ts", withNulAt(8192));
+    await repo.git("add", "-A");
+
+    const { outcome } = await reviewLocal(repo);
+
+    expect(outcome.selection?.selected.map(({ path }) => path)).toEqual(["src/past.ts"]);
+    expect(outcome.selection?.leftOut).toEqual([{ path: "src/inside.ts", reason: "binary" }]);
+  });
+});
