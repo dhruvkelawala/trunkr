@@ -23,7 +23,7 @@ It reviews `origin/main..HEAD` plus your tracked edits, from a snapshot in a pri
 trunkr replay <owner/repo> <pr> --head <sha> --at <time> --saved-report <dir>
 ```
 
-Without `--head` it replays the pull request's current head. Without `--at` it uses the later of the head's commit time and when the pull request opened. `--base <sha>` names a base you have a record of; otherwise the base is inferred from the base branch's history. The review sees only the base and head commits and their ancestors, and the title and description as they read then. `report.json` and `summary.md` record each input as exact, inferred (and how) or unavailable. Replay reads GitHub with `GITHUB_TOKEN`, `GH_TOKEN` or your `gh` login, and posts nothing.
+Without `--head` it replays the pull request's current head. Without `--at` it uses the later of the head's commit time and when the pull request opened. A replay whose inferred base already contains the head stops, because there would be nothing to review. `--base <sha>` names a base you have a record of; otherwise the base is inferred from the base branch's history. The review sees only the base and head commits and their ancestors, and the title and description as they read then. `report.json` and `summary.md` record each input as exact, inferred (and how) or unavailable. Replay reads GitHub with `GITHUB_TOKEN`, `GH_TOKEN` or your `gh` login, and posts nothing.
 
 ## Development
 
