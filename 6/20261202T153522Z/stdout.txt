@@ -1,0 +1,7 @@
+MEDIUM src/pager.ts:3 Page 1 skips the first page of items
+  The first page returns an empty array even though it contains two items.
+MEDIUM src/pager.ts:4 The exclusive slice end drops the last item from each full page
+  Every page with a size of 1 returns an empty array. Larger full pages lose their last item.
+2 findings.
+Report: /home/omus/.cache/trunkr/drive-6-final/out/report.json
+Summary: /home/omus/.cache/trunkr/drive-6-final/out/summary.md

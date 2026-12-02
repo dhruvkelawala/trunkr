@@ -1,0 +1,8 @@
+trunkr head e7d7b61732081eb6225383152b94a2a1d6c6b9c9
+exit=0 seconds=51
+schema: 2 findings and coverage match the report schema
+key occurrences in captures: 0
+wrong key exit=0
+--- rerun at 6a67bb3925b2309f160539be9b168afb4cd5afe8
+exit=0 seconds=57
+key occurrences: 0
