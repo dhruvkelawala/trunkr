@@ -163,6 +163,25 @@ describe("LocalTree", () => {
     });
   });
 
+  test("reviews from a linked worktree, using the common git dir's excludes", async () => {
+    const repo = await makeRepo();
+    const linked = repoAt(`${await tempDir()}/linked`);
+    await repo.git("worktree", "add", "-q", "-b", "side", linked.dir);
+    await repo.write(".git/info/exclude", "local-only.ts\n");
+    await linked.write("src/app.ts", "export const a = 11;\n");
+    await linked.write("src/added.ts", "added\n");
+    await linked.write("local-only.ts", "excluded\n");
+    const before = await snapshotDir(`${repo.dir}/.git`);
+
+    const { result } = await reviewSeeing(linked.dir, async (git, change) => {
+      expect(await git("show", `${change.head}:src/app.ts`)).toBe("export const a = 11;\n");
+      expect(change.paths.map(({ path, status }) => `${status} ${path}`).sort()).toEqual(["A src/added.ts", "M src/app.ts"]);
+    });
+
+    expect(result.status).toBe("complete");
+    expect(await snapshotDir(`${repo.dir}/.git`)).toEqual(before);
+  });
+
   test("ignores the user's global git config and inherited GIT_* variables", async () => {
     const repo = await makeRepo();
     await repo.write("src/app.ts", "export const a = 5;\n");
@@ -208,6 +227,10 @@ describe("LocalTree", () => {
   test("leaves the user's .git byte-for-byte unchanged, with a split index and a post-index-change hook", async () => {
     const repo = await makeRepo();
     await repo.git("config", "core.splitIndex", "true");
+    await repo.git("config", "core.untrackedCache", "true");
+    await repo.git("update-index", "--untracked-cache");
+    await repo.write("notes/new.ts", "untracked\n");
+    await repo.write("scratch.ts", "untracked\n");
     const marker = `${await tempDir()}/hook-ran`;
     await repo.write(".git/hooks/post-index-change", `#!/bin/sh\ntouch ${marker}\n`);
     await run(["chmod", "+x", ".git/hooks/post-index-change"], { cwd: repo.dir });
