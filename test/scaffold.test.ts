@@ -38,3 +38,32 @@ describe("toolchain", () => {
     expect(pkg.scripts?.typecheck).toMatch(/tsc --noEmit/);
   });
 });
+
+describe("project docs", () => {
+  test("SECURITY.md carries the trust model's headings", async () => {
+    const headings = (await read("SECURITY.md"))
+      .split("\n")
+      .filter((line) => line.startsWith("#"));
+    expect(headings).toEqual([
+      "# Security",
+      "## Reporting a vulnerability",
+      "## Trust model",
+      "### Who is trusted",
+      "### Forks and bots never reach a job that holds secrets",
+      "### Code under review runs only inside the Codex sandbox",
+      "### Review policy comes from the policy commit",
+      "## What each job can reach",
+      "## What trunkr does not protect",
+      "## Secrets in git history",
+      "## Planned: a protected control plane",
+    ]);
+  });
+
+  test("README names trunkr, says it is advisory and points to the licence and security docs", async () => {
+    const readme = await read("README.md");
+    expect(readme).toMatch(/^# trunkr\n/);
+    expect(readme).toMatch(/advisory/i);
+    expect(readme).toContain("(SECURITY.md)");
+    expect(readme).toContain("(LICENSE)");
+  });
+});
