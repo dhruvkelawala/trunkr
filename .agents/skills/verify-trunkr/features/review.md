@@ -11,6 +11,8 @@ Run inside a repository, `trunkr review` reviews `origin/main..HEAD` plus staged
 - `review.ignored`: a file ignored by `origin/main`'s `.gitignore` is left out.
 - `review.readonly`: the repository's `.git` is byte-for-byte unchanged.
 - `review.findings`: the engine's verified findings are printed and written to both files.
+- `review.score`: `summary.md` opens with the 0-5 confidence score, set by the worst open finding and capped at 3 when coverage is incomplete.
+- `review.state`: `summary.md` carries the findings state as a hidden `<!-- trunkr:state … -->` comment, the same state `report.json` holds, with each finding's stable key. Local review has no earlier state, so nothing is rechecked; recheck is proved by `test/recheck.test.ts` until the M2 sinks hand back earlier state.
 
 ## How to get to it (user POV)
 
@@ -23,11 +25,14 @@ Preconditions: the baseline state in [README.md](README.md).
 
 - **Review the seeded work.** `bun $V exec --run $RUN --cwd $RD/scratch/work -- trunkr review --saved-report $RD/saved --out $C/review > $C/review.txt 2>&1`. It exits 0, and `$C/review.txt` shows `MEDIUM app.ts:1 VERIFY-FINDING the limit goes negative` and `1 finding.`
 - **Check the selection.** `jq -e '.selection == {selected:[{path:"app.ts",status:"M"},{path:"helper.ts",status:"A"}],leftOut:[]} and .coverage.status == "complete" and (.findings|length) == 1' $C/review/report.json` prints `true`. `.env` and `build/out.ts` are absent from both lists, because LocalTree never snapshots them.
-- **Check the summary.** `grep -c VERIFY-FINDING $C/review/summary.md` prints `1`, and `summary.md` lists `app.ts` and `helper.ts` under "Selected (2)".
-- **Proof.** `bun $V doctor --run $RUN` exits 0 afterwards. Its scratch `.git` digest check is the second view that review wrote nothing to the repository. It was seen failing: a clean clone with no change, `git -C $RD/scratch clone -q origin base` reviewed the same way with `--out $C/review-absent`, gave `{"selected":[],"leftOut":[]}`, and the `jq -e` above printed `false` and exited 1.
+- **Check the summary.** `grep -c '^## medium: VERIFY-FINDING' $C/review/summary.md` prints `1`, and `summary.md` lists `app.ts` and `helper.ts` under "Selected (2)".
+- **Check the score.** `grep -cx '\*\*Confidence 3/5\*\* · 1 medium finding open\. Tests not run\.' $C/review/summary.md` prints `1`.
+- **Check the state.** `jq -e '.score == {score:3,reason:"1 medium finding open",scope:"Tests not run."} and .state.head == .head and .state.findings == [.findings[0] + {status:"open"}] and (.findings[0].key|test("^[0-9a-f]{12}$"))' $C/review/report.json` prints `true`, and `sed -n 's/^<!-- trunkr:state \(.*\) -->$/\1/p' $C/review/summary.md | jq -e --slurpfile r $C/review/report.json '. == $r[0].state'` prints `true`.
+- **Proof.** `bun $V doctor --run $RUN` exits 0 afterwards. Its scratch `.git` digest check is the second view that review wrote nothing to the repository. It was seen failing: a clean clone with no change, `git -C $RD/scratch clone -q origin base` reviewed the same way with `--out $C/review-absent`, gave `{"selected":[],"leftOut":[]}`, and the `jq -e` above printed `false` and exited 1. The score and state checks were seen failing on the parent of the commit that added them (4b23ca4): the score `grep` printed `0`, the state `jq -e` printed `false`, and the hidden-state comparison exited 4 because `summary.md` had no state.
 
 ## Gotchas
 
+- The finding's title appears twice in `summary.md`: in its heading and in the hidden state. Count the heading, not the title.
 - The saved report's finding is printed whatever the change is. Prove the change source through `.selection`, not through the finding.
 - `--out` must not be the `--saved-report` directory; trunkr refuses that with exit 2.
 - Without `--out`, trunkr leaves its output in a `trunkr-*` folder under `TMPDIR`, which is the run's `tmp/` here, and cleanup deletes it.
