@@ -1,0 +1,84 @@
+import { describe, expect, test } from "bun:test";
+import { writeFile } from "node:fs/promises";
+import type { Change } from "../src/change.ts";
+import { localTree } from "../src/local-tree.ts";
+import { Pipeline } from "../src/pipeline.ts";
+import { config, fakeClock, fakeEngine, makeRepo, recordingSink, report, run, tempDir, testEnv } from "./support.ts";
+
+/** Runs a review whose engine reads the snapshot through the private git directory while it exists. */
+async function reviewSeeing(repoDir: string, look: (git: (...args: string[]) => Promise<string>, change: Change, runDir: string) => Promise<void>) {
+  const runDir = await tempDir();
+  let failure: unknown = null;
+  const engine = fakeEngine({
+    review: async ({ change }) => {
+      const env = { ...testEnv, ...change.git };
+      const git = async (...args: string[]) => (await run(["git", ...args], { cwd: runDir, env })).stdout;
+      try {
+        await look(git, change, runDir);
+      } catch (error) {
+        failure = error;
+      }
+      return report([]);
+    },
+  });
+  const result = await Pipeline.run(localTree({ repo: repoDir, runDir }), config(), engine, recordingSink(), fakeClock());
+  if (failure) throw failure;
+  return { result, runDir };
+}
+
+describe("LocalTree", () => {
+  test("snapshots tracked edits and deletions in a private bare repository that is deleted afterwards", async () => {
+    const repo = await makeRepo({ "src/app.ts": "export const a = 1;\n", "src/old.ts": "old\n", "run.sh": "echo hi\n" });
+    await repo.write("src/app.ts", "export const a = 2;\n");
+    await repo.write("src/staged.ts", "staged\n");
+    await repo.git("add", "src/staged.ts");
+    await repo.git("rm", "-q", "--cached", "src/old.ts");
+    await run(["rm", "src/old.ts"], { cwd: repo.dir });
+    await run(["chmod", "+x", "run.sh"], { cwd: repo.dir });
+    const userHead = (await repo.git("rev-parse", "HEAD")).trim();
+    const originMain = (await repo.git("rev-parse", "origin/main")).trim();
+
+    const { result, runDir } = await reviewSeeing(repo.dir, async (git, change, runDir) => {
+      expect(change.git.GIT_DIR).toBe(`${runDir}/git`);
+      expect((await git("config", "core.bare")).trim()).toBe("true");
+      expect((await git("config", "core.hooksPath")).trim()).toBe("/dev/null");
+      expect(change.base).toBe(originMain);
+      expect(change.policyCommit).toBe(originMain);
+      expect((await git("rev-parse", `${change.head}^`)).trim()).toBe(userHead);
+      expect(await git("show", `${change.head}:src/app.ts`)).toBe("export const a = 2;\n");
+      expect(await git("show", `${change.head}:src/staged.ts`)).toBe("staged\n");
+      expect(await git("ls-tree", "--name-only", "-r", change.head)).not.toContain("src/old.ts");
+      expect(await git("ls-tree", change.head, "run.sh")).toMatch(/^100755 /);
+      expect(change.paths.map(({ path, status }) => `${status} ${path}`).sort()).toEqual([
+        "D src/old.ts",
+        "M run.sh",
+        "M src/app.ts",
+        "A src/staged.ts",
+      ].sort());
+    });
+
+    expect(result.status).toBe("complete");
+    expect(await Bun.file(`${runDir}/git/HEAD`).exists()).toBe(false);
+  });
+
+  test("ignores the user's global git config and inherited GIT_* variables", async () => {
+    const repo = await makeRepo();
+    await repo.write("src/app.ts", "export const a = 5;\n");
+    const home = await tempDir();
+    await writeFile(`${home}/.gitconfig`, `[url "/nonexistent/"]\n\tinsteadOf = ${repo.dir}\n`);
+    const saved = { home: process.env.HOME, dir: process.env.GIT_DIR };
+    process.env.HOME = home;
+    process.env.GIT_DIR = "/nonexistent/.git";
+    try {
+      const { result } = await reviewSeeing(repo.dir, async (git, change) => {
+        expect(await git("show", `${change.head}:src/app.ts`)).toBe("export const a = 5;\n");
+      });
+      expect(result).toEqual({ exitCode: 0, status: "complete", warning: null, findings: 0 });
+    } finally {
+      for (const [name, value] of [["HOME", saved.home], ["GIT_DIR", saved.dir]] as const) {
+        if (value === undefined) delete process.env[name];
+        else process.env[name] = value;
+      }
+    }
+  });
+});
