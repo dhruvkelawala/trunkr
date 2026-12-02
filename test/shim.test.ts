@@ -72,7 +72,7 @@ describe("the trunkr shim", () => {
     });
 
     expect(code).toBe(0);
-    expect(stderr).toMatch(/warning: review failed: git version [\d.]+ ignores GIT_ATTR_SOURCE, so a change's own \.gitattributes could hide its files/);
+    expect(stderr).toMatch(/warning: review failed: git version [\d.]+ ignores GIT_ATTR_SOURCE, so a change's own \.gitattributes could hide its files; trunkr needs git 2.41 or newer/);
     expect(JSON.parse(await Bun.file(`${out}/report.json`).text()).status).toBe("failed");
   });
 
