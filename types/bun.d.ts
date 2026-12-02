@@ -25,13 +25,6 @@ declare namespace Bun {
   }
 }
 
-declare class Request {
-  readonly url: string;
-  readonly method: string;
-  readonly headers: { get(name: string): string | null };
-  text(): Promise<string>;
-}
-
 declare const Bun: {
   file(path: string): Bun.BunFile;
   write(path: string, data: string): Promise<number>;

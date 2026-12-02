@@ -23,7 +23,9 @@ declare class Response {
 }
 declare class Request {
   readonly url: string;
+  readonly method: string;
   readonly headers: Headers;
+  text(): Promise<string>;
   json(): Promise<any>;
 }
 declare class URL {
@@ -89,6 +91,7 @@ declare module "node:fs/promises" {
   }
   export function lstat(path: string): Promise<Stats>;
   export function readdir(path: string, options: { recursive?: true; withFileTypes: true }): Promise<Dirent[]>;
+  export function readdir(path: string): Promise<string[]>;
   export function readFile(path: string): Promise<Uint8Array>;
   export function writeFile(path: string, data: string | Uint8Array, options?: { flag: "wx" }): Promise<void>;
   export function readlink(path: string): Promise<string>;

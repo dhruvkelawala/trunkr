@@ -203,7 +203,6 @@ export async function openSession(options: LaunchOptions, change: Change): Promi
   // `inherit="core"` drops every GIT_* variable, so git's own setup is passed through `set`.
   const gitEnv = {
     GIT_NO_LAZY_FETCH: "1",
-    GIT_ATTR_SOURCE: change.policyCommit,
     GIT_CONFIG_GLOBAL: "/dev/null",
     GIT_CONFIG_NOSYSTEM: "1",
     GIT_TERMINAL_PROMPT: "0",

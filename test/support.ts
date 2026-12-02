@@ -319,6 +319,6 @@ export async function checkoutChange(repo: Repo): Promise<Change> {
     mergeBase: (await repo.git("merge-base", base, head)).trim(),
     paths: [],
     text: { body: "", origin: "unavailable" },
-    git: { GIT_DIR: `${repo.dir}/.git` },
+    git: { GIT_DIR: `${repo.dir}/.git`, GIT_ATTR_SOURCE: base },
   };
 }
