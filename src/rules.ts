@@ -90,8 +90,9 @@ export async function resolveRules(policy: Policy, selection: Selection): Promis
   const agentRule = (await loadPack("base")).rules.find((rule) => rule.name === "base/agent-instructions") as NamedRule;
   const matchers = policy.rules.map((rule) => ({ rule, matches: anyGlob([rule.path]) }));
   const perFile = new Map<string, NamedRule>();
-  for (const { path } of selection.selected) {
-    const rule = isSetupPath(path) ? agentRule : matchers.find(({ matches }) => matches(path))?.rule;
+  for (const { path, from } of selection.selected) {
+    const setup = isSetupPath(path) || (from !== undefined && isSetupPath(from));
+    const rule = setup ? agentRule : matchers.find(({ matches }) => matches(path))?.rule;
     if (rule) perFile.set(path, rule);
   }
   return { perFile, context: policy.context };

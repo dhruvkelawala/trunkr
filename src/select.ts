@@ -2,6 +2,7 @@ import type { Change, ChangedPath } from "./change.ts";
 import { gitBytes } from "./git.ts";
 import { anyGlob } from "./glob.ts";
 import type { Policy } from "./policy.ts";
+import { isSetupPath } from "./rules.ts";
 import { hasSupportedExtension, isDefaultExcluded, isSecretPath } from "./selection-tables.ts";
 
 export type LeftOutReason =
@@ -43,7 +44,7 @@ async function binaryPaths(change: Change, paths: string[]): Promise<Set<string>
 
 /**
  * Decides which changed files are reviewed and why each other one is left out, reading every
- * policy input from the policy commit. Order: secret path, deleted, binary, gitignore, user
+ * policy input from the policy commit. Order: secret path, setup path (selects), deleted, binary, gitignore, user
  * exclude, user include (selects), unsupported extension, default excluded path.
  */
 export async function select(change: Change, policy: Policy): Promise<Selection> {
@@ -55,6 +56,7 @@ export async function select(change: Change, policy: Policy): Promise<Selection>
   const reasonFor = (changed: ChangedPath): LeftOutReason | null => {
     const { path } = changed;
     if (isSecretPath(path) || (changed.from !== undefined && isSecretPath(changed.from))) return "secret path";
+    if (isSetupPath(path) || (changed.from !== undefined && isSetupPath(changed.from))) return null;
     if (changed.status === "D") return "deleted";
     if (binary.has(path)) return "binary";
     if (ignored.has(path)) return "gitignore";
