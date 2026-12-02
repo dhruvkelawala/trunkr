@@ -29,7 +29,7 @@ A check counts only once this map has seen it fail.
   - `scan`, with the dummy key in a capture file: exit 1, naming the file
 - **Each feature's final assertion** failed once where its effect was absent. Its `Proof.` bullet says how.
 - **Exit codes:** a `jq -e` that prints `false`, or any non-zero exit in a drive, is a failure. A drive that has flaked once runs twice in a row and passes both times.
-- **Unmocked recipes:** each feature has one. The saved-report engine stands in for the model at the engine seam trunkr ships (`--saved-report`), so these recipes prove everything except the model call. The real Codex engine gets its own feature once #6 lands.
+- **Unmocked recipes:** each feature has one. The saved-report engine stands in for the model at the engine seam trunkr ships (`--saved-report`), so these recipes prove everything except the model call.
 - **Open each capture** before keeping it, and check that `summary.md` shows the files and finding the feature names.
 
 ## Proof and skip reporting
@@ -45,5 +45,5 @@ A check counts only once this map has seen it fail.
 
 ## Not mapped yet
 
-- `trunkr review` with a real model engine: no engine is wired in on main until #6 lands. Without `--saved-report`, review stops at preflight with a warning.
+- `trunkr review` with the real Codex engine. It needs the real endpoint key, which `exec` never passes, so no recipe here drives it. It is proved by the engine's sandbox boundary tests (`test/codex-sandbox.test.ts`) and by a one-off review against CLIProxyAPI run outside this skill, recorded in its issue's closing comment.
 - Push mode and PR mode (M2): not built.

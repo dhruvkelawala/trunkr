@@ -15,7 +15,7 @@ Run inside a repository, `trunkr review` reviews `origin/main..HEAD` plus staged
 ## How to get to it (user POV)
 
 - `trunkr review [--saved-report <dir>] [--out <dir>]` from anywhere inside the repository (`bin/trunkr` on `PATH`).
-- No other entry point. Without `--saved-report` there is no engine yet, and the review stops at preflight with a warning.
+- Without `--saved-report`, review uses the Codex engine from `TRUNKR_MODEL_URL`, `TRUNKR_MODEL` and `TRUNKR_MODEL_KEY`. Through `exec`, only the dummy key is set, so review stops at preflight with `trunkr: warning: review failed: engine preflight refused: TRUNKR_MODEL_URL and TRUNKR_MODEL are not set` and exits 0.
 
 ## Driving it with verify.ts exec
 
