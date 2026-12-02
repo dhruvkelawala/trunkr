@@ -20,6 +20,11 @@ export type Outcome = {
 /** What every sink receives: the outcome as data, and the summary people read. */
 export type Formatted = { outcome: Outcome; summary: string };
 
+/** A path as one safe token: JSON-quoted when it holds a control character, quote, backslash or backtick. */
+export function quotePath(path: string): string {
+  return /[\u0000-\u001f\u007f"\\`]/.test(path) ? JSON.stringify(path) : path;
+}
+
 export function location(finding: Finding): string {
   if (finding.start_line === undefined) return finding.path;
   const end = finding.end_line !== undefined && finding.end_line !== finding.start_line ? `-${finding.end_line}` : "";
@@ -56,10 +61,10 @@ export function format(outcome: Outcome): Formatted {
   if (outcome.selection) {
     const { selected, leftOut } = outcome.selection;
     lines.push("## Files", "", `Selected (${selected.length}):`, "");
-    for (const file of selected) lines.push(`- \`${file.path}\`${file.from === undefined ? "" : `, renamed from \`${file.from}\``}`);
+    for (const file of selected) lines.push(`- \`${quotePath(file.path)}\`${file.from === undefined ? "" : `, renamed from \`${quotePath(file.from)}\``}`);
     if (leftOut.length) {
       lines.push("", `Left out (${leftOut.length}):`, "");
-      for (const file of leftOut) lines.push(`- \`${file.path}\`: ${file.reason}${file.from === undefined ? "" : ` (renamed from \`${file.from}\`)`}`);
+      for (const file of leftOut) lines.push(`- \`${quotePath(file.path)}\`: ${file.reason}${file.from === undefined ? "" : ` (renamed from \`${quotePath(file.from)}\`)`}`);
     }
   }
   return { outcome, summary: `${lines.join("\n").trimEnd()}\n` };

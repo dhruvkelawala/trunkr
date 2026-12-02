@@ -1,4 +1,5 @@
 import type { Change } from "./change.ts";
+import { quotePath } from "./format.ts";
 import type { NamedRule, Rules } from "./rules.ts";
 import type { Selection } from "./select.ts";
 
@@ -7,10 +8,10 @@ export function renderPrompt(change: Change, selection: Selection, rules: Rules)
   const files = selection.selected.map(({ path, from }) => {
     const rule = rules.perFile.get(path);
     if (rule) used.set(rule.name, rule);
-    const renamed = from === undefined ? "" : ` (renamed from ${from})`;
-    return `- ${path}${renamed}${rule ? ` [rule: ${rule.name}]` : ""}`;
+    const renamed = from === undefined ? "" : ` (renamed from ${quotePath(from)})`;
+    return `- ${quotePath(path)}${renamed}${rule ? ` [rule: ${rule.name}]` : ""}`;
   });
-  const leftOut = selection.leftOut.map(({ path, reason }) => `- ${path}: ${reason}`);
+  const leftOut = selection.leftOut.map(({ path, reason }) => `- ${quotePath(path)}: ${reason}`);
   return [
     "Review the change below. Report only defects the change introduces.",
     "",
