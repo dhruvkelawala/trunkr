@@ -1,0 +1,11 @@
+trunkr
+Copyright 2026 Dhruv Kelawala
+
+This product is licensed under the Apache License, Version 2.0. See LICENSE.
+
+This product includes code ported from Lakitu (argentlabs/ready-reviewer),
+developed by Argent Labs, and used with permission.
+
+This product includes file-selection tables ported from open-code-review
+(@alibaba-group/open-code-review), developed by Alibaba Group and licensed
+under the Apache License, Version 2.0.
