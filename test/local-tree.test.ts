@@ -3,7 +3,7 @@ import { writeFile } from "node:fs/promises";
 import type { Change } from "../src/change.ts";
 import { localTree } from "../src/local-tree.ts";
 import { Pipeline } from "../src/pipeline.ts";
-import { config, fakeClock, fakeEngine, makeRepo, recordingSink, report, run, tempDir, testEnv } from "./support.ts";
+import { config, fakeClock, fakeEngine, makeRepo, recordingSink, report, run, snapshotDir, tempDir, testEnv } from "./support.ts";
 
 /** Runs a review whose engine reads the snapshot through the private git directory while it exists. */
 async function reviewSeeing(repoDir: string, look: (git: (...args: string[]) => Promise<string>, change: Change, runDir: string) => Promise<void>) {
@@ -101,5 +101,51 @@ describe("LocalTree", () => {
     expect(engine.calls).toEqual(["preflight"]);
     expect(sink.delivered[0]?.summary).toContain("**Stopped:** resolve conflicts first");
     expect(await Bun.file(`${runDir}/git/HEAD`).exists()).toBe(false);
+  });
+
+  test("leaves the user's .git byte-for-byte unchanged, with a split index and a post-index-change hook", async () => {
+    const repo = await makeRepo();
+    await repo.git("config", "core.splitIndex", "true");
+    const marker = `${await tempDir()}/hook-ran`;
+    await repo.write(".git/hooks/post-index-change", `#!/bin/sh\ntouch ${marker}\n`);
+    await run(["chmod", "+x", ".git/hooks/post-index-change"], { cwd: repo.dir });
+    await repo.write("src/staged.ts", "staged\n");
+    await repo.git("add", "src/staged.ts");
+    await repo.write("src/app.ts", "export const a = 6;\n");
+    await run(["rm", "-f", marker], { cwd: repo.dir });
+    const before = await snapshotDir(`${repo.dir}/.git`);
+
+    const { result } = await reviewSeeing(repo.dir, async () => {});
+
+    expect(result.status).toBe("complete");
+    expect(await snapshotDir(`${repo.dir}/.git`)).toEqual(before);
+    expect(await Bun.file(marker).exists()).toBe(false);
+  });
+
+  test("a staged blob that the working tree has since replaced never reaches the private object store", async () => {
+    const repo = await makeRepo();
+    await repo.write("src/app.ts", "staged-only secret\n");
+    await repo.git("add", "src/app.ts");
+    const stagedOnly = (await repo.git("rev-parse", ":src/app.ts")).trim();
+    await repo.write("src/app.ts", "export const a = 7;\n");
+
+    await reviewSeeing(repo.dir, async (git, change) => {
+      expect(await git("show", `${change.head}:src/app.ts`)).toBe("export const a = 7;\n");
+      expect(await git("cat-file", "--batch-all-objects", "--batch-check=%(objectname)")).not.toContain(stagedOnly);
+    });
+  });
+
+  test("a clean filter or eol attribute doesn't change the snapshot's bytes", async () => {
+    const repo = await makeRepo();
+    await repo.write(".gitattributes", "*.txt filter=upper\n* text eol=crlf\n");
+    await repo.write("notes.txt", "lower case\nsecond line\n");
+    await repo.git("add", ".gitattributes", "notes.txt");
+    await repo.git("commit", "-q", "-m", "attributes");
+    await repo.git("config", "filter.upper.clean", "tr a-z A-Z");
+    await repo.write("notes.txt", "still lower\nwith lf\n");
+
+    await reviewSeeing(repo.dir, async (git, change) => {
+      expect(await git("cat-file", "blob", `${change.head}:notes.txt`)).toBe("still lower\nwith lf\n");
+    });
   });
 });
