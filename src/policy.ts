@@ -115,9 +115,10 @@ export async function loadPolicy(change: Change): Promise<Policy> {
         }
         const output = await git(
           ["-c", "core.excludesFile=/dev/null", "--work-tree", workTree, "check-ignore", "--no-index", "-z", "--stdin"],
-          { ...options, input: paths.map((path) => `${path}\0`).join(""), allowExit: [1] },
+          // check-ignore reads each name as a pathspec; a leading "./" stops ":(...)" being read as magic.
+          { ...options, input: paths.map((path) => `./${path}\0`).join(""), allowExit: [1] },
         );
-        return new Set(output.split("\0").filter(Boolean));
+        return new Set(output.split("\0").filter(Boolean).map((path) => path.replace(/^\.\//, "")));
       } finally {
         await rm(workTree, { recursive: true, force: true });
       }
