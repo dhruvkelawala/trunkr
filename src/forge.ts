@@ -69,6 +69,11 @@ export function gitAuthEnv(token: string | null | undefined, gitUrl = "https://g
   };
 }
 
+/** GitHub Enterprise Server serves REST at /api/v3 and GraphQL at /api/graphql; github.com at / and /graphql. */
+function graphqlBeside(apiUrl: string): string {
+  return /\/api\/v3\/?$/.test(apiUrl) ? apiUrl.replace(/\/api\/v3\/?$/, "/api/graphql") : `${apiUrl}/graphql`;
+}
+
 /**
  * GitHub over REST and GraphQL, read-only: REST calls are GETs and GraphQL documents are
  * queries. Ported from Lakitu's github-client (argentlabs/ready-reviewer), with permission.
@@ -78,7 +83,8 @@ export function githubForge({
   fetch: fetchImpl = fetch,
   apiUrl = "https://api.github.com",
   gitUrl = "https://github.com",
-}: { token?: string | null; fetch?: typeof fetch; apiUrl?: string; gitUrl?: string } = {}): Forge {
+  graphqlUrl = graphqlBeside(apiUrl),
+}: { token?: string | null; fetch?: typeof fetch; apiUrl?: string; gitUrl?: string; graphqlUrl?: string } = {}): Forge {
   const headers: Record<string, string> = {
     Accept: "application/vnd.github+json",
     "X-GitHub-Api-Version": "2022-11-28",
@@ -87,11 +93,12 @@ export function githubForge({
   };
 
   async function read(path: string, signal?: AbortSignal, query?: { document: string; variables: object }): Promise<unknown> {
+    const url = query ? graphqlUrl : `${apiUrl}${path}`;
     if (query && !/^\s*query\b/.test(query.document)) throw new Error("the forge client only reads");
     const init = query
       ? { method: "POST", headers: { ...headers, "Content-Type": "application/json" }, body: JSON.stringify({ query: query.document, variables: query.variables }) }
       : { method: "GET", headers };
-    const response = await fetchImpl(`${apiUrl}${path}`, signal ? { ...init, signal } : init);
+    const response = await fetchImpl(url, signal ? { ...init, signal } : init);
     if (!response.ok) throw new Error(`GitHub ${init.method} ${path} failed (${response.status})`);
     return response.json();
   }

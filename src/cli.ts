@@ -83,6 +83,7 @@ function changeSource(command: Command, runDir: string, token: string | null): C
       token,
       ...(process.env.GITHUB_API_URL ? { apiUrl: process.env.GITHUB_API_URL } : {}),
       ...(process.env.GITHUB_SERVER_URL ? { gitUrl: process.env.GITHUB_SERVER_URL } : {}),
+      ...(process.env.GITHUB_GRAPHQL_URL ? { graphqlUrl: process.env.GITHUB_GRAPHQL_URL } : {}),
     }),
     repo: command.repo,
     pr: command.pr,
