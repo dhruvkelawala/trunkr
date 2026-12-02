@@ -107,4 +107,75 @@ describe("the Codex sandbox", () => {
       await session.close();
     }
   });
+
+  const gitReads = (change: { head: string; mergeBase: string }) => [
+    ["git", "log", "--oneline", "-1", change.head],
+    ["git", "show", "--stat", change.head],
+    ["git", "diff", change.mergeBase, change.head],
+    ["git", "blame", change.head, "--", "src/app.ts"],
+  ];
+
+  test("in CI mode git log, show, diff and blame work with lazy fetch off and the remote unreachable", async () => {
+    const repo = await makeRepo();
+    await repo.write("src/app.ts", "export const a = 4;\n");
+    await repo.git("commit", "-q", "-am", "change");
+    await repo.git("remote", "set-url", "origin", "http://127.0.0.1:9/unreachable.git");
+    const change = await checkoutChange(repo);
+    const session = await openSession(launchOptions({ runDir: await tempDir(), runner: "ci", hostEnv: { ...process.env, HOME: await tempDir() } }), change);
+    try {
+      for (const argv of gitReads(change)) {
+        const { code, stderr } = await session.sandbox(argv);
+        expect({ argv, code, stderr: stderr.replace(/^WARNING: proceeding.*\n/m, "") }).toEqual({ argv, code: 0, stderr: "" });
+      }
+      expect((await session.sandbox(["sh", "-c", "echo $GIT_NO_LAZY_FETCH"])).stdout).toBe("1\n");
+    } finally {
+      await session.close();
+    }
+  });
+
+  test("in local mode git reads the snapshot commit from the private directory and can't reach the user's .git", async () => {
+    const { repo, runDir, change } = await localChange();
+    const session = await openSession(launchOptions({ runDir }), change);
+    try {
+      for (const argv of gitReads(change)) {
+        const { code, stderr } = await session.sandbox(argv);
+        expect({ argv, code, stderr: stderr.replace(/^WARNING: proceeding.*\n/m, "") }).toEqual({ argv, code: 0, stderr: "" });
+      }
+      expect((await session.sandbox(["git", "show", `${change.head}:src/app.ts`])).stdout).toBe("export const a = 2;\n");
+      expect((await session.sandbox(["cat", `${repo.dir}/.git/HEAD`])).code).not.toBe(0);
+    } finally {
+      await session.close();
+    }
+  });
+
+  test("a program from the checkout sees no key, no network and no credential file", async () => {
+    const home = await realpath(await tempDir());
+    await plant(`${home}/.git-credentials`, "https://user:token@github.com\n");
+    await plant(`${home}/.config/gh/hosts.yml`, "oauth_token: gho_dummy\n");
+    const { repo, runDir, change } = await localChange({
+      "tools/probe.sh": [
+        "env",
+        'for file in "$@"; do cat "$file" && echo "READ $file"; done',
+        'curl -s -m 3 "$PROBE_URL" && echo "REACHED"',
+        "true",
+      ].join("\n"),
+    });
+    const server = Bun.serve({ port: 0, fetch: () => new Response("served") });
+    const session = await openSession(launchOptions({ runDir, hostEnv: { ...process.env, HOME: home } }), change);
+    try {
+      const codexHome = `${runDir}/${(await Array.fromAsync(new Bun.Glob("codex-*").scan({ cwd: runDir, onlyFiles: false })))[0]}/codex-home`;
+      await plant(`${codexHome}/auth.json`, '{"OPENAI_API_KEY":"dummy"}');
+      const credentials = [`${home}/.git-credentials`, `${home}/.config/gh/hosts.yml`, `${codexHome}/auth.json`];
+
+      const { stdout } = await session.sandbox(["sh", "-c", `PROBE_URL=http://127.0.0.1:${server.port}/ sh tools/probe.sh "$@"`, "-", ...credentials]);
+
+      expect(stdout).toContain("HOME=");
+      expect(stdout).not.toContain(dummyKey);
+      expect(stdout).not.toMatch(/READ |REACHED|served|gho_dummy|user:token/);
+      expect(repo.dir).toBe(change.repo);
+    } finally {
+      server.stop(true);
+      await session.close();
+    }
+  });
 });

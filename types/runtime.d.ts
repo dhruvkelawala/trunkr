@@ -132,3 +132,7 @@ declare module "node:child_process" {
 declare module "node:os" {
   export function tmpdir(): string;
 }
+
+interface ArrayConstructor {
+  fromAsync<T>(items: AsyncIterable<T>): Promise<T[]>;
+}

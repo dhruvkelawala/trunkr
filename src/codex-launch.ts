@@ -6,6 +6,7 @@ import { mkdir, readdir, readFile, realpath, rm, writeFile } from "node:fs/promi
 import { dirname } from "node:path";
 import type { Change } from "./change.ts";
 import type { PassUsage } from "./engine.ts";
+import { git } from "./git.ts";
 
 export type Runner = "ci" | "local";
 
@@ -122,7 +123,11 @@ async function filesystemPolicy(options: LaunchOptions, change: Change, codexHom
       ? [env.RUNNER_TEMP, parent(env.RUNNER_TEMP), parent(env.GITHUB_WORKSPACE), env.RUNNER_TOOL_CACHE]
       : []),
   ];
-  const deniedPaths = [codexHome, ...options.secretPaths.map((path) => `${change.repo}/${path}`)];
+  const deniedPaths = [
+    codexHome,
+    ...options.secretPaths.map((path) => `${change.repo}/${path}`),
+    ...(options.runner === "local" ? await userGitDirs(change.repo) : []),
+  ];
   const readable = [change.repo, options.runDir, dirname(dirname(options.codex))];
 
   const keep = (await Promise.all(readable.map(real))).filter((path) => path !== null);
@@ -132,6 +137,22 @@ async function filesystemPolicy(options: LaunchOptions, change: Change, codexHom
   }
   for (const path of await Promise.all(deniedPaths.map(real))) if (path) policy[path] = "none";
   return policy;
+}
+
+/** The user's real git directory and common directory, which local mode keeps from the model. */
+async function userGitDirs(repo: string): Promise<string[]> {
+  const out = await git(["rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir"], { cwd: repo });
+  return out.split("\n").filter(Boolean);
+}
+
+/**
+ * The real git binary's directory first: on macOS /usr/bin/git is a shim that needs a writable
+ * temp directory, which the read-only sandbox denies.
+ */
+async function gitBinDir(): Promise<string[]> {
+  const execPath = (await git(["--exec-path"], { cwd: "/" }).catch(() => "")).trim();
+  const bin = execPath ? `${dirname(dirname(execPath))}/bin` : "";
+  return bin && (await Bun.file(`${bin}/git`).exists()) ? [bin] : [];
 }
 
 let sessions = 0;
@@ -146,10 +167,20 @@ export async function openSession(options: LaunchOptions, change: Change): Promi
   await mkdir(codexHome, { recursive: true });
 
   const filesystem = await filesystemPolicy(launch, change, codexHome);
+  // `inherit="core"` drops every GIT_* variable, so git's own setup is passed through `set`.
+  const gitEnv = {
+    GIT_NO_LAZY_FETCH: "1",
+    GIT_ATTR_SOURCE: change.policyCommit,
+    GIT_CONFIG_GLOBAL: "/dev/null",
+    GIT_CONFIG_NOSYSTEM: "1",
+    GIT_TERMINAL_PROMPT: "0",
+    ...change.git,
+  };
   const sandboxSettings = [
     'shell_environment_policy.inherit="core"',
     "shell_environment_policy.ignore_default_excludes=false",
     `shell_environment_policy.exclude=[${toml(keyEnv)}]`,
+    `shell_environment_policy.set=${tomlTable(gitEnv)}`,
     "allow_login_shell=false",
     'default_permissions="review"',
     `permissions.review={filesystem=${tomlTable(filesystem)},network={enabled=false}}`,
@@ -177,7 +208,7 @@ export async function openSession(options: LaunchOptions, change: Change): Promi
   ];
   const config = (list: string[]) => list.flatMap((setting) => ["-c", setting]);
   const env = {
-    PATH: [dirname(codex), "/usr/local/bin", "/usr/bin", "/bin"].join(":"),
+    PATH: [...(await gitBinDir()), dirname(codex), "/usr/local/bin", "/usr/bin", "/bin"].join(":"),
     HOME: home,
     CODEX_HOME: codexHome,
     [keyEnv]: options.key,
