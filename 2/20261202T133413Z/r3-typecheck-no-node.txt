@@ -1,0 +1,7 @@
+# trunkr #2 evidence: risk 3, typecheck without Node
+# head 6902bb22630eb49607f0bc8736355dbcf199e55a, captured 2026-12-02T13:34:02Z on omatron (Linux x86_64)
+
+$ env -i HOME=$HOME PATH=<dir holding only bun, sh, env, cat> sh -c 'command -v node || echo no node; bun run typecheck'
+no node
+$ tsc --noEmit
+[exit 0]

@@ -1,0 +1,48 @@
+# trunkr #2 evidence: criterion 3, Bun 1.4 and TypeScript only
+# head 6902bb22630eb49607f0bc8736355dbcf199e55a, captured 2026-12-02T13:34:02Z on omatron (Linux x86_64)
+
+$ bun --version
+1.4.5
+[exit 0]
+
+$ cat package.json
+{
+  "name": "trunkr",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Advisory AI code review for pull requests, pushes to trunk and local work.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "packageManager": "bun@1.4.5",
+  "engines": {
+    "bun": "1.4.x"
+  },
+  "scripts": {
+    "test": "bun test --parallel",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "typescript": "7.0.2"
+  }
+}
+[exit 0]
+
+$ bun install --frozen-lockfile --ignore-scripts
+bun install v1.4.5 (a7733435c)
+
+Checked 2 installs across 22 packages (no changes) [1.00ms]
+[exit 0]
+
+$ bun test --parallel
+bun test v1.4.5 (a7733435c) 16x PARALLEL
+
+ 15 pass
+ 0 fail
+ 40 expect() calls
+Ran 15 tests across 3 files. [9.00ms]
+[exit 0]
+
+$ bun run typecheck
+$ tsc --noEmit
+[exit 0]
+

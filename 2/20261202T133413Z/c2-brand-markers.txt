@@ -1,0 +1,26 @@
+# trunkr #2 evidence: criterion 2, brand module and fixed markers
+# head 6902bb22630eb49607f0bc8736355dbcf199e55a, captured 2026-12-02T13:34:02Z on omatron (Linux x86_64)
+
+$ cat src/brand.ts src/markers.ts
+// The name people see. Change it here and nowhere else.
+export const displayName = "trunkr";
+export const markers = {
+  summary: "trunkr:summary",
+  state: "trunkr:state",
+  finding: "trunkr:finding",
+} as const;
+[exit 0]
+
+$ grep -rn '"trunkr"' src
+src/brand.ts:2:export const displayName = "trunkr";
+[exit 0]
+
+$ bun test test/brand.test.ts
+bun test v1.4.5 (a7733435c)
+
+ 3 pass
+ 0 fail
+ 3 expect() calls
+Ran 3 tests across 1 file. [3.00ms]
+[exit 0]
+

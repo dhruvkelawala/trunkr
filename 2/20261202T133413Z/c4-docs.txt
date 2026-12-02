@@ -1,0 +1,53 @@
+# trunkr #2 evidence: criterion 4, SECURITY.md and README stubs
+# head 6902bb22630eb49607f0bc8736355dbcf199e55a, captured 2026-12-02T13:34:02Z on omatron (Linux x86_64)
+
+$ grep -n '^#' SECURITY.md
+1:# Security
+5:## Reporting a vulnerability
+9:## Trust model
+13:### Who is trusted
+17:### Forks and bots never reach a job that holds secrets
+19:### Code under review runs only inside the Codex sandbox
+21:### Review policy comes from the policy commit
+23:## What each job can reach
+25:## What trunkr does not protect
+27:## Secrets in git history
+29:## Planned: a protected control plane
+[exit 0]
+
+$ cat README.md
+# trunkr
+
+trunkr is an advisory AI code reviewer for trunk-based development. It reviews pull requests, pushes to `main`, local work before you push, and replayed snapshots of past pull requests. It never blocks a merge, and it runs in your own GitHub Actions and on your own machine.
+
+Status: early development. Nothing here is ready to use yet. `docs/spec.md` describes what is being built.
+
+## Development
+
+trunkr needs [Bun](https://bun.sh) 1.4.
+
+```sh
+bun install
+bun run test
+bun run typecheck
+```
+
+## Security
+
+See [SECURITY.md](SECURITY.md) for the trust model and how to report a vulnerability.
+
+## Licence
+
+Apache-2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE).
+[exit 0]
+
+$ bun test test/scaffold.test.ts -t 'project docs'
+bun test v1.4.5 (a7733435c)
+
+ 2 pass
+ 3 filtered out
+ 0 fail
+ 5 expect() calls
+Ran 2 tests across 1 file. [3.00ms]
+[exit 0]
+
