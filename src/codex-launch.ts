@@ -108,9 +108,10 @@ async function denyAround(root: string, keep: string[], policy: Record<string, A
 }
 
 /**
- * What the review's shell may read: everything, except the runner's home, root and temp (CI)
- * or the user's home and real git directory (local), daemon sockets, the change's secret paths
- * and CODEX_HOME. The repo, the run directory and Codex's own install stay readable.
+ * What the review's shell may read: everything, except the user's home, the runner's root and temp
+ * whenever GitHub Actions names them, the user's real git directory (local), daemon sockets, the
+ * checkout's secret paths and CODEX_HOME. The checkout, the run directory and Codex's own install
+ * stay readable.
  */
 async function filesystemPolicy(options: LaunchOptions, change: Change, codexHome: string): Promise<Record<string, Access>> {
   const env = options.hostEnv;
@@ -119,21 +120,27 @@ async function filesystemPolicy(options: LaunchOptions, change: Change, codexHom
     env.HOME,
     env.XDG_RUNTIME_DIR,
     ...daemonPaths,
-    ...(options.runner === "ci"
-      ? [env.RUNNER_TEMP, parent(env.RUNNER_TEMP), parent(env.GITHUB_WORKSPACE), env.RUNNER_TOOL_CACHE]
-      : []),
+    // Denied in local mode too: `trunkr review` run inside a GitHub Actions job is local mode.
+    env.RUNNER_TEMP,
+    parent(env.RUNNER_TEMP),
+    parent(env.GITHUB_WORKSPACE),
+    env.RUNNER_TOOL_CACHE,
   ];
+  const { checkout } = change;
   const deniedPaths = [
     codexHome,
-    ...options.secretPaths.map((path) => `${change.repo}/${path}`),
-    ...(options.runner === "local" ? await userGitDirs(change.repo) : []),
+    ...(checkout === null ? [] : options.secretPaths.map((path) => `${checkout}/${path}`)),
+    ...(checkout !== null && options.runner === "local" ? await userGitDirs(checkout) : []),
   ];
-  const readable = [change.repo, options.runDir, dirname(dirname(options.codex))];
+  const readable = [...(checkout === null ? [] : [checkout]), options.runDir, dirname(dirname(options.codex))];
 
   const keep = (await Promise.all(readable.map(real))).filter((path) => path !== null);
   const policy: Record<string, Access> = { "/": "read" };
-  for (const root of new Set(await Promise.all(deniedRoots.filter((path) => path !== undefined).map(real)))) {
-    if (root && root !== "/") await denyAround(root, keep, policy);
+  const roots = [...new Set(await Promise.all(deniedRoots.filter((path) => path !== undefined).map(real)))].filter((root) => root !== null && root !== "/") as string[];
+  // A root inside another is already handled by the outer one's walk; denying it again makes bubblewrap
+  // mount inside a folder it has already replaced, which fails.
+  for (const root of roots.filter((root) => !roots.some((other) => other !== root && within(root, other)))) {
+    await denyAround(root, keep, policy);
   }
   for (const path of await Promise.all(deniedPaths.map(real))) if (path) policy[path] = "none";
   return policy;
@@ -173,10 +180,11 @@ const credentialKey = (key: string) =>
  */
 async function refuseCredentialConfig(change: Change): Promise<void> {
   const gitDir = change.git.GIT_DIR;
-  const commonDir = (await git(["rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd: change.repo, env: { GIT_DIR: gitDir } })).trim();
+  const cwd = change.checkout ?? gitDir;
+  const commonDir = (await git(["rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd, env: { GIT_DIR: gitDir } })).trim();
   for (const file of new Set([`${commonDir}/config`, `${commonDir}/config.worktree`, `${gitDir}/config.worktree`])) {
     if (!(await Bun.file(file).exists())) continue;
-    const entries = (await git(["config", "--list", "--null", "--file", file], { cwd: change.repo })).split("\0").filter(Boolean);
+    const entries = (await git(["config", "--list", "--null", "--file", file], { cwd })).split("\0").filter(Boolean);
     for (const entry of entries) {
       const newline = entry.indexOf("\n");
       const key = newline === -1 ? entry : entry.slice(0, newline);
@@ -198,6 +206,9 @@ export async function openSession(options: LaunchOptions, change: Change): Promi
   const codexHome = `${dir}/codex-home`;
   await mkdir(home, { recursive: true });
   await mkdir(codexHome, { recursive: true });
+  // A change with no checkout (a replay) runs in an empty folder of the run, never in a path named after its repo.
+  const workDir = change.checkout ?? `${dir}/work`;
+  if (change.checkout === null) await mkdir(workDir, { recursive: true });
 
   const filesystem = await filesystemPolicy(launch, change, codexHome);
   // `inherit="core"` drops every GIT_* variable, so git's own setup is passed through `set`.
@@ -208,7 +219,7 @@ export async function openSession(options: LaunchOptions, change: Change): Promi
     GIT_TERMINAL_PROMPT: "0",
     ...change.git,
   };
-  const skills = (await checkoutSkills(change.repo)).map((path) => `{path=${toml(path)},enabled=false}`);
+  const skills = (change.checkout === null ? [] : await checkoutSkills(change.checkout)).map((path) => `{path=${toml(path)},enabled=false}`);
   const settings = (effort: string) => [
     `model=${toml(options.model)}`,
     "model_provider=trunkr",
@@ -256,7 +267,7 @@ export async function openSession(options: LaunchOptions, change: Change): Promi
       ];
       const stoppedFor: string[] = [];
       // On stdin, because one command-line argument is capped at 128 KiB on Linux.
-      const ran = await run(codex, args, { cwd: change.repo, env, signal, input: prompt }, (line, stop) => {
+      const ran = await run(codex, args, { cwd: workDir, env, signal, input: prompt }, (line, stop) => {
         const item = parseEvents(line)[0]?.item;
         if (!item?.type || allowedItems.has(item.type)) return;
         stoppedFor.push(item.type === "mcp_tool_call" ? `mcp_tool_call(${item.server}/${item.tool})` : item.type);

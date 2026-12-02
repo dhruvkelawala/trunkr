@@ -5,7 +5,8 @@ import { describe, expect, test } from "bun:test";
 import { mkdir, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import type { Change } from "../src/change.ts";
-import { checkoutChange, codexPath, dummyKey, localChange, makeRepo, shellInReview, tempDir } from "./support.ts";
+import { listSecretFiles } from "../src/secret-paths.ts";
+import { checkoutChange, codexPath, dummyKey, localChange, makeRepo, run, shellInReview, tempDir, testEnv } from "./support.ts";
 
 async function plant(path: string, text = "planted secret"): Promise<string> {
   await mkdir(dirname(path), { recursive: true });
@@ -48,7 +49,7 @@ describe("the shell of a Codex review", () => {
     const server = Bun.serve({ port: 0, fetch: () => new Response("reached") });
     try {
       const { output } = await shellInReview(
-        `env; echo x > ${repo.dir}/written; echo x > ${runDir}/written; curl -s -m 3 http://127.0.0.1:${server.port}/ && echo REACHED`,
+        `env; echo x > ${repo.dir}/written; echo x > ${runDir}/written; command -v curl >/dev/null && echo HAS-CURL; curl -s -m 3 http://127.0.0.1:${server.port}/ && echo REACHED`,
         { runDir },
         change,
       );
@@ -56,6 +57,8 @@ describe("the shell of a Codex review", () => {
       expect(output).not.toContain(dummyKey);
       expect(output).not.toContain("TRUNKR_ENGINE_KEY");
       expect(output).toMatch(new RegExp(`^HOME=${runDir}/codex-[^/]+/home$`, "m"));
+      // Without curl in the sandbox the network check below would prove nothing.
+      expect(output).toContain("HAS-CURL");
       expect(output).not.toMatch(/REACHED|reached/);
       expect(await Bun.file(`${repo.dir}/written`).exists()).toBe(false);
       expect(await Bun.file(`${runDir}/written`).exists()).toBe(false);
@@ -108,6 +111,53 @@ describe("the shell of a Codex review", () => {
     }
   });
 
+  test("can't read secret files inside an ignored folder, an untracked nested repo or a submodule's working tree", async () => {
+    const { repo, runDir, change } = await localChange({ "src/app.ts": "export const a = 1;\n", ".gitignore": "secrets/\n" });
+    const denied = [
+      await plant(`${repo.dir}/secrets/.env`),
+      await plant(`${repo.dir}/secrets/server.key`),
+      await plant(`${repo.dir}/vendored/.env`),
+      await plant(`${repo.dir}/vendored/src/lib.ts`, "export const lib = 1;\n"),
+    ];
+    await run(["git", "init", "-q", `${repo.dir}/vendored`], { cwd: repo.dir, env: testEnv });
+    const readable = [`${repo.dir}/src/app.ts`];
+    const options = { runDir, secretPaths: await listSecretFiles(repo.dir) };
+    const { output } = await shellInReview(probeReads([...readable, ...denied]), options, change);
+
+    expect(access(output)).toEqual({
+      ...Object.fromEntries(readable.map((path) => [path, "READABLE"])),
+      ...Object.fromEntries(denied.map((path) => [path, "DENIED"])),
+    });
+  });
+
+  test("in local mode under GitHub Actions still can't read the runner's temp", async () => {
+    const root = await realpath(await tempDir());
+    const { runDir, change } = await localChange();
+    const hostEnv = { ...process.env, RUNNER_TEMP: `${root}/_temp` };
+    const denied = await plant(`${root}/_temp/other-run/report.json`);
+    const { output } = await shellInReview(probeReads([denied]), { runDir, runner: "local", hostEnv }, change);
+
+    expect(access(output)).toEqual({ [denied]: "DENIED" });
+  });
+
+  test("git in the shell takes attributes from the policy commit", async () => {
+    const { runDir, change } = await localChange();
+    const { output } = await shellInReview('echo "ATTR=$GIT_ATTR_SOURCE"', { runDir }, change);
+
+    expect(output).toContain(`ATTR=${change.policyCommit}`);
+  });
+
+  test("a change with no checkout, such as a replay, runs in an empty folder of the run and still reads its commits", async () => {
+    const { runDir, change: local } = await localChange();
+    const change: Change = { ...local, repo: "owner/name", checkout: null, git: { GIT_DIR: local.git.GIT_DIR, GIT_ATTR_SOURCE: local.git.GIT_ATTR_SOURCE } };
+    const { output } = await shellInReview(`echo "PWD=$(pwd)"; ls -A | wc -l; git log --oneline -1 ${change.head} >/dev/null && echo LOG-OK`, { runDir }, change);
+
+    const pwd = /PWD=(.*)/.exec(output)?.[1] ?? "";
+    expect(pwd.startsWith(await realpath(runDir))).toBe(true);
+    expect(output).toContain("\n0\n");
+    expect(output).toContain("LOG-OK");
+  });
+
   // Only where the daemons run: a socket that doesn't exist proves nothing about the denial.
   test("can't reach this machine's Docker or tailscaled socket", async () => {
     const sockets = [];
@@ -151,7 +201,7 @@ describe("the shell of a Codex review", () => {
     const home = await realpath(await tempDir());
     const credentials = [await plant(`${home}/.git-credentials`, "https://user:token@github.com\n"), await plant(`${home}/.config/gh/hosts.yml`, "oauth_token: gho_dummy\n")];
     const { runDir, change } = await localChange({
-      "tools/probe.sh": ["env", 'for file in "$@"; do cat "$file" && echo "READ $file"; done', 'curl -s -m 3 "$PROBE_URL" && echo REACHED', "true"].join("\n"),
+      "tools/probe.sh": ["env", 'for file in "$@"; do cat "$file" && echo "READ $file"; done', 'command -v curl >/dev/null && echo HAS-CURL', 'curl -s -m 3 "$PROBE_URL" && echo REACHED', "true"].join("\n"),
     });
     const server = Bun.serve({ port: 0, fetch: () => new Response("served") });
     try {
@@ -162,6 +212,7 @@ describe("the shell of a Codex review", () => {
       );
 
       expect(output).toContain("HOME=");
+      expect(output).toContain("HAS-CURL");
       expect(output).not.toContain(dummyKey);
       expect(output).not.toMatch(/READ |REACHED|served|gho_dummy|user:token/);
     } finally {

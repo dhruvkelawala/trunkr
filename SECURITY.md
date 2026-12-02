@@ -22,9 +22,11 @@ The model's shell runs in Codex's sandbox (bubblewrap on Linux) with no network 
 
 The endpoint key reaches Codex only through `env_key`, and the shell's environment never holds it. The shell can't read:
 
-- the runner's home, the runner's work root and temp directory except the run directory, and the tool cache (CI), or your home and your real `.git` (local review)
+- your home, and your real `.git` (local review)
+- the runner's work root and temp directory except the run directory, and the tool cache, whenever GitHub Actions names them, local review included
 - Docker and tailscaled sockets, and `XDG_RUNTIME_DIR`
-- the checkout's secret paths (`.env` files, keys and certificates, credential files)
+- the checkout's secret paths (`.env` files, keys and certificates, credential files), including ones inside ignored folders, and every untracked nested repository and submodule working tree whole
+- for a replay, which has no checkout, any checkout at all: its shell starts in an empty folder of the run
 - Codex's own `CODEX_HOME`
 
 git can't run without the repository's config, so the sandbox can read it. Instead, trunkr refuses to start Codex when that config holds `http.*.extraheader`, `credential.*`, `include.path`, `includeIf.*` or a URL with user info in it (an ssh user name alone is allowed).

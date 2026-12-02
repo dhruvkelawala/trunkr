@@ -2,8 +2,11 @@ import { anyGlob } from "./glob.ts";
 
 // File-selection tables ported from open-code-review (alibaba/open-code-review @ 03058127,
 // internal/config/allowlist and internal/diff/git.go), Apache-2.0. See NOTICE.
-// One deliberate change: `**/fixtures/**` is not excluded, because fixture files carry real
-// review findings (decided 2026-12-02, an approved selector-gate deviation).
+// Two deliberate changes, each an approved selector-gate deviation:
+// - `**/fixtures/**` is not excluded, because fixture files carry real review findings (Dhruv, 2026-12-02).
+// - The secret-path table also names key stores and credential files (`*.pem`, `*.key`, `*.p12`, `*.pfx`,
+//   `*.jks`, `*.keystore`, `.git-credentials`, `credentials`, `credentials.json`), so the selector never
+//   selects them, the Codex sandbox denies them, and LocalTree never snapshots them (the lead, 2026-12-02).
 
 /** Extensions a changed file may have to be reviewed. A file with no extension passes. */
 export const supportedExtensions: ReadonlySet<string> = new Set([

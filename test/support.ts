@@ -313,6 +313,7 @@ export async function checkoutChange(repo: Repo): Promise<Change> {
   const base = (await repo.git("rev-parse", "origin/main")).trim();
   return {
     repo: repo.dir,
+    checkout: repo.dir,
     policyCommit: base,
     base,
     head,

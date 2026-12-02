@@ -169,6 +169,7 @@ export function localTree({ repo, runDir }: { repo: string; runDir: string }): C
 
     return {
       repo,
+      checkout: repo,
       policyCommit: base,
       base,
       head: snapshot,

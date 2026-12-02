@@ -194,6 +194,7 @@ export function replay(options: ReplayOptions): ChangeSource {
     };
     return {
       repo,
+      checkout: null,
       policyCommit: baseSha,
       base: baseSha,
       head,

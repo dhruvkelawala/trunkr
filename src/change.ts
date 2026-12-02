@@ -25,7 +25,10 @@ export type Snapshot = {
 
 /** What the pipeline reviews: real commits plus the git environment that can read them. */
 export type Change = {
+  /** The repository: a path for a local change, `owner/name` for a replay. Not a place to read files from. */
   repo: string;
+  /** The working tree an engine may read and run in, or null when the change has none (a replay). */
+  checkout: string | null;
   policyCommit: string;
   base: string;
   head: string;

@@ -9,7 +9,7 @@ import { githubForge } from "./forge.ts";
 import { localTree } from "./local-tree.ts";
 import { Pipeline, systemClock } from "./pipeline.ts";
 import { replay, replayInputError } from "./replay.ts";
-import { secretPaths } from "./secret-paths.ts";
+import { listSecretFiles } from "./secret-paths.ts";
 import { terminalSink } from "./terminal-sink.ts";
 
 const usage = `usage: ${displayName} review [--saved-report <dir>] [--out <dir>]
@@ -79,7 +79,7 @@ async function engineFor(repo: string | null, runDir: string, env: Record<string
     model: env.TRUNKR_MODEL as string,
     key: env.TRUNKR_MODEL_KEY as string,
     // A replay reads only its frozen store, which has no working tree to hold secret files.
-    secretPaths: repo === null ? [] : await secretPaths(repo),
+    secretPaths: repo === null ? [] : await listSecretFiles(repo),
     hostEnv: env,
     effort: env.TRUNKR_EFFORT || "xhigh",
     verifyEffort: env.TRUNKR_VERIFY_EFFORT || "medium",
