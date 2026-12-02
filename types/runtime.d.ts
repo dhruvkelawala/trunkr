@@ -1,7 +1,9 @@
 // The web and node APIs this repo uses, as Bun provides them. @types/node would
 // be a second dev dependency, and the spec allows only TypeScript.
 
-interface ReadableStream {}
+interface ReadableStream {
+  getReader(): { read(): Promise<{ done: boolean; value?: Uint8Array }>; cancel(): Promise<void> };
+}
 declare class Blob {
   constructor(parts: (string | Uint8Array)[]);
 }

@@ -34,7 +34,7 @@ declare const Bun: {
       stdout: "pipe";
       stderr: "pipe";
     },
-  ): { stdout: ReadableStream; stderr: ReadableStream; exited: Promise<number> };
+  ): { stdout: ReadableStream; stderr: ReadableStream; exited: Promise<number>; kill(): void };
   YAML: { parse(text: string): unknown };
   Glob: new (pattern: string) => {
     scan(options: { cwd: string; onlyFiles?: boolean }): AsyncIterable<string>;
