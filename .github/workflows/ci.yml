@@ -22,7 +22,6 @@ jobs:
         with:
           persist-credentials: false
 
-      # Pinned downloads checked by sha256. No setup-bun and no Actions cache.
       - name: Install pinned tools
         run: ci/install-tools.sh "$RUNNER_TEMP/tools"
 

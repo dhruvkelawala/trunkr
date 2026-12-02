@@ -1,7 +1,5 @@
 import { describe, expect, test } from "bun:test";
 
-// Rules for every workflow in .github/workflows, read from the real files.
-
 type Step = { uses?: string; run?: string; with?: Record<string, unknown> };
 type Job = { "runs-on"?: unknown; steps?: Step[]; uses?: string };
 type Workflow = { on?: unknown; jobs?: Record<string, Job> };

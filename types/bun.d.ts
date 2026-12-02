@@ -8,8 +8,6 @@ declare module "bun:test" {
     toEqual(expected: unknown): void;
     toContain(expected: unknown): void;
     toMatch(expected: string | RegExp): void;
-    toBeTruthy(): void;
-    toHaveLength(length: number): void;
   }
   export function describe(name: string, body: () => void): void;
   export function test(name: string, body: () => void | Promise<void>): void;
