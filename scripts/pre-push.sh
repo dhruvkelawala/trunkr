@@ -2,6 +2,7 @@
 # Pre-push gate for trunk-based development: nothing reaches main unless CI's
 # checks pass here first, on a clean checkout of the commit being pushed. A
 # push that changes only docs/, AGENTS.md, CLAUDE.md or EVIDENCE.md skips them.
+# A change under .agents/ or .claude/ also runs the verify skill's script tests.
 # Linux only: CI's pinned tools are Linux builds.
 # lefthook passes git's pre-push lines on stdin: <local ref> <sha> <remote ref> <sha>.
 set -eu
@@ -11,9 +12,18 @@ cd "$(git rev-parse --show-toplevel)"
 
 head=$(git rev-parse HEAD)
 zero=0000000000000000000000000000000000000000
+code_refs=0
+evidence_refs=0
 if [ ! -t 0 ]; then
-  while read -r ref sha _ _; do
+  while read -r ref sha remote_ref _; do
+    # The evidence branch is an orphan of captures, published by the evidence skill; it holds no code.
+    # It shares no history with main, so code can't reach main through it unchecked.
+    if [ "${remote_ref:-}" = refs/heads/evidence ] && ! git merge-base "$sha" origin/main >/dev/null 2>&1; then
+      evidence_refs=$((evidence_refs + 1))
+      continue
+    fi
     case "${ref:-}" in refs/heads/* | HEAD) ;; *) continue ;; esac
+    code_refs=$((code_refs + 1))
     [ -n "${sha:-}" ] && [ "$sha" != "$zero" ] || continue
     if [ "$sha" != "$head" ]; then
       echo "pre-push: this push sends $sha, but the checkout is at $head. Push from the worktree that has it checked out, so the gate checks what you send." >&2
@@ -22,9 +32,16 @@ if [ ! -t 0 ]; then
   done
 fi
 
+if [ "$evidence_refs" -gt 0 ] && [ "$code_refs" -eq 0 ]; then
+  echo "pre-push: only the evidence branch; checks skipped"
+  exit 0
+fi
+
 base=$(git rev-parse --verify --quiet origin/main || true)
+skill=yes
 if [ -n "$base" ]; then
   changed=$(git diff --name-only "$base"...HEAD)
+  printf '%s\n' "$changed" | grep -Eq '^\.(agents|claude)/' || skill=no
   if [ -z "$changed" ]; then
     echo "pre-push: nothing new against origin/main"
     exit 0
@@ -69,4 +86,8 @@ bun run typecheck
 git ls-files -z '*.sh' | xargs -0 --no-run-if-empty shellcheck
 actionlint
 zizmor --offline .github/workflows
+if [ "$skill" = yes ]; then
+  echo "pre-push: verify skill script tests"
+  bun test ./.agents/skills/verify-trunkr/scripts/verify.test.ts
+fi
 echo "pre-push: trunk gate passed"

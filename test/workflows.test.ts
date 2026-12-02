@@ -67,6 +67,8 @@ describe("project CI", () => {
     const on = (await ci()).on as Record<string, { branches?: string[] } | null> | undefined;
     expect(Object.keys(on ?? {}).sort()).toEqual(["push", "workflow_dispatch"]);
     expect(on?.push?.branches).toBe(undefined);
+    // The evidence branch is an orphan of captures, with nothing to check.
+    expect((on?.push as { "branches-ignore"?: string[] } | null)?.["branches-ignore"]).toEqual(["evidence"]);
   });
 
   test("cancels an older run in progress only off main", async () => {
@@ -91,6 +93,7 @@ describe("project CI", () => {
     expect(commands).toMatch(/^actionlint\b/m);
     expect(commands).toMatch(/^zizmor\b/m);
     expect(commands).toMatch(/\bshellcheck\b/);
+    expect(commands).toContain("bun test ./.agents/skills/verify-trunkr/scripts/verify.test.ts");
   });
 
   test("installs Bun through the checksum-checking install script", async () => {

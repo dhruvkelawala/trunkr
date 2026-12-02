@@ -2,6 +2,8 @@ name: CI
 
 on:
   push:
+    # The evidence branch holds only captures from the evidence skill.
+    branches-ignore: [evidence]
   workflow_dispatch:
 
 permissions:
@@ -31,6 +33,10 @@ jobs:
 
       - name: Test
         run: bun run test
+
+      - name: Verify skill script tests
+        # bun test skips dot-folders when it searches, so the path is explicit.
+        run: bun test ./.agents/skills/verify-trunkr/scripts/verify.test.ts
 
       - name: Typecheck
         run: bun run typecheck
