@@ -245,9 +245,11 @@ describe("LocalTree", () => {
     await repo.git("commit", "-q", "-m", "attributes");
     await repo.git("config", "filter.upper.clean", "tr a-z A-Z");
     await repo.write("notes.txt", "still lower\nwith lf\n");
+    await repo.write("untracked.txt", "fresh lower\r\nwith crlf\r\n");
 
     await reviewSeeing(repo.dir, async (git, change) => {
       expect(await git("cat-file", "blob", `${change.head}:notes.txt`)).toBe("still lower\nwith lf\n");
+      expect(await git("cat-file", "blob", `${change.head}:untracked.txt`)).toBe("fresh lower\r\nwith crlf\r\n");
     });
   });
 
