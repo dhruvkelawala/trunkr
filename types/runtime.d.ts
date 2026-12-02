@@ -136,3 +136,5 @@ declare module "node:os" {
 interface ArrayConstructor {
   fromAsync<T>(items: AsyncIterable<T>): Promise<T[]>;
 }
+
+declare const crypto: { randomUUID(): string };

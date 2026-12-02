@@ -2,7 +2,7 @@
 // inert dummy credentials. Needs the codex-package install (ci/install-codex.sh).
 import { describe, expect, test } from "bun:test";
 import { dirname } from "node:path";
-import { mkdir, realpath, symlink, writeFile } from "node:fs/promises";
+import { mkdir, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { openSession } from "../src/codex-launch.ts";
 import { checkoutChange, codexPath, dummyKey, launchOptions, localChange, makeRepo, tempDir } from "./support.ts";
 
@@ -176,6 +176,21 @@ describe("the Codex sandbox", () => {
     } finally {
       server.stop(true);
       await session.close();
+    }
+  });
+
+  test("starts when Codex is installed under the denied home, and keeps the home's other entries denied", async () => {
+    const root = dirname(dirname(await realpath(codexPath)));
+    const home = dirname(root);
+    const planted = await plant(`${home}/trunkr-test-planted-${crypto.randomUUID()}`);
+    const { runDir, change } = await localChange();
+    const session = await openSession(launchOptions({ runDir, hostEnv: { ...process.env, HOME: home } }), change);
+    try {
+      expect((await session.sandbox(["test", "-r", `${root}/bin/codex`])).code).toBe(0);
+      expect((await session.sandbox(["cat", planted])).code).not.toBe(0);
+    } finally {
+      await session.close();
+      await rm(planted, { force: true });
     }
   });
 });
