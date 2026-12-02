@@ -2,6 +2,11 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { git, gitBytes } from "./git.ts";
 
+/** False for a tree path that could land outside a directory it is written under, or inside a `.git`. */
+export function isPlainTreePath(path: string): boolean {
+  return !path.split("/").some((part) => part === "" || part === "." || part === ".." || part.toLowerCase() === ".git");
+}
+
 export type Ignores = {
   /** The paths git would ignore. A directory is passed with a trailing `/`. */
   ignored(paths: string[]): Promise<Set<string>>;
@@ -51,7 +56,7 @@ export async function loadIgnores({ repo, privateDir, policyCommit }: { repo: st
     const [mode = "", , object = ""] = line.slice(0, tab).split(" ");
     const path = line.slice(tab + 1);
     if (!/^100(644|755)$/.test(mode) || !(path === ".gitignore" || path.endsWith("/.gitignore"))) continue;
-    if (path.split("/").some((part) => part === "" || part === "." || part === ".." || part.toLowerCase() === ".git")) continue;
+    if (!isPlainTreePath(path)) continue;
     await mkdir(`${policyTree}/${path}`.replace(/\/[^/]*$/, ""), { recursive: true });
     await writeFile(`${policyTree}/${path}`, await gitBytes(["cat-file", "blob", object], { cwd: privateDir, env }));
   }
@@ -65,10 +70,11 @@ export async function loadIgnores({ repo, privateDir, policyCommit }: { repo: st
     const output = await git(["-c", `core.excludesFile=${excludesFile}`, "check-ignore", "--no-index", "--stdin", "-z"], {
       cwd: privateDir,
       env: { ...env, GIT_WORK_TREE: workTree },
-      input: paths.map((path) => `${path}\0`).join(""),
+      // check-ignore reads each name as a pathspec; a leading "./" stops ":(...)" being read as magic.
+      input: paths.map((path) => `./${path}\0`).join(""),
       allowExit: [1],
     });
-    return output.split("\0").filter(Boolean);
+    return output.split("\0").filter(Boolean).map((path) => path.replace(/^\.\//, ""));
   };
 
   return {

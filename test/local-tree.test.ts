@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, rm, symlink, writeFile } from "node:fs/promises";
 import type { Change } from "../src/change.ts";
 import { localTree } from "../src/local-tree.ts";
 import { Pipeline } from "../src/pipeline.ts";
@@ -257,12 +257,23 @@ describe("LocalTree", () => {
     await repo.write("src/extra.ts", "extra\n");
 
     const runDir = await tempDir();
-    const result = await Pipeline.run(localTree({ repo: repo.dir, runDir }), config(), fakeEngine({}), recordingSink(), fakeClock());
+    // The selector writes policy .gitignore files under tmpdir(); nest it so three ".." land somewhere writable.
+    const outer = await tempDir();
+    const savedTmp = process.env.TMPDIR;
+    process.env.TMPDIR = `${outer}/a/b/c`;
+    await mkdir(process.env.TMPDIR, { recursive: true });
+    let result;
+    try {
+      result = await Pipeline.run(localTree({ repo: repo.dir, runDir }), config(), fakeEngine({}), recordingSink(), fakeClock());
+    } finally {
+      process.env.TMPDIR = savedTmp;
+    }
 
     const escaped = `${runDir}/../${victim}`;
     try {
       expect(result.warning).toBe(null);
       expect(await Bun.file(`${escaped}/.gitignore`).exists()).toBe(false);
+      expect(await Bun.file(`${outer}/a/${victim}/.gitignore`).exists()).toBe(false);
     } finally {
       await rm(escaped, { recursive: true, force: true });
     }

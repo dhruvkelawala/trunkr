@@ -2,6 +2,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import type { Change } from "./change.ts";
 import { git, gitBytes } from "./git.ts";
+import { isPlainTreePath } from "./ignores.ts";
 import { assemble, type NamedRule } from "./rules.ts";
 
 const configPath = ".trunkr/config.json";
@@ -95,7 +96,9 @@ export async function loadPolicy(change: Change): Promise<Policy> {
     const entry = tree.find((candidate) => candidate.path === path && regular(candidate));
     if (entry) context.push(`From ${path}:\n\n${new TextDecoder().decode(await blob(entry)).trim()}`);
   }
-  const gitignores = tree.filter((entry) => regular(entry) && (entry.path === ".gitignore" || entry.path.endsWith("/.gitignore")));
+  const gitignores = tree.filter(
+    (entry) => regular(entry) && (entry.path === ".gitignore" || entry.path.endsWith("/.gitignore")) && isPlainTreePath(entry.path),
+  );
 
   return {
     commit,

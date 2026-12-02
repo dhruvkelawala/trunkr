@@ -225,3 +225,16 @@ describe("filenames in the prompt", () => {
     expect(summary).toContain(`- \`${JSON.stringify(sneaky)}\`: unsupported extension`);
   });
 });
+
+describe("untracked filenames git could read as syntax", () => {
+  test("a pathspec-magic name neither breaks LocalTree's ignore check nor escapes it", async () => {
+    const repo = await makeRepo({ ".gitignore": "generated/\n" });
+    await repo.write(":(attr:x)a.ts", "export const a = 1;\n");
+    await repo.write("generated/:!b.ts", "export const b = 1;\n");
+
+    const { result, outcome } = await reviewLocal(repo);
+
+    expect(result.warning).toBe(null);
+    expect(outcome.selection).toEqual({ selected: [{ path: ":(attr:x)a.ts", status: "A" }], leftOut: [] });
+  });
+});
