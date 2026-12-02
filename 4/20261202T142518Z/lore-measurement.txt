@@ -1,0 +1,13 @@
+# trunkr #4 lore fetch measurement at 2612e2475bc844ce3ad169f62d801bbd31701d6d, 2026-12-02T14:24:59Z
+# omatron: 13th Gen Intel(R) Core(TM) i7-13620H, 16 threads, git version 2.56.0, bun 1.4.5; run dirs on /tmp (tmpfs)
+# lore: 269 commits on HEAD, 961 tracked files, size-pack: 826.24 MiB; HEAD == origin/main: yes
+
+$ git fetch -q --no-tags <lore> +HEAD:refs/trunkr/head +refs/remotes/origin/main:refs/trunkr/base   (into a fresh bare repo, hardened env)
+fetch 1: 1775 ms
+fetch 2: 1789 ms
+fetch 3: 1752 ms
+
+$ bun measure.ts <lore>   (localTree().resolve(): fetch, tracked and untracked snapshot, commit)
+run 1: resolve 2.19 s, 0 changed paths, private dir 251M
+run 2: resolve 2.16 s, 0 changed paths, private dir 251M
+run 3: resolve 2.17 s, 0 changed paths, private dir 251M

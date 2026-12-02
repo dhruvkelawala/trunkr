@@ -1,0 +1,52 @@
+#!/usr/bin/env bash
+# Evidence drive for trunkr #4. Runs the real shim against a scratch repo with untracked work.
+set -uo pipefail
+T=/home/omus/.t3-desktop/worktrees/code/feat-4-localtree-f9311f9f32740c62/trunkr
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=Demo GIT_AUTHOR_EMAIL=demo@example.com GIT_COMMITTER_NAME=Demo GIT_COMMITTER_EMAIL=demo@example.com
+unset TRUNKR_MODEL_KEY TRUNKR_MODEL
+S=/tmp/ev4/scratch
+step() { printf '\n$ %s\n' "$*"; }
+mkdir -p "$S" && cd "$S"
+git init -q -b main origin && (cd origin && mkdir -p src && printf 'export const a = 1;\n' > src/app.ts && printf 'user: me\n' > local.yml && printf 'node_modules/\n*.log\n' > .gitignore && git add . && git commit -qm base)
+git clone -q origin app && cd app && git checkout -q -b work
+mkdir -p lib/feature/deep node_modules/dep
+printf 'export function total(xs: number[]) {\n  let sum = 0;\n  for (let i = 0; i <= xs.length; i++) sum += xs[i];\n  return sum;\n}\n' > lib/feature/total.ts
+printf 'export const deep = true;\n' > lib/feature/deep/flag.ts
+printf 'module.exports = 1;\n' > node_modules/dep/index.js
+printf 'debug\n' > run.log
+printf 'API_KEY=DUMMY-SECRET\n' > .env
+printf 'OUTSIDE-SECRET\n' > /tmp/ev4/outside-secret.txt && ln -s /tmp/ev4/outside-secret.txt link-to-secret
+git rm -q --cached local.yml && printf 'password: DUMMY-WORKING-COPY\n' > local.yml
+mkdir -p ../saved && cat > ../saved/report.json <<'J'
+{"change_model":"Adds lib/feature with a total() helper.","findings":[{"path":"lib/feature/total.ts","start_line":3,"end_line":3,"severity":"high","category":"correctness","confidence":"high","title":"Loop reads one past the end of xs","input":"any non-empty array","operation":"i <= xs.length adds xs[xs.length], which is undefined","consequence":"total() returns NaN"}],"coverage":{"status":"complete","all_changed_files":4,"selected_files":3,"reviewed_files":3}}
+J
+echo '{"verdicts":[{"index":0,"new_in_change":"yes","intended":"no","premise":"holds","matters":"yes","reason":"off by one"}]}' > ../saved/verdicts.json
+
+echo "# The working tree: an untracked folder, an ignored folder and log, an untracked .env, a link to a secret outside, and a staged deletion"
+step "git status --short --untracked-files=all"; git status --short --untracked-files=all
+runs() { ls -d /tmp/trunkr-* 2>/dev/null | grep -v -c '/trunkr-test-'; }
+R0=$(runs)
+step "fingerprint of .git before"; B=$(find .git -type f -print0 | sort -z | xargs -0 sha256sum | sha256sum); echo "$B"
+step "trunkr review --saved-report ../saved --out ../out"
+"$T/bin/trunkr" review --saved-report ../saved --out ../out; echo "exit $?"
+step "cat ../out/summary.md"; cat ../out/summary.md
+step "fingerprint of .git after"; A=$(find .git -type f -print0 | sort -z | xargs -0 sha256sum | sha256sum); echo "$A"; [ "$A" = "$B" ] && echo ".git unchanged byte for byte" || echo ".git CHANGED"
+step "CLI run directories in /tmp before and after"; echo "before $R0, after $(runs)"
+
+echo; echo "# What the snapshot holds: LocalTree.resolve() on the same repo, then a search of the private object store for the secrets"
+cat > /tmp/ev4/inspect.ts <<'TS'
+import { mkdtemp } from "node:fs/promises";
+import { localTree } from "/home/omus/.t3-desktop/worktrees/code/feat-4-localtree-f9311f9f32740c62/trunkr/src/local-tree.ts";
+const runDir = await mkdtemp("/tmp/ev4/run-");
+const source = localTree({ repo: process.argv[2]!, runDir });
+const change = await source.resolve();
+for (const p of change.paths) console.log(`${p.status} ${p.path}`);
+const env = { ...process.env, ...change.git };
+const tree = Bun.spawnSync(["git", "ls-tree", "-r", change.head, "--", "link-to-secret"], { env }).stdout.toString().trim();
+console.log(`link-to-secret in the snapshot: ${tree}`);
+const all = Bun.spawnSync(["git", "cat-file", "--batch-all-objects", "--batch"], { env }).stdout.toString();
+for (const secret of ["DUMMY-SECRET", "OUTSIDE-SECRET", "DUMMY-WORKING-COPY", "module.exports", "debug"]) console.log(`${secret} in private store: ${all.includes(secret)}`);
+await source.dispose();
+console.log(`private dir removed: ${!(await Bun.file(`${runDir}/git/HEAD`).exists())}`);
+TS
+step "bun inspect.ts ."; (cd /tmp/ev4 && bun --no-env-file --config=/dev/null /tmp/ev4/inspect.ts "$S/app")

@@ -1,0 +1,58 @@
+# The working tree: an untracked folder, an ignored folder and log, an untracked .env, a link to a secret outside, and a staged deletion
+
+$ git status --short --untracked-files=all
+D  local.yml
+?? .env
+?? lib/feature/deep/flag.ts
+?? lib/feature/total.ts
+?? link-to-secret
+?? local.yml
+
+$ fingerprint of .git before
+7c8df6fb82547a9828832f88be95368c5c97af999e69e133c14a333c63f9b318  -
+
+$ trunkr review --saved-report ../saved --out ../out
+HIGH lib/feature/total.ts:3 Loop reads one past the end of xs
+  total() returns NaN
+1 finding.
+Report: /tmp/ev4/scratch/out/report.json
+Summary: /tmp/ev4/scratch/out/summary.md
+exit 0
+
+$ cat ../out/summary.md
+# trunkr review
+
+- Reviewed: `474140a5f609` against `73bb7c5c3be9`
+- Engine: saved report
+- Coverage: 3 of 3 selected files reviewed (4 changed), complete
+- Findings: 1 (0 dropped by verify)
+
+## high: Loop reads one past the end of xs
+
+`lib/feature/total.ts:3` · correctness · confidence high
+
+- Input: any non-empty array
+- Operation: i <= xs.length adds xs[xs.length], which is undefined
+- Consequence: total() returns NaN
+
+$ fingerprint of .git after
+7c8df6fb82547a9828832f88be95368c5c97af999e69e133c14a333c63f9b318  -
+.git unchanged byte for byte
+
+$ CLI run directories in /tmp before and after
+before 22, after 22
+
+# What the snapshot holds: LocalTree.resolve() on the same repo, then a search of the private object store for the secrets
+
+$ bun inspect.ts .
+A lib/feature/deep/flag.ts
+A lib/feature/total.ts
+A link-to-secret
+D local.yml
+link-to-secret in the snapshot: 120000 blob 724395e6cb399d05180bbc4e4693293140819159	link-to-secret
+DUMMY-SECRET in private store: false
+OUTSIDE-SECRET in private store: false
+DUMMY-WORKING-COPY in private store: false
+module.exports in private store: false
+debug in private store: false
+private dir removed: true

@@ -1,0 +1,32 @@
+# trunkr #4 LocalTree tests at 2612e2475bc844ce3ad169f62d801bbd31701d6d (git version 2.56.0, bun 1.4.5)
+$ bun test test/local-tree.test.ts --reporter=junit  (each <testcase> with no <failure> passed)
+pass: snapshots tracked edits and deletions in a private bare repository that is deleted afterwards
+pass: snapshots untracked files, walking a new folder file by file and skipping nested repos
+pass: filters untracked files by origin/main's ignores, local and global excludes, the secret table and the size cap
+pass: stores untracked and modified symlinks as links, never their targets' bytes, and keeps gitlinks
+pass: resets a staged secret to HEAD's entry, or leaves it out, so neither copy can be read from the private repo
+pass: reviews from a linked worktree, using the common git dir's excludes
+pass: a change's own .gitignore edits neither hide its untracked files nor lift origin/main's rules
+pass: never reads an ignored folder and leaves out nested repos
+pass: skips untracked folders and files it can't read, as git does, and reviews the rest
+pass: never writes outside the run directory for a .gitignore path with .. in origin/main
+pass: a file staged for deletion stays deleted even when its working copy remains
+pass: reads a relative core.excludesFile from the repository's top level
+pass: keeps untracked names with spaces, newlines, accents and leading dashes exactly
+pass: ignores the user's global git config and inherited GIT_* variables
+pass: an unmerged index stops with "resolve conflicts first" and reviews nothing
+pass: leaves the user's .git byte-for-byte unchanged, with a split index and a post-index-change hook
+pass: a staged blob that the working tree has since replaced never reaches the private object store
+pass: a clean filter or eol attribute doesn't change the snapshot's bytes
+pass: never runs the repo's core.fsmonitor hook while reading its index
+pass: keeps the committed version of files a sparse checkout leaves out
+<testsuites name="bun test" tests="20" assertions="70" failures="0" skipped="0" time="0.957339479">
+
+$ bun run test
+ 50 pass
+ 0 fail
+ 253 expect() calls
+Ran 50 tests across 8 files. [973.00ms]
+$ bun run typecheck
+$ tsc --noEmit
+exit 0
