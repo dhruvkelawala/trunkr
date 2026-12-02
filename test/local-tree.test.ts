@@ -214,6 +214,23 @@ describe("LocalTree", () => {
     }
   });
 
+  test("skips untracked folders and files it can't read, as git does, and reviews the rest", async () => {
+    const repo = await makeRepo();
+    await repo.write("volume/data.ts", "data\n");
+    await repo.write("locked.ts", "locked\n");
+    await repo.write("open.ts", "open\n");
+    await run(["chmod", "000", "volume", "locked.ts"], { cwd: repo.dir });
+
+    try {
+      const { result } = await reviewSeeing(repo.dir, async (_git, change) => {
+        expect(change.paths.map(({ path }) => path)).toEqual(["open.ts"]);
+      });
+      expect(result.status).toBe("complete");
+    } finally {
+      await run(["chmod", "755", "volume", "locked.ts"], { cwd: repo.dir });
+    }
+  });
+
   test("keeps untracked names with spaces, newlines, accents and leading dashes exactly", async () => {
     const repo = await makeRepo();
     const names = ["with space.ts", "new\nline.ts", "café.ts", "-dash.ts", "dir with space/-inner.ts"];
