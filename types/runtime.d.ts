@@ -90,6 +90,28 @@ declare module "node:fs/promises" {
 
 declare module "node:path" {
   export function resolve(...paths: string[]): string;
+  export function dirname(path: string): string;
+  export function relative(from: string, to: string): string;
+  export const sep: string;
+}
+
+declare module "node:child_process" {
+  interface Readable {
+    on(event: "data", listener: (chunk: string) => void): void;
+  }
+  interface ChildProcess {
+    readonly pid?: number;
+    stdout: Readable;
+    stderr: Readable;
+    kill(signal?: string): boolean;
+    on(event: "error", listener: (error: Error) => void): void;
+    on(event: "close", listener: (code: number | null) => void): void;
+  }
+  export function spawn(
+    command: string,
+    args: string[],
+    options: { cwd: string; env: Record<string, string>; stdio: ["ignore", "pipe", "pipe"]; detached?: boolean },
+  ): ChildProcess;
 }
 
 declare module "node:os" {

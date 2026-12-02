@@ -1,5 +1,6 @@
 import { mkdir, mkdtemp, readdir, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
+import type { LaunchOptions } from "../src/codex-launch.ts";
 import type { Engine, Preflight } from "../src/engine.ts";
 import type { Formatted } from "../src/format.ts";
 import { localTree } from "../src/local-tree.ts";
@@ -201,3 +202,28 @@ export async function reviewLocal(repo: Repo) {
   if (!delivered) throw new Error("nothing was delivered");
   return { result, prompt: engine.prompts[0] ?? "", outcome: delivered.outcome, summary: delivered.summary };
 }
+/** The Codex under test: TRUNKR_CODEX, or `codex` on PATH, as installed by ci/install-codex.sh. */
+export const codexPath = process.env.TRUNKR_CODEX ?? Bun.which("codex") ?? "codex";
+
+/** A repo with one changed file, snapshotted by LocalTree into a fresh run directory. */
+export async function localChange(files?: Record<string, string>) {
+  const repo = await makeRepo(files);
+  await repo.write("src/app.ts", "export const a = 2;\n");
+  const runDir = await tempDir();
+  const source = localTree({ repo: repo.dir, runDir });
+  return { repo, runDir, source, change: await source.resolve() };
+}
+
+/** Launch options for a run with dummy credentials and an endpoint nothing listens on. */
+export const launchOptions = (overrides: Partial<LaunchOptions> & { runDir: string }): LaunchOptions => ({
+  codex: codexPath,
+  runner: "local",
+  baseUrl: "http://127.0.0.1:9/v1",
+  model: "gpt-6.2-sol",
+  key: dummyKey,
+  secretPaths: [],
+  hostEnv: process.env,
+  ...overrides,
+});
+
+export const dummyKey = "trunkr-dummy-key-0123456789";

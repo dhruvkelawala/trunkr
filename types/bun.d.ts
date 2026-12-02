@@ -34,6 +34,7 @@ declare const Bun: {
   file(path: string): Bun.BunFile;
   write(path: string, data: string): Promise<number>;
   sleep(ms: number): Promise<void>;
+  which(command: string): string | null;
   spawn(
     cmd: string[],
     options: {

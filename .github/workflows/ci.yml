@@ -28,6 +28,16 @@ jobs:
       - name: Install pinned tools
         run: ci/install-tools.sh "$RUNNER_TEMP/tools"
 
+      - name: Install pinned Codex
+        run: ci/install-codex.sh "$RUNNER_TEMP/tools"
+
+      # Codex's Linux sandbox is bubblewrap, which needs unprivileged user namespaces.
+      - name: Allow user namespaces for the Codex sandbox
+        run: |
+          if [ "$(sysctl -n kernel.apparmor_restrict_unprivileged_userns 2>/dev/null || echo 0)" != 0 ]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
+
       - name: Install dependencies
         run: bun install --frozen-lockfile --ignore-scripts
 
