@@ -62,12 +62,18 @@ async function sameDirectory(a: string, b: string): Promise<boolean> {
   return (await real(a)) === (await real(b));
 }
 
-/** GITHUB_TOKEN or GH_TOKEN, else the GitHub CLI's login, else none (public repos only). */
-async function githubToken(): Promise<string | null> {
+/** The host replay reads from: GITHUB_SERVER_URL's when it is a web URL, else github.com. */
+function githubHost(): string {
+  const server = process.env.GITHUB_SERVER_URL ?? "";
+  return /^https?:\/\//.test(server) ? new URL(server).hostname : "github.com";
+}
+
+/** GITHUB_TOKEN or GH_TOKEN, else the GitHub CLI's login for `host`, else none (public repos only). */
+async function githubToken(host: string): Promise<string | null> {
   const fromEnv = process.env.GITHUB_TOKEN || process.env.GH_TOKEN;
   if (fromEnv) return fromEnv;
   try {
-    const child = Bun.spawn(["gh", "auth", "token"], { cwd: tmpdir(), env: { ...process.env } as Record<string, string>, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
+    const child = Bun.spawn(["gh", "auth", "token", "--hostname", host], { cwd: tmpdir(), env: { ...process.env } as Record<string, string>, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
     const [text, code] = await Promise.all([new Response(child.stdout).text(), child.exited]);
     return code === 0 && text.trim() ? text.trim() : null;
   } catch {
@@ -108,7 +114,7 @@ async function main(args: string[]): Promise<number> {
     process.stderr.write(`${displayName}: --out must not be the --saved-report directory\n`);
     return 2;
   }
-  const token = command.name === "replay" ? await githubToken() : null;
+  const token = command.name === "replay" ? await githubToken(githubHost()) : null;
   const runDir = await mkdtemp(`${tmpdir()}/${displayName}-`);
   const outDir = out ?? runDir;
   const engine = saved ? savedReportEngine(saved) : noEngine;
