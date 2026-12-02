@@ -1,0 +1,14 @@
+{
+  "name": "swift-ios",
+  "detect": ["\\.xcodeproj/", "(^|/)Package\\.swift$", "(^|/)Podfile$", "\\.swift$"],
+  "include": ["**/*Tests/**", "**/*.{plist,entitlements,xcconfig}", "**/Package.swift", "**/Podfile"],
+  "exclude": ["**/*.xcassets/**", "**/*.strings", "**/*.xcstrings", "**/DerivedData/**"],
+  "rules": [
+    { "path": "{**/*Tests/**,**/*Tests.swift,**/*Test.swift}", "file": "tests.md" },
+    {
+      "path": "{**/*.plist,**/*.entitlements,**/*.xcconfig,**/Package.swift,**/Podfile,**/project.pbxproj}",
+      "file": "project-config.md"
+    },
+    { "path": "**/*.{swift,m,mm,h}", "file": "app-code.md" }
+  ]
+}
