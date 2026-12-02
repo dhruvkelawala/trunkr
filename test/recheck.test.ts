@@ -5,7 +5,7 @@ import { findingKey, parseState, renderState, type FindingsState, type StateReco
 import { localTree } from "../src/local-tree.ts";
 import { Pipeline } from "../src/pipeline.ts";
 import type { Finding } from "../src/report.ts";
-import { config, fakeClock, fakeEngine, finding, makeRepo, recordingSink, report, tempDir, verdicts } from "./support.ts";
+import { checkoutChange, config, fakeClock, fakeEngine, finding, makeRepo, recordingSink, report, tempDir, verdicts } from "./support.ts";
 
 const trunkr = 41898282;
 const earlierHead = "e".repeat(40);
@@ -17,7 +17,7 @@ function sinkWith(records: StateRecord[]) {
   return Object.assign(recordingSink(), { earlier: async () => ({ self: trunkr, records }) });
 }
 
-const premise = (answers: ("holds" | "fails")[]) =>
+const premise = (answers: ("holds" | "fails" | "unclear")[]) =>
   JSON.stringify({
     verdicts: answers.map((answer, index) => ({ index, new_in_change: "yes", intended: "no", premise: answer, matters: "yes", reason: "checked" })),
   });
@@ -54,9 +54,10 @@ describe("recheck and findings state", () => {
       },
       verify: (input) => {
         verified.push(input.findings.map(({ title }) => title));
+        expect(input.prompt).not.toMatch(/"(key|status)":/);
         if (input.findings.length === 3) {
           recheckStarted();
-          return premise(["fails", "holds", "holds"]);
+          return premise(["fails", "unclear", "holds"]);
         }
         return verdicts([{}, {}]);
       },
@@ -92,6 +93,26 @@ describe("recheck and findings state", () => {
     expect(summary).toContain("**Confidence 2/5** · 1 high finding open (3 total). Tests not run.\n");
     expect(summary).toContain(`1 new · 2 still open · 1 fixed since \`${earlierHead.slice(0, 12)}\``);
     expect(summary).toContain(`## Fixed\n\n- \`src/app.ts:40\` Limit goes negative: fixed in \`${head.slice(0, 12)}\``);
+  });
+
+  test("a run at the earlier state's head rechecks nothing, and a fixed finding that comes back reopens under its key", async () => {
+    const repo = await changedRepo();
+    await repo.git("commit", "-qam", "change");
+    const change = await checkoutChange(repo);
+    const engine = fakeEngine({ review: report([finding({ title: "Fixed long ago", start_line: 205, end_line: 205 })]) });
+    const sink = sinkWith([{ body: renderState({ ...earlier(), head: change.head }), author: trunkr, editor: null }]);
+
+    await Pipeline.run({ resolve: async () => change, dispose: async () => {} }, config(), engine, sink, fakeClock());
+
+    expect(engine.calls).toEqual(["preflight", "review", "verify"]);
+    const { outcome } = sink.delivered[0]!;
+    expect(outcome.findings.map(({ title, key }) => [title, key])).toEqual([
+      ["Fixed long ago", findingKey(longFixed)],
+      ["Limit goes negative", findingKey(gone)],
+      ["Counter overflows", findingKey(moved)],
+      ["Total is stale", findingKey(stays)],
+    ]);
+    expect(outcome.since).toEqual({ head: change.head, new: 0, stillOpen: 4, fixed: 0 });
   });
 
   test("state that trunkr didn't write, or last edit, is ignored, so nothing is rechecked", async () => {

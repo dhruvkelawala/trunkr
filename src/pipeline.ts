@@ -4,7 +4,7 @@ import { format, type Outcome } from "./format.ts";
 import { loadPolicy } from "./policy.ts";
 import { renderPrompt, renderVerifyPrompt } from "./prompt.ts";
 import { redact } from "./redact.ts";
-import { advance, recheckFixed, score, trustedState, type FindingsState } from "./findings.ts";
+import { advance, recheckFixed, score, trustedState, type FindingsState, type StateFinding } from "./findings.ts";
 import { applyVerdicts, parseReport, parseVerdicts, reportSchema, verdictSchema, type Finding, type Verdict } from "./report.ts";
 import { resolveRules } from "./rules.ts";
 import { select } from "./select.ts";
@@ -68,11 +68,12 @@ async function review(
   const selection = await select(change, policy);
   const rules = await resolveRules(policy, selection);
   const prompt = await renderPrompt(change, selection, rules);
-  const verify = async (findings: Finding[]) =>
-    parseVerdicts(
-      findings,
-      await engine.verify({ prompt: await renderVerifyPrompt(change, rules, findings), findings, schema: verdictSchema, change }, signal),
-    );
+  const verify = async (items: Finding[]) => {
+    // Only the finding itself goes to the model, never trunkr's key or status.
+    const findings = items.map(({ key: _key, status: _status, fixed_in: _fixedIn, ...finding }: Finding & Partial<StateFinding>) => finding);
+    const prompt = await renderVerifyPrompt(change, rules, findings);
+    return parseVerdicts(findings, await engine.verify({ prompt, findings, schema: verdictSchema, change }, signal));
+  };
   // Earlier open findings are rechecked at the new head, in a fresh session beside the review.
   const recheckable = earlier && earlier.head !== change.head ? earlier.findings.filter(({ status }) => status === "open") : [];
   const [report, rechecked] = await Promise.all([
@@ -153,7 +154,7 @@ async function run(source: ChangeSource, config: PipelineConfig, engine: Engine,
       fixed: [],
       since: null,
       score: null,
-      state: earlier,
+      state: earlier as FindingsState | null,
       dropped: 0,
       coverage: null,
       selection: null,

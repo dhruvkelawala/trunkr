@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { findingKey, matchFindings, parseState, renderState, score, trustedState, type FindingsState } from "../src/findings.ts";
+import { advance, findingKey, matchFindings, parseState, renderState, score, trustedState, type FindingsState } from "../src/findings.ts";
 import { finding } from "./support.ts";
 
 const sha = (digit: string) => digit.repeat(40);
@@ -59,6 +59,24 @@ describe("matching new findings to earlier ones", () => {
 
     expect(matched.map(({ finding: { title } }) => title)).toEqual(["Nearer"]);
     expect(fresh.map(({ title }) => title)).toEqual(["Farther", "No lines"]);
+  });
+});
+
+describe("advancing the state", () => {
+  test("gives the same defect reported twice in one file two keys, and the next run matches both", () => {
+    const at = { head: sha("a"), base: sha("b") };
+    const twice = [finding({ start_line: 10, end_line: 10 }), finding({ start_line: 90, end_line: 90 })];
+
+    const first = advance(null, twice, new Set(), at);
+    const keys = first.open.map(({ key }) => key);
+    expect(new Set(keys).size).toBe(2);
+    expect(keys[0]).toBe(findingKey(twice[0]!));
+    const parsed = parseState(renderState(first.state));
+    expect(parsed).toEqual(first.state);
+
+    const second = advance(parsed, twice, new Set(), { ...at, head: sha("c") });
+    expect(second.open.map(({ key }) => key)).toEqual(keys);
+    expect(second.since).toEqual({ head: sha("a"), new: 0, stillOpen: 2, fixed: 0 });
   });
 });
 

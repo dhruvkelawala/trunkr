@@ -102,7 +102,16 @@ export function advance(
   fixedKeys: ReadonlySet<string>,
   at: { head: string; base: string },
 ): { open: KeyedFinding[]; fixed: StateFinding[]; since: Since | null; state: FindingsState } {
-  const { matched, fresh, unmatched } = matchFindings(found, earlier?.findings ?? []);
+  const { matched, fresh: hashed, unmatched } = matchFindings(found, earlier?.findings ?? []);
+  // The same defect reported in two places hashes to one key; later ones get a derived key, so
+  // every key in the state stays unique and the next run matches each by key or by lines.
+  const used = new Set([...matched.map(({ finding }) => finding.key), ...unmatched.map(({ key }) => key)]);
+  const fresh = hashed.map((finding) => {
+    let key = finding.key;
+    for (let n = 2; used.has(key); n += 1) key = createHash("sha256").update(`${finding.key}\0${n}`).digest("hex").slice(0, 12);
+    used.add(key);
+    return { ...finding, key };
+  });
   const open: KeyedFinding[] = [...matched.map(({ finding }) => finding), ...fresh];
   const fixed: StateFinding[] = [];
   const keptFixed: StateFinding[] = [];
