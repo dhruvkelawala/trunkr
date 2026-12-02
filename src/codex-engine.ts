@@ -6,7 +6,6 @@ import { dirname } from "node:path";
 import type { Change } from "./change.ts";
 import { openSession, type LaunchOptions } from "./codex-launch.ts";
 import type { Engine, PassUsage, Preflight } from "./engine.ts";
-import { renderVerifyPrompt } from "./prompt.ts";
 import { parseReport, reportSchema } from "./report.ts";
 
 export type CodexEngineOptions = LaunchOptions & {
@@ -180,12 +179,8 @@ export function codexEngine(options: CodexEngineOptions): Engine {
     },
     review: ({ prompt, schema, change }, signal) =>
       pass("review", { change, prompt: prompt + hostNote("report"), schema, effort: options.effort }, signal),
-    verify: ({ findings, schema, change }, signal) =>
-      pass(
-        "verify",
-        { change, prompt: renderVerifyPrompt(change, findings) + hostNote("list of verdicts"), schema, effort: options.verifyEffort },
-        signal,
-      ),
+    verify: ({ prompt, schema, change }, signal) =>
+      pass("verify", { change, prompt: prompt + hostNote("list of verdicts"), schema, effort: options.verifyEffort }, signal),
     usage: () => [...usage],
   };
 }

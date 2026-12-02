@@ -17,7 +17,7 @@ export interface Engine {
   readonly name: string;
   preflight(signal: AbortSignal): Promise<Preflight>;
   review(input: { prompt: string; schema: object; change: Change }, signal: AbortSignal): Promise<string>;
-  verify(input: { findings: Finding[]; schema: object; change: Change }, signal: AbortSignal): Promise<string>;
+  verify(input: { prompt: string; findings: Finding[]; schema: object; change: Change }, signal: AbortSignal): Promise<string>;
   /** Token usage of every session so far, for engines that report it. */
   usage?(): PassUsage[];
 }

@@ -2,9 +2,9 @@ import { StopReview, type Change, type ChangeSource } from "./change.ts";
 import type { Engine } from "./engine.ts";
 import { format, type Outcome } from "./format.ts";
 import { loadPolicy } from "./policy.ts";
-import { renderPrompt } from "./prompt.ts";
+import { renderPrompt, renderVerifyPrompt } from "./prompt.ts";
 import { redact } from "./redact.ts";
-import { applyVerdicts, parseReport, reportSchema, verdictSchema } from "./report.ts";
+import { applyVerdicts, parseReport, reportSchema, verdictSchema, type Finding } from "./report.ts";
 import { resolveRules } from "./rules.ts";
 import { select } from "./select.ts";
 import type { Sink } from "./terminal-sink.ts";
@@ -53,11 +53,14 @@ async function review(change: Change, engine: Engine, config: PipelineConfig, si
   const policy = await loadPolicy(change);
   const selection = await select(change, policy);
   const rules = await resolveRules(policy, selection);
-  const prompt = renderPrompt(change, selection, rules);
+  const prompt = await renderPrompt(change, selection, rules);
   const report = parseReport(await engine.review({ prompt, schema: reportSchema, change }, signal));
-  const { kept, dropped } = report.findings.length
-    ? applyVerdicts(report.findings, await engine.verify({ findings: report.findings, schema: verdictSchema, change }, signal))
-    : { kept: [], dropped: [] };
+  const verify = async (findings: Finding[]) =>
+    applyVerdicts(
+      findings,
+      await engine.verify({ prompt: await renderVerifyPrompt(change, rules, findings), findings, schema: verdictSchema, change }, signal),
+    );
+  const { kept, dropped } = report.findings.length ? await verify(report.findings) : { kept: [], dropped: [] };
   return {
     status: "complete",
     reason: null,
