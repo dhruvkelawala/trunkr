@@ -1,6 +1,7 @@
 import { StopReview, type Change, type ChangeSource } from "./change.ts";
 import type { Engine } from "./engine.ts";
 import { format, type Outcome } from "./format.ts";
+import { loadPolicy } from "./policy.ts";
 import { renderPrompt } from "./prompt.ts";
 import { redact } from "./redact.ts";
 import { applyVerdicts, parseReport, reportSchema, verdictSchema } from "./report.ts";
@@ -49,8 +50,9 @@ class DeadlineReached extends Error {
 }
 
 async function review(change: Change, engine: Engine, config: PipelineConfig, signal: AbortSignal): Promise<Outcome> {
-  const selection = select(change);
-  const rules = resolveRules(change, selection);
+  const policy = await loadPolicy(change);
+  const selection = await select(change, policy);
+  const rules = resolveRules(policy, selection);
   const prompt = renderPrompt(change, selection, rules);
   const report = parseReport(await engine.review({ prompt, schema: reportSchema, change }, signal));
   const { kept, dropped } = report.findings.length
@@ -66,11 +68,15 @@ async function review(change: Change, engine: Engine, config: PipelineConfig, si
     findings: kept,
     dropped: dropped.length,
     coverage: report.coverage,
+    selection: {
+      selected: selection.selected.map(({ path, status, from }) => ({ path, status, ...(from === undefined ? {} : { from }) })),
+      leftOut: selection.leftOut,
+    },
   };
 }
 
 /**
- * Preflight, snapshot, select, rules, prompt, review, verify, format, sink. Every failure
+ * Preflight, snapshot, policy, select, rules, prompt, review, verify, format, sink. Every failure
  * becomes a redacted warning, a best-effort failed record in the sink, and exit code 0.
  */
 async function run(source: ChangeSource, config: PipelineConfig, engine: Engine, sink: Sink, clock: Clock): Promise<RunResult> {
@@ -112,6 +118,7 @@ async function run(source: ChangeSource, config: PipelineConfig, engine: Engine,
       findings: [],
       dropped: 0,
       coverage: null,
+      selection: null,
     };
   } finally {
     work.abort();

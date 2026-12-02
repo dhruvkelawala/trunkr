@@ -147,17 +147,23 @@ export function localTree({ repo, runDir }: { repo: string; runDir: string }): C
   }
 
   async function changedPaths(from: string, to: string): Promise<ChangedPath[]> {
-    const statuses = nulSeparated(await gitBytes(["diff-tree", "-r", "-z", "--no-renames", "--name-status", from, to], { cwd: runDir, env }));
+    const diff = (format: string) => gitBytes(["diff-tree", "-r", "-z", "-M", format, from, to], { cwd: runDir, env });
     const counts = new Map<string, [number | null, number | null]>();
-    for (const line of nulSeparated(await gitBytes(["diff-tree", "-r", "-z", "--no-renames", "--numstat", from, to], { cwd: runDir, env }))) {
-      const [added = "-", removed = "-", path = ""] = line.split("\t");
-      counts.set(path, [added === "-" ? null : Number(added), removed === "-" ? null : Number(removed)]);
+    const numstat = nulSeparated(await diff("--numstat"));
+    for (let index = 0; index < numstat.length; index++) {
+      const [added = "-", removed = "-", path = ""] = (numstat[index] as string).split("\t");
+      // A rename's line is "added<TAB>removed<TAB>", then its old and new paths.
+      const key = path === "" ? (numstat[(index += 2)] as string) : path;
+      counts.set(key, [added === "-" ? null : Number(added), removed === "-" ? null : Number(removed)]);
     }
+    const statuses = nulSeparated(await diff("--name-status"));
     const paths: ChangedPath[] = [];
-    for (let index = 0; index + 1 < statuses.length; index += 2) {
-      const path = statuses[index + 1] as string;
+    for (let index = 0; index < statuses.length; ) {
+      const status = (statuses[index++] as string)[0] as ChangedPath["status"];
+      const renamedFrom = status === "R" ? (statuses[index++] as string) : undefined;
+      const path = statuses[index++] as string;
       const [added, removed] = counts.get(path) ?? [null, null];
-      paths.push({ path, status: statuses[index] as ChangedPath["status"], added, removed });
+      paths.push({ path, status, added, removed, ...(renamedFrom === undefined ? {} : { from: renamedFrom }) });
     }
     return paths;
   }

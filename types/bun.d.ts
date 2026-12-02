@@ -38,6 +38,7 @@ declare const Bun: {
   YAML: { parse(text: string): unknown };
   Glob: new (pattern: string) => {
     scan(options: { cwd: string; onlyFiles?: boolean }): AsyncIterable<string>;
+    match(path: string): boolean;
   };
 };
 
