@@ -9,8 +9,8 @@ import { terminalSink } from "./terminal-sink.ts";
 
 const usage = `usage: ${displayName} review [--saved-report <dir>] [--out <dir>]
 
-Reviews origin/main..HEAD plus your tracked edits, prints the findings and
-writes report.json and summary.md. Always exits 0 once the review starts.
+Reviews origin/main..HEAD plus your staged, unstaged and untracked work, prints
+the findings and writes report.json and summary.md. Always exits 0 once the review starts.
 `;
 
 const deadlineMs = 55 * 60_000;
