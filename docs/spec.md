@@ -1,6 +1,6 @@
 # trunkr spec
 
-Status: revision 5, 2026-12-02. The council ran four rounds (the usual three plus one Dhruv asked for), and all five members failed revisions 1 to 4. Revision 5 takes in every blocking finding from round 4, but no council round has reviewed it yet. See "Council revision" at the end. Not yet published to an issue tracker, because the repo has no remote yet.
+Status: revision 5, 2026-12-02. The council ran four rounds (the usual three plus one Dhruv asked for), and all five members failed revisions 1 to 4. Revision 5 takes in every blocking finding from round 4, but no council round has reviewed it yet. See "Council revision" at the end. On 2026-12-02 Dhruv chose to start M0 and M1 on omatron without a fifth round, and settled the open gate decisions (see "Decisions settled" in Further Notes).
 
 ## Terms
 
@@ -487,7 +487,7 @@ trunkr is an open-source (Apache-2.0), advisory-only AI code reviewer. It treats
     - extra = real trunkr findings with no Codex match on that PR, as the mean over the two runs
     - noise rate = findings labelled not real ÷ all findings, per tool, pooled over both runs for trunkr. A tool with zero findings has noise rate 0, and the report gives the counts.
     - "Acted on" (the line changed later) is reported as context only and plays no part in the pass rule.
-  - **Pass:** caught ≥ 0.80, extra ≥ 1, and trunkr's noise rate ≤ Codex's. If fewer than 10 Codex findings in the deciding cohort are labelled real, the gate reports "inconclusive" and Dhruv decides. About 10 PRs that Codex didn't review are replayed and reported separately, outside the pass rule.
+  - **Pass:** caught ≥ 0.80, extra ≥ 1, and trunkr's noise rate ≤ Codex's. If fewer than 10 Codex findings in the deciding cohort are labelled real, the gate reports "inconclusive" with all the numbers above, and Dhruv decides go or no-go from those numbers. There is no automatic default either way. About 10 PRs that Codex didn't review are replayed and reported separately, outside the pass rule.
 - **Selector gate (M1).**
   - **Corpus:** frozen snapshots (SHAs) of the last 100 PRs of visaroy and lore and of while-you-were-out's recent push ranges.
   - **OCR setup:** a pinned OCR release binary with `OCR_HOME` set to a fresh, empty directory at an absolute path (an empty string falls back to `~/.opencodereview`) and a controlled checkout with no `.opencodereview`. It is given the same `rule.json` that trunkr's packs produce at each snapshot's policy commit, runs `ocr delegate preview` (range mode, no token ceiling) and `ocr delegate rule`, and both commands and their inputs are recorded in the manifest.
@@ -498,7 +498,7 @@ trunkr is an open-source (Apache-2.0), advisory-only AI code reviewer. It treats
       - "setup and policy paths are always selected" (OCR drops `.gitignore`)
     - zero secret-path inclusions
     - zero rule mismatches outside the approved list
-  - **Fixtures, a decision for Dhruv.** OCR's default `**/fixtures/**` exclusion would drop a fixture file Codex commented on in visaroy. trunkr's default is to keep fixtures, and that is listed as a deviation until Dhruv decides.
+  - **Fixtures (decided: keep).** OCR's default `**/fixtures/**` exclusion would drop a fixture file Codex commented on in visaroy. trunkr keeps fixtures. This is an approved deviation: reason "fixture files carry real review findings", expected outcome "fixture paths selected by trunkr and not by OCR".
   - **Fallback:** if the gate isn't passed before M2, trunkr uses the OCR-on-synthetic-commit fallback, with Dhruv's OK.
 
 ## Out of Scope
@@ -529,6 +529,12 @@ trunkr is an open-source (Apache-2.0), advisory-only AI code reviewer. It treats
   - **M4:** evidence part 1, mutation testing on changed lines.
   - **M5:** evidence part 2, property and differential tests.
   - **Later:** stack-aware review, the trunk rule pack, going public.
+- **Decisions settled** (Dhruv, 2026-12-02):
+  - Next step: start M0 and M1 on omatron; no fifth council round first.
+  - Go/no-go pass mark: caught ≥ 0.80, unchanged.
+  - An "inconclusive" Codex gate: Dhruv decides from the reported numbers.
+  - Fixtures: kept, as an approved selector deviation.
+  - Repo: private `dhruvkelawala/trunkr`. Making it public still needs his OK.
 - **Facts this spec relies on**, each checked on 2026-12-01/02:
   - Codex CLI accepts only `wire_api = "responses"` (openai/codex#41816, discussion #7782).
   - `resolveReviewThread` needs Contents: write (github/gh-aw#35726).
