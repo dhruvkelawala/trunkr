@@ -31,6 +31,8 @@ export type TrunkrSide = {
   /** Changed paths the head's root `.gitignore` ignores. OCR reads only that file, from the head. */
   ignoredByHeadRoot: Set<string>;
   rules: Map<string, Pick<NamedRule, "name" | "text">>;
+  /** The policy's rules in first-match order, so a deviation can replay how each side matched. */
+  ruleOrder: readonly Pick<NamedRule, "name" | "path">[];
 };
 
 export type Direction = "trunkr only" | "OCR only";
@@ -43,8 +45,13 @@ export type Deviation = {
   /** True when this deviation explains a selection difference. */
   selection(file: FileView, direction: Direction): boolean;
   /** True when this deviation explains a rule mismatch on a file both selected. */
-  rule(file: FileView, trunkrRule: string): boolean;
+  rule(file: FileView, trunkrRule: string, ocrRule: string, ruleOrder: readonly Pick<NamedRule, "name" | "path">[]): boolean;
 };
+
+/** The first rule whose pattern matches `path`, matched as trunkr does or, with `ignoreCase`, as OCR does. */
+function firstRule(ruleOrder: readonly Pick<NamedRule, "name" | "path">[], path: string, ignoreCase: boolean): string | undefined {
+  return ruleOrder.find((rule) => anyGlob([rule.path], { ignoreCase })(path))?.name;
+}
 
 type FileView = { path: string; from?: string; trunkrReason?: string; ocrReason?: string; ignoredByHeadRoot: boolean };
 
@@ -84,6 +91,14 @@ export const approvedDeviations: readonly Deviation[] = [
     expectedOutcome: "those paths are left out by trunkr and may be selected by OCR",
     selection: (file, direction) => direction === "OCR only" && file.trunkrReason === "secret path",
     rule: () => false,
+  },
+  {
+    id: "rule-patterns-ignore-case",
+    reason: "trunkr matches rule patterns with their case, as written; OCR lowercases path and pattern, so swift-ios's **/*Tests/** also claims lowercase tests/ folders of other stacks",
+    expectedOutcome: "files where trunkr's case-sensitive first match differs from OCR's, and matching without case gives exactly OCR's rule",
+    selection: () => false,
+    rule: (file, trunkrRule, ocrRule, ruleOrder) =>
+      firstRule(ruleOrder, file.path, false) === trunkrRule && firstRule(ruleOrder, file.path, true) === ocrRule,
   },
 ];
 
@@ -127,7 +142,7 @@ export function compare(input: { changed: ChangedPath[]; trunkr: TrunkrSide; ocr
       if (mine && theirs === mine.text.trim()) continue;
       const trunkrRule = mine?.name ?? "no rule";
       const ocrName = theirs === undefined ? "no rule" : (ruleNames.get(theirs) ?? "an unknown rule");
-      const deviation = approvedDeviations.find((candidate) => candidate.rule(file, trunkrRule))?.id ?? null;
+      const deviation = approvedDeviations.find((candidate) => candidate.rule(file, trunkrRule, ocrName, trunkr.ruleOrder))?.id ?? null;
       ruleMismatches.push({ path, trunkrRule, ocrRule: ocrName, deviation, category: `${trunkrRule} vs ${ocrName}` });
       continue;
     }
@@ -200,6 +215,7 @@ async function trunkrSide(snapshot: GateSnapshot, store: string): Promise<{ chan
       leftOut: new Map(selection.leftOut.map(({ path, reason }) => [path, reason])),
       ignoredByHeadRoot: await ignoredByRootGitignore(store, snapshot.head, present),
       rules: rules.perFile,
+      ruleOrder: policy.rules,
     },
   };
 }

@@ -207,6 +207,7 @@ describe("the selector gate", () => {
         leftOut: new Map(),
         ignoredByHeadRoot: new Set(),
         rules: new Map([[".env", { name: anyFile, text: "any" }]]),
+        ruleOrder: [],
       },
       ocr: { preview: { mode: "range", reviewable_files: [{ path: ".env", status: "added" }], excluded_files: [] }, rules: { groups: [{ pattern: "**", files: [".env"], rule: "any" }] } },
       ruleNames: new Map([["any", anyFile]]),
@@ -217,8 +218,27 @@ describe("the selector gate", () => {
     expect([summary.pass, summary.secretInclusions]).toEqual([false, 1]);
   });
 
+  test("approves a rule that OCR picks only because it matches rule patterns regardless of case, and nothing else", async () => {
+    const config = JSON.stringify({ stacks: ["swift-ios", "typescript"] });
+    const repo = await makeRepo({ "web/tests/a.test.ts": "export {};\n", "web/src/b.ts": "export {};\n", ".trunkr/config.json": config, "package.json": "{}\n" });
+    await repo.write("web/tests/a.test.ts", "export const a = 1;\n");
+    await repo.write("web/src/b.ts", "export const b = 1;\n");
+
+    // OCR lowercases paths and patterns, so swift-ios's **/*Tests/** catches the lowercase tests/ folder first.
+    const { summary, result } = await gate(repo, {
+      reviewable: ["web/src/b.ts", "web/tests/a.test.ts"],
+      rules: { "web/tests/a.test.ts": "swift-ios/tests", "web/src/b.ts": "swift-ios/tests" },
+    });
+
+    expect(compared(result).ruleMismatches.map(({ path, trunkrRule, ocrRule, deviation }) => [path, trunkrRule, ocrRule, deviation])).toEqual([
+      ["web/src/b.ts", "typescript/source", "swift-ios/tests", null],
+      ["web/tests/a.test.ts", "typescript/tests", "swift-ios/tests", "rule-patterns-ignore-case"],
+    ]);
+    expect(summary.pass).toBe(false);
+  });
+
   test("lists each approved deviation with a reason and an expected outcome", () => {
-    expect(approvedDeviations.map(({ id }) => id)).toEqual(["setup-paths", "fixtures-kept", "policy-from-base", "secret-table-wider"]);
+    expect(approvedDeviations.map(({ id }) => id)).toEqual(["setup-paths", "fixtures-kept", "policy-from-base", "secret-table-wider", "rule-patterns-ignore-case"]);
     expect(approvedDeviations.find(({ id }) => id === "fixtures-kept")?.reason).toBe("fixture files carry real review findings");
     for (const deviation of approvedDeviations) {
       expect(deviation.reason.length).toBeGreaterThan(0);
