@@ -24,6 +24,8 @@ describe("the selector", () => {
     await repo.git("add", "-f", "src/data.ts", ".env", "legacy/thing.ts", "notes.txt", "node_modules/pkg/index.js", "generated/out.ts");
     await repo.git("rm", "-q", "src/old.ts");
     await repo.git("mv", "src/moved.ts", "src/renamed.ts");
+    // LocalTree never snapshots an uncommitted secret; committed, .env reaches the selector.
+    await repo.git("commit", "-q", "-a", "-m", "work");
 
     const { result, prompt, outcome, summary } = await reviewLocal(repo);
 
@@ -87,6 +89,7 @@ describe("setup and policy paths", () => {
     await repo.git("rm", "-q", "tools/deploy.yml");
     await repo.write(".github/workflows/deploy.yml", "x: 1\n");
     await repo.git("add", "-f", "-A");
+    await repo.git("commit", "-q", "-m", "work");
 
     const { prompt, outcome } = await reviewLocal(repo);
 
@@ -141,6 +144,7 @@ describe("renames across a secret path", () => {
     const repo = await makeRepo({ ".env": secret, "src/key.ts": key, "src/app.ts": "export const a = 1;\n" });
     await repo.git("mv", ".env", "config.ts");
     await repo.git("mv", "src/key.ts", "src/id_rsa");
+    await repo.git("commit", "-q", "-m", "work");
 
     const { outcome } = await reviewLocal(repo);
 
@@ -151,6 +155,19 @@ describe("renames across a secret path", () => {
         { path: "src/id_rsa", from: "src/key.ts", reason: "secret path" },
       ],
     });
+  });
+});
+
+describe("an uncommitted rename of a secret path", () => {
+  test("is left out as a secret path, and the secret never reaches the prompt", async () => {
+    const secret = Array.from({ length: 10 }, (_, i) => `TOKEN_${i}=dummy-${i}\n`).join("");
+    const repo = await makeRepo({ ".env": secret, "src/app.ts": "export const a = 1;\n" });
+    await repo.git("mv", ".env", "config.ts");
+
+    const { prompt, outcome } = await reviewLocal(repo);
+
+    expect(outcome.selection).toEqual({ selected: [], leftOut: [{ path: "config.ts", from: ".env", reason: "secret path" }] });
+    expect(prompt).not.toContain("dummy-");
   });
 });
 
