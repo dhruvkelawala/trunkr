@@ -76,4 +76,31 @@ describe("trunkr replay", () => {
       github.stop();
     }
   });
+
+  test("runs outside any git repository and never runs git in the caller's directory", async () => {
+    const github = await localGitHub();
+    const caller = await tempDir();
+    const tools = await tempDir();
+    const log = `${tools}/git-cwd.log`;
+    const realGit = (await run(["sh", "-c", "command -v git"], { cwd: caller })).stdout.trim();
+    await Bun.write(`${tools}/git`, `#!/bin/sh\npwd >> ${JSON.stringify(log)}\nexec ${JSON.stringify(realGit)} "$@"\n`);
+    await run(["chmod", "+x", `${tools}/git`], { cwd: tools });
+    const out = await tempDir();
+    try {
+      const { code, stderr } = await run(
+        [`${trunkrHome}/bin/trunkr`, "replay", "octo/app", "7", "--head", github.remote.head, "--saved-report", await savedReview(), "--out", out],
+        { cwd: caller, env: { ...github.env, PATH: `${tools}:${testEnv.PATH}` }, allowFailure: true },
+      );
+
+      expect(stderr).toBe("");
+      expect(code).toBe(0);
+      expect(JSON.parse(await Bun.file(`${out}/report.json`).text()).status).toBe("complete");
+      const dirs = (await Bun.file(log).text()).trim().split("\n");
+      expect(dirs.length).toBeGreaterThan(0);
+      expect(dirs).not.toContain(caller);
+    } finally {
+      github.stop();
+    }
+  });
 });
+
