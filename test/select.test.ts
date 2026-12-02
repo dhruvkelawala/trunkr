@@ -133,3 +133,23 @@ describe("fixtures", () => {
     expect(outcome.selection?.selected.map(({ path }) => path)).toEqual(["lib/fixtures/build.ts", "src/fixtures/payload.json"]);
   });
 });
+
+describe("renames across a secret path", () => {
+  test("are left out as secret paths in both directions", async () => {
+    const secret = Array.from({ length: 10 }, (_, i) => `TOKEN_${i}=dummy-${i}\n`).join("");
+    const key = Array.from({ length: 10 }, (_, i) => `export const k${i} = ${i};\n`).join("");
+    const repo = await makeRepo({ ".env": secret, "src/key.ts": key, "src/app.ts": "export const a = 1;\n" });
+    await repo.git("mv", ".env", "config.ts");
+    await repo.git("mv", "src/key.ts", "src/id_rsa");
+
+    const { outcome } = await reviewLocal(repo);
+
+    expect(outcome.selection).toEqual({
+      selected: [],
+      leftOut: [
+        { path: "config.ts", from: ".env", reason: "secret path" },
+        { path: "src/id_rsa", from: "src/key.ts", reason: "secret path" },
+      ],
+    });
+  });
+});
