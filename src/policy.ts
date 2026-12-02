@@ -66,7 +66,7 @@ function parseConfig(text: string, where: string): RepoConfig {
 /** Reads the policy commit's config, context, `.gitignore` files and tracked paths, and assembles its rules. Nothing comes from the head or the working tree. */
 export async function loadPolicy(change: Change): Promise<Policy> {
   const commit = change.policyCommit;
-  const options = { cwd: change.git.GIT_DIR, env: { GIT_DIR: change.git.GIT_DIR } };
+  const options = { cwd: change.git.GIT_DIR, env: { GIT_DIR: change.git.GIT_DIR, GIT_ATTR_SOURCE: change.git.GIT_ATTR_SOURCE } };
   const tree: TreeEntry[] = new TextDecoder()
     .decode(await gitBytes(["ls-tree", "-r", "-z", "--full-tree", commit], options))
     .split("\0")

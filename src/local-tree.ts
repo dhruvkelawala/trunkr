@@ -1,7 +1,7 @@
 import { constants } from "node:fs";
 import { lstat, mkdir, open, readdir, readlink, rm, type Stats } from "node:fs/promises";
 import { StopReview, type Change, type ChangedPath, type ChangeSource } from "./change.ts";
-import { git, gitBytes } from "./git.ts";
+import { git, gitBytes, requireAttrSource } from "./git.ts";
 import { loadIgnores, type Ignores } from "./ignores.ts";
 import { isSecretPath } from "./secret-paths.ts";
 
@@ -146,8 +146,9 @@ export function localTree({ repo, runDir }: { repo: string; runDir: string }): C
     });
   }
 
-  async function changedPaths(from: string, to: string): Promise<ChangedPath[]> {
-    const diff = (format: string) => gitBytes(["diff-tree", "-r", "-z", "-M", format, from, to], { cwd: runDir, env });
+  async function changedPaths(from: string, to: string, policy: string): Promise<ChangedPath[]> {
+    const diff = (format: string) =>
+      gitBytes(["diff-tree", "-r", "-z", "-M", format, from, to], { cwd: runDir, env: { ...env, GIT_ATTR_SOURCE: policy } });
     const counts = new Map<string, [number | null, number | null]>();
     const numstat = nulSeparated(await diff("--numstat"));
     for (let index = 0; index < numstat.length; index++) {
@@ -175,6 +176,8 @@ export function localTree({ repo, runDir }: { repo: string; runDir: string }): C
     await mkdir(runDir, { recursive: true });
     await git(["init", "-q", "--bare", "--initial-branch=trunkr", privateDir], { cwd: runDir });
     await inPrivate(["config", "core.hooksPath", "/dev/null"]);
+    stillWanted();
+    await requireAttrSource({ cwd: runDir, env: { ...env, ...snapshotIdentity } });
     try {
       await inPrivate(["fetch", "-q", "--no-tags", repo, "+HEAD:refs/trunkr/head", "+refs/remotes/origin/main:refs/trunkr/base"]);
     } catch (error) {
@@ -198,9 +201,9 @@ export function localTree({ repo, runDir }: { repo: string; runDir: string }): C
       base,
       head: snapshot,
       mergeBase,
-      paths: await changedPaths(mergeBase, snapshot),
+      paths: await changedPaths(mergeBase, snapshot, base),
       text: { body: "", origin: "unavailable" },
-      git: { GIT_DIR: privateDir, GIT_INDEX_FILE: indexFile, GIT_WORK_TREE: repo },
+      git: { GIT_DIR: privateDir, GIT_ATTR_SOURCE: base, GIT_INDEX_FILE: indexFile, GIT_WORK_TREE: repo },
     };
   }
 
