@@ -231,6 +231,41 @@ describe("LocalTree", () => {
     }
   });
 
+  test("never writes outside the run directory for a .gitignore path with .. in origin/main", async () => {
+    const repo = await makeRepo();
+    const hashTree = async (entries: [string, string, string][]) => {
+      const parts: Uint8Array[] = [];
+      for (const [mode, name, id] of entries) {
+        parts.push(new TextEncoder().encode(`${mode} ${name}\0`), Uint8Array.from(id.match(/../g)!.map((byte) => parseInt(byte, 16))));
+      }
+      const child = Bun.spawn(["git", "hash-object", "-w", "-t", "tree", "--literally", "--stdin"], {
+        cwd: repo.dir, env: testEnv, stdin: new Blob(parts), stdout: "pipe",
+      });
+      return (await new Response(child.stdout).text()).trim();
+    };
+    const victim = `trunkr-victim-${crypto.randomUUID()}`;
+    const blob = (await run(["git", "hash-object", "-w", "--stdin"], { cwd: repo.dir, input: "*\n" })).stdout.trim();
+    let tree = await hashTree([["100644", ".gitignore", blob]]);
+    tree = await hashTree([["40000", victim, tree]]);
+    for (let depth = 0; depth < 2; depth++) tree = await hashTree([["40000", "..", tree]]);
+    const appTree = (await repo.git("rev-parse", "HEAD:src")).trim();
+    const root = await hashTree([["40000", "..", tree], ["40000", "src", appTree]].sort(([, a], [, b]) => (a < b ? -1 : 1)) as [string, string, string][]);
+    const commit = (await repo.git("commit-tree", root, "-p", "HEAD", "-m", "malformed")).trim();
+    await repo.git("update-ref", "refs/remotes/origin/main", commit);
+    await repo.write("src/extra.ts", "extra\n");
+
+    const runDir = await tempDir();
+    const result = await Pipeline.run(localTree({ repo: repo.dir, runDir }), config(), fakeEngine({}), recordingSink(), fakeClock());
+
+    const escaped = `${runDir}/../${victim}`;
+    try {
+      expect(result.warning).toBe(null);
+      expect(await Bun.file(`${escaped}/.gitignore`).exists()).toBe(false);
+    } finally {
+      await rm(escaped, { recursive: true, force: true });
+    }
+  });
+
   test("keeps untracked names with spaces, newlines, accents and leading dashes exactly", async () => {
     const repo = await makeRepo();
     const names = ["with space.ts", "new\nline.ts", "café.ts", "-dash.ts", "dir with space/-inner.ts"];
