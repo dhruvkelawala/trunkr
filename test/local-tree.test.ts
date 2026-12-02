@@ -217,9 +217,11 @@ describe("LocalTree", () => {
   test("skips untracked folders and files it can't read, as git does, and reviews the rest", async () => {
     const repo = await makeRepo();
     await repo.write("volume/data.ts", "data\n");
+    await repo.write("listable/data.ts", "data\n");
     await repo.write("locked.ts", "locked\n");
     await repo.write("open.ts", "open\n");
     await run(["chmod", "000", "volume", "locked.ts"], { cwd: repo.dir });
+    await run(["chmod", "444", "listable"], { cwd: repo.dir });
 
     try {
       const { result } = await reviewSeeing(repo.dir, async (_git, change) => {
@@ -227,7 +229,7 @@ describe("LocalTree", () => {
       });
       expect(result.status).toBe("complete");
     } finally {
-      await run(["chmod", "755", "volume", "locked.ts"], { cwd: repo.dir });
+      await run(["chmod", "755", "volume", "locked.ts", "listable"], { cwd: repo.dir });
     }
   });
 

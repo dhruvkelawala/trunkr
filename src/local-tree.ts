@@ -112,7 +112,7 @@ export function localTree({ repo, runDir }: { repo: string; runDir: string }): C
       stillWanted();
       const found: { path: string; stats: Stats }[] = [];
       for (const path of level) {
-        const stats = await lstatInRepo(path);
+        const stats = await unlessUnreadable(lstatInRepo(path));
         if (stats && !isSecretPath(path)) found.push({ path, stats });
       }
       const ignored = await ignores.ignored(found.map(({ path, stats }) => (stats.isDirectory() ? `${path}/` : path)));
