@@ -104,6 +104,7 @@ declare module "node:fs/promises" {
   export function symlink(target: string, path: string): Promise<void>;
   export function rm(path: string, options: { recursive?: true; force: true }): Promise<void>;
   export function symlink(target: string, path: string): Promise<void>;
+  export function chmod(path: string, mode: number): Promise<void>;
 }
 
 declare module "node:path" {

@@ -21,6 +21,7 @@ declare module "bun:test" {
 declare namespace Bun {
   interface BunFile {
     text(): Promise<string>;
+    bytes(): Promise<Uint8Array>;
     exists(): Promise<boolean>;
   }
 }
@@ -51,6 +52,7 @@ declare const Bun: {
     fetch(request: Request): Promise<Response> | Response;
   }): { readonly port: number; stop(): void };
   YAML: { parse(text: string): unknown };
+  CryptoHasher: new (algorithm: "sha256") => { update(data: string | Uint8Array): { digest(encoding: "hex"): string } };
   Glob: new (pattern: string) => {
     scan(options: { cwd: string; onlyFiles?: boolean }): AsyncIterable<string>;
     match(path: string): boolean;
