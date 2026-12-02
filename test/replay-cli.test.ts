@@ -103,28 +103,37 @@ describe("trunkr replay", () => {
     }
   });
 
-  test("asks the gh CLI for the token of the host it replays from, not gh's default host", async () => {
+  test("asks the gh CLI for the token of the host the API calls go to, and refuses a server on another host", async () => {
     const github = await localGitHub();
     const tools = await tempDir();
+    const ghLog = `${tools}/gh.log`;
     await Bun.write(
       `${tools}/gh`,
-      `#!/bin/sh\nif [ "$*" = "auth token --hostname github.com" ]; then echo ${token}; else echo ghp_enterprise_default_host; fi\n`,
+      `#!/bin/sh\necho "$*" >> ${JSON.stringify(ghLog)}\nif [ "$*" = "auth token --hostname localhost" ]; then echo ${token}; else echo ghp_other_host; fi\n`,
     );
     await run(["chmod", "+x", `${tools}/gh`], { cwd: tools });
     const { GITHUB_TOKEN: _unused, ...env } = github.env;
-    const out = await tempDir();
-    try {
-      const { code } = await run(
+    const replayWith = async (extra: Record<string, string>) => {
+      const out = await tempDir();
+      return run(
         [`${trunkrHome}/bin/trunkr`, "replay", "octo/app", "7", "--head", github.remote.head, "--saved-report", await savedReview(), "--out", out],
-        { cwd: out, env: { ...env, GH_HOST: "ghe.example", PATH: `${tools}:${testEnv.PATH}` }, allowFailure: true },
+        { cwd: out, env: { ...env, GH_HOST: "ghe.example", PATH: `${tools}:${testEnv.PATH}`, ...extra }, allowFailure: true },
       );
-
-      expect(code).toBe(0);
+    };
+    try {
+      const sameHost = await replayWith({});
+      expect(sameHost.code).toBe(0);
       expect(github.requests.map((request) => request.authorization)).toContain(`Bearer ${token}`);
-      expect(github.requests.map((request) => request.authorization)).not.toContain("Bearer ghp_enterprise_default_host");
+      expect(github.requests.map((request) => request.authorization)).not.toContain("Bearer ghp_other_host");
+
+      const seen = github.requests.length;
+      const split = await replayWith({ GITHUB_SERVER_URL: "https://ghe.example" });
+      expect(split.code).toBe(2);
+      expect(split.stderr).toContain("GITHUB_API_URL and GITHUB_SERVER_URL name different hosts");
+      expect(github.requests.length).toBe(seen);
+      expect((await Bun.file(ghLog).text()).trim().split("\n")).toEqual(["auth token --hostname localhost"]);
     } finally {
       github.stop();
     }
   });
 });
-

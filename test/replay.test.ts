@@ -237,7 +237,7 @@ describe("replay", () => {
     };
     const forges = [
       fakeForge({ remote: remote.dir, pull: remote.pull, hang: true }),
-      fakeForge({ remote: "ext::sleep 30", pull: remote.pull, history: remote.history, env: hungFetch }),
+      fakeForge({ remote: "ext::sleep 3", pull: remote.pull, history: remote.history, env: hungFetch }),
     ];
     for (const forge of forges) {
       const runDir = await tempDir();
