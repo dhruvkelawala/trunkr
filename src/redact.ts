@@ -12,7 +12,8 @@ function base64(bytes: Uint8Array): string {
  */
 function encodedForms(secret: string): string[] {
   const bytes = new TextEncoder().encode(secret);
-  const forms = new Set<string>();
+  const whole = base64(bytes);
+  const forms = new Set<string>([whole, whole.replaceAll("+", "-").replaceAll("/", "_")]);
   for (let offset = 0; offset < 3; offset += 1) {
     const padded = new Uint8Array(offset + bytes.length);
     padded.set(bytes, offset);
@@ -25,7 +26,7 @@ function encodedForms(secret: string): string[] {
       forms.add(core.replaceAll("+", "-").replaceAll("/", "_"));
     }
   }
-  return [...forms];
+  return [...forms].sort((a, b) => b.length - a.length);
 }
 
 /** One line, secrets removed raw and base64-encoded, at most 300 characters. */
