@@ -7,6 +7,22 @@ export type ChangedPath = {
   removed: number | null;
 };
 
+export type Provenance = "exact" | "inferred" | "unavailable";
+
+/** A value and where it came from. `how` names the source, or why the value is unavailable. */
+export type Sourced<T> = { value: T | null; provenance: Provenance; how: string };
+
+/** A replayed PR as it was at `at`: each input with its provenance. */
+export type Snapshot = {
+  repo: Sourced<string>;
+  pr: Sourced<number>;
+  at: Sourced<string>;
+  head: Sourced<string>;
+  base: Sourced<string>;
+  title: Sourced<string>;
+  body: Sourced<string>;
+};
+
 /** What the pipeline reviews: real commits plus the git environment that can read them. */
 export type Change = {
   repo: string;
@@ -15,9 +31,11 @@ export type Change = {
   head: string;
   mergeBase: string;
   paths: ChangedPath[];
-  text: { body: string; origin: "exact" | "inferred" | "unavailable" };
+  text: { body: string; origin: Provenance };
   /** The environment git needs to read this change, for trunkr and for an engine to hand its sandbox. `GIT_ATTR_SOURCE` is the policy commit. */
   git: { GIT_DIR: string; GIT_ATTR_SOURCE: string; GIT_INDEX_FILE?: string; GIT_WORK_TREE?: string };
+  /** Present for a replay. */
+  snapshot?: Snapshot;
 };
 
 export interface ChangeSource {

@@ -1,5 +1,5 @@
 import { displayName } from "./brand.ts";
-import type { ChangedPath } from "./change.ts";
+import type { ChangedPath, Snapshot, Sourced } from "./change.ts";
 import type { Finding, Report } from "./report.ts";
 import type { LeftOut } from "./select.ts";
 
@@ -15,6 +15,8 @@ export type Outcome = {
   coverage: Report["coverage"] | null;
   /** Which changed files were reviewed, and why each other one was left out. Null when no selection ran. */
   selection: { selected: Pick<ChangedPath, "path" | "status" | "from">[]; leftOut: LeftOut[] } | null;
+  /** Where a replay's inputs came from; null for other sources. */
+  snapshot: Snapshot | null;
 };
 
 /** What every sink receives: the outcome as data, and the summary people read. */
@@ -29,6 +31,30 @@ export function location(finding: Finding): string {
   if (finding.start_line === undefined) return finding.path;
   const end = finding.end_line !== undefined && finding.end_line !== finding.start_line ? `-${finding.end_line}` : "";
   return `${finding.path}:${finding.start_line}${end}`;
+}
+
+/** `- Base: `abc` (inferred: how)`, or `- Description: exact (how)` when the value isn't shown. */
+function sourced<T>(label: string, field: Sourced<T>, show: (value: T) => string | null): string {
+  const shown = field.value === null ? null : show(field.value);
+  return shown === null
+    ? `- ${label}: ${field.provenance} (${field.how})`
+    : `- ${label}: ${shown} (${field.provenance}: ${field.how})`;
+}
+
+function snapshotLines(snapshot: Snapshot): string[] {
+  const commit = (sha: string) => `\`${sha.slice(0, 12)}\``;
+  return [
+    "## Snapshot",
+    "",
+    sourced("Repo", snapshot.repo, (repo) => repo),
+    sourced("PR", snapshot.pr, (pr) => `#${pr}`),
+    sourced("At", snapshot.at, (at) => at),
+    sourced("Head", snapshot.head, commit),
+    sourced("Base", snapshot.base, commit),
+    sourced("Title", snapshot.title, () => null),
+    sourced("Description", snapshot.body, () => null),
+    "",
+  ];
 }
 
 export function format(outcome: Outcome): Formatted {
@@ -67,5 +93,6 @@ export function format(outcome: Outcome): Formatted {
       for (const file of leftOut) lines.push(`- \`${quotePath(file.path)}\`: ${file.reason}${file.from === undefined ? "" : ` (renamed from \`${quotePath(file.from)}\`)`}`);
     }
   }
+  if (outcome.snapshot) lines.push("", ...snapshotLines(outcome.snapshot));
   return { outcome, summary: `${lines.join("\n").trimEnd()}\n` };
 }

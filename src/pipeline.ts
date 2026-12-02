@@ -72,6 +72,7 @@ async function review(change: Change, engine: Engine, config: PipelineConfig, si
       selected: selection.selected.map(({ path, status, from }) => ({ path, status, ...(from === undefined ? {} : { from }) })),
       leftOut: selection.leftOut,
     },
+    snapshot: change.snapshot ?? null,
   };
 }
 
@@ -119,6 +120,7 @@ async function run(source: ChangeSource, config: PipelineConfig, engine: Engine,
       dropped: 0,
       coverage: null,
       selection: null,
+      snapshot: (change as Change | null)?.snapshot ?? null,
     };
   } finally {
     work.abort();

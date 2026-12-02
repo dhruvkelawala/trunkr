@@ -72,6 +72,7 @@ declare module "node:fs/promises" {
     isFile(): boolean;
   }
   export function lstat(path: string): Promise<Stats>;
+  export function readdir(path: string): Promise<string[]>;
   export function readdir(path: string, options: { recursive: true; withFileTypes: true }): Promise<Dirent[]>;
   export function readdir(path: string): Promise<string[]>;
   export function readFile(path: string): Promise<Uint8Array>;

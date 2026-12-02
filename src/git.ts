@@ -1,3 +1,5 @@
+import type { ChangedPath } from "./change.ts";
+
 /** Runs git with the user's global and system config switched off and no inherited GIT_* variables. */
 export class GitError extends Error {
   override name = "GitError";
@@ -85,4 +87,34 @@ export async function requireAttrSource(options: GitOptions): Promise<void> {
     const version = (await git(["--version"], options)).trim();
     throw new GitError(`${version} ignores GIT_ATTR_SOURCE, so a change's own .gitattributes could hide its files; trunkr needs git 2.41 or newer`);
   }
+}
+
+export function nulSeparated(bytes: Uint8Array): string[] {
+  return new TextDecoder().decode(bytes).split("\0").filter(Boolean);
+}
+
+/**
+ * The paths that differ between two commits, with status, line counts (null for binary) and, for a
+ * rename, the old path. Pass `GIT_ATTR_SOURCE` in `options.env` so the policy commit's attributes apply.
+ */
+export async function changedPaths(from: string, to: string, options: GitOptions): Promise<ChangedPath[]> {
+  const diff = (format: string) => gitBytes(["diff-tree", "-r", "-z", "-M", format, from, to], options);
+  const counts = new Map<string, [number | null, number | null]>();
+  const numstat = nulSeparated(await diff("--numstat"));
+  for (let index = 0; index < numstat.length; index++) {
+    const [added = "-", removed = "-", path = ""] = (numstat[index] as string).split("\t");
+    // A rename's line is "added<TAB>removed<TAB>", then its old and new paths.
+    const key = path === "" ? (numstat[(index += 2)] as string) : path;
+    counts.set(key, [added === "-" ? null : Number(added), removed === "-" ? null : Number(removed)]);
+  }
+  const statuses = nulSeparated(await diff("--name-status"));
+  const paths: ChangedPath[] = [];
+  for (let index = 0; index < statuses.length; ) {
+    const status = (statuses[index++] as string)[0] as ChangedPath["status"];
+    const renamedFrom = status === "R" ? (statuses[index++] as string) : undefined;
+    const path = statuses[index++] as string;
+    const [added, removed] = counts.get(path) ?? [null, null];
+    paths.push({ path, status, added, removed, ...(renamedFrom === undefined ? {} : { from: renamedFrom }) });
+  }
+  return paths;
 }

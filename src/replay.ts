@@ -1,0 +1,205 @@
+import { mkdir, rm } from "node:fs/promises";
+import { StopReview, type Change, type ChangeSource, type Snapshot, type Sourced } from "./change.ts";
+import type { Edit, Forge, PullRequest, PullRequestHistory, Rename } from "./forge.ts";
+import { changedPaths, git } from "./git.ts";
+
+export type ReplayOptions = {
+  forge: Forge;
+  repo: string;
+  pr: number;
+  /** The reviewed commit. Without it, the PR's current head, replayed as of now. */
+  head?: string;
+  /** The review time. Needs `head`. */
+  at?: string;
+  /** A base the caller has a record of, such as a saved review event. */
+  base?: string;
+  runDir: string;
+  now?: () => number;
+};
+
+const commitId = /^[0-9a-f]{40}([0-9a-f]{24})?$/;
+const time = (iso: string) => Date.parse(iso);
+
+/** The value of a renamed field at `at`. Ported from Lakitu's replay-context. */
+function valueAt(changes: Rename[], at: string, current: string): string {
+  const sorted = [...changes].sort((a, b) => time(a.at) - time(b.at));
+  const applied = sorted.filter((change) => time(change.at) <= time(at));
+  return applied.at(-1)?.after ?? sorted[0]?.before ?? current;
+}
+
+function titleAt(pr: PullRequest, history: PullRequestHistory, at: string, opened: boolean): Sourced<string> {
+  if (!opened) return { value: null, provenance: "unavailable", how: `the PR was opened at ${pr.createdAt}, after the replay time` };
+  if (!history.renames.length) return { value: pr.title, provenance: "exact", how: "never renamed" };
+  return { value: valueAt(history.renames, at, pr.title), provenance: "exact", how: "title rename history" };
+}
+
+/** GitHub keeps every version of the description, the one it was opened with being the oldest. */
+function bodyAt(pr: PullRequest, edits: Edit[], at: string, opened: boolean): Sourced<string> {
+  if (!opened) return { value: null, provenance: "unavailable", how: `the PR was opened at ${pr.createdAt}, after the replay time` };
+  if (!edits.length) return { value: pr.body, provenance: "exact", how: "never edited" };
+  if (edits.some((edit) => edit.deleted || edit.text === null)) {
+    return { value: null, provenance: "unavailable", how: "the description's edit history has deleted entries" };
+  }
+  const sorted = [...edits].sort((a, b) => time(a.at) - time(b.at));
+  const version = sorted.filter((edit) => time(edit.at) <= time(at)).at(-1) ?? sorted[0];
+  return { value: version?.text ?? null, provenance: "exact", how: "description edit history" };
+}
+
+function promptText(title: Sourced<string>, body: Sourced<string>): Change["text"] {
+  const parts = [
+    ...(title.value !== null ? [`Title: ${title.value}`] : []),
+    ...(body.value !== null ? [`Description:\n${body.value}`] : []),
+  ];
+  return { body: parts.join("\n\n"), origin: parts.length ? "exact" : "unavailable" };
+}
+
+/**
+ * A past PR as it was at a given time. GitHub's history is fetched into a scratch repository
+ * that is deleted before review; the review reads a fresh store holding only the base and
+ * head commits and their ancestors, so later commits can't be read.
+ */
+export function replay(options: ReplayOptions): ChangeSource {
+  const { forge, repo, pr, runDir } = options;
+  const historyDir = `${runDir}/history`;
+  const storeDir = `${runDir}/git`;
+  let abandoned = false;
+  let building: Promise<Change> | null = null;
+  const remote = () => forge.gitRemote(repo);
+  const inRepo = (dir: string, args: string[], extra: Record<string, string> = {}) => {
+    if (abandoned) throw new Error("the replay was abandoned");
+    return git(args, { cwd: runDir, env: { GIT_DIR: dir, ...extra } }).then((text) => text.trim());
+  };
+  const inHistory = (args: string[]) => inRepo(historyDir, args);
+  const fetchHistory = (refspecs: string[]) => {
+    const { url, env } = remote();
+    return inRepo(historyDir, ["fetch", "-q", "--no-tags", url, ...refspecs], env);
+  };
+  const initBare = async (dir: string) => {
+    await git(["init", "-q", "--bare", "--initial-branch=trunkr", dir], { cwd: runDir });
+    await inRepo(dir, ["config", "core.hooksPath", "/dev/null"]);
+  };
+
+  async function fetchHead(sha: string): Promise<string> {
+    try {
+      await fetchHistory([`+${sha}:refs/trunkr/head`]);
+      return await inHistory(["rev-parse", "--verify", "refs/trunkr/head^{commit}"]);
+    } catch (error) {
+      throw new Error(`head ${sha} could not be fetched from ${repo}: ${(error as Error).message}`);
+    }
+  }
+
+  async function inferBase(pull: PullRequest, history: PullRequestHistory, head: string, at: string): Promise<Sourced<string>> {
+    const ref = valueAt(history.baseChanges, at, pull.baseRefName);
+    let why = `${ref} no longer exists`;
+    try {
+      await fetchHistory([`+refs/heads/${ref}:refs/trunkr/branch`]);
+      const tip = await inHistory(["rev-list", "-1", "--first-parent", `--before=${at}`, "refs/trunkr/branch"]);
+      if (tip) {
+        return {
+          value: tip,
+          provenance: "inferred",
+          how: `branch-at-time: the last first-parent commit on ${ref} committed at or before ${at}`,
+        };
+      }
+      why = `${ref} has no commit at or before ${at}`;
+    } catch (error) {
+      if (!/couldn't find remote ref/i.test((error as Error).message)) throw error;
+    }
+    try {
+      await fetchHistory([`+${pull.baseRefOid}:refs/trunkr/current-base`]);
+      const mergeBase = await inHistory(["merge-base", head, "refs/trunkr/current-base"]);
+      return {
+        value: mergeBase,
+        provenance: "inferred",
+        how: `merge-base: ${why}, so the merge base of the head and the PR's current base ${pull.baseRefOid.slice(0, 12)}, computed at replay time`,
+      };
+    } catch (error) {
+      throw new StopReview(`the base can't be resolved (${why}): ${(error as Error).message}`);
+    }
+  }
+
+  async function build(): Promise<Change> {
+    if (options.at !== undefined && options.head === undefined) throw new Error("--at needs --head");
+    for (const sha of [options.head, options.base]) {
+      if (sha !== undefined && !commitId.test(sha)) throw new Error(`${sha} is not a full commit id`);
+    }
+    const pull = await forge.getPullRequest(repo, pr);
+    const history = await forge.pullRequestHistory(repo, pr);
+
+    await mkdir(runDir, { recursive: true });
+    await initBare(historyDir);
+    const head = await fetchHead(options.head ?? pull.headRefOid);
+
+    let at: Sourced<string>;
+    if (options.head === undefined) {
+      at = { value: new Date((options.now ?? Date.now)()).toISOString(), provenance: "exact", how: "the replay time, since no --head was given" };
+    } else if (options.at !== undefined) {
+      at = { value: new Date(options.at).toISOString(), provenance: "exact", how: "--at" };
+    } else {
+      const committed = await inHistory(["show", "-s", "--format=%cI", head]);
+      at = {
+        value: new Date(Math.max(time(committed), time(pull.createdAt))).toISOString(),
+        provenance: "inferred",
+        how: "the later of the head's commit time and the PR's creation",
+      };
+    }
+    const when = at.value as string;
+
+    let base: Sourced<string>;
+    if (options.base !== undefined) {
+      try {
+        await fetchHistory([`+${options.base}:refs/trunkr/base`]);
+      } catch (error) {
+        throw new Error(`base ${options.base} could not be fetched from ${repo}: ${(error as Error).message}`);
+      }
+      base = { value: options.base, provenance: "exact", how: "--base" };
+    } else {
+      base = await inferBase(pull, history, head, when);
+    }
+    const baseSha = base.value as string;
+    await inHistory(["update-ref", "refs/trunkr/base", baseSha]);
+
+    await initBare(storeDir);
+    await inRepo(storeDir, ["fetch", "-q", "--no-tags", historyDir, "+refs/trunkr/head:refs/trunkr/head", "+refs/trunkr/base:refs/trunkr/base"]);
+    await rm(historyDir, { recursive: true, force: true });
+
+    const mergeBase = await inRepo(storeDir, ["merge-base", baseSha, head]);
+    const opened = time(pull.createdAt) <= time(when);
+    const title = titleAt(pull, history, when, opened);
+    const body = bodyAt(pull, history.edits, when, opened);
+    const caller = "named by the caller";
+    const snapshot: Snapshot = {
+      repo: { value: repo, provenance: "exact", how: caller },
+      pr: { value: pr, provenance: "exact", how: caller },
+      at,
+      head: { value: head, provenance: "exact", how: options.head === undefined ? "the PR's head at the replay time" : "--head" },
+      base,
+      title,
+      body,
+    };
+    return {
+      repo,
+      policyCommit: baseSha,
+      base: baseSha,
+      head,
+      mergeBase,
+      paths: await changedPaths(mergeBase, head, { cwd: runDir, env: { GIT_DIR: storeDir, GIT_ATTR_SOURCE: baseSha } }),
+      text: promptText(title, body),
+      git: { GIT_DIR: storeDir, GIT_ATTR_SOURCE: baseSha },
+      snapshot,
+    };
+  }
+
+  return {
+    resolve() {
+      building = build();
+      return building;
+    },
+    async dispose() {
+      abandoned = true;
+      await building?.catch(() => {});
+      await rm(historyDir, { recursive: true, force: true });
+      await rm(storeDir, { recursive: true, force: true });
+    },
+  };
+}

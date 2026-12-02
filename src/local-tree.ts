@@ -1,7 +1,7 @@
 import { constants } from "node:fs";
 import { lstat, mkdir, open, readdir, readlink, rm, type Stats } from "node:fs/promises";
-import { StopReview, type Change, type ChangedPath, type ChangeSource } from "./change.ts";
-import { git, gitBytes, requireAttrSource } from "./git.ts";
+import { StopReview, type Change, type ChangeSource } from "./change.ts";
+import { changedPaths, git, gitBytes, nulSeparated, requireAttrSource } from "./git.ts";
 import { loadIgnores, type Ignores } from "./ignores.ts";
 import { isSecretPath } from "./secret-paths.ts";
 
@@ -10,17 +10,13 @@ type IndexEntry = { mode: string; object: string; path: string; sparse?: boolean
 /** Untracked files larger than this are left out of the snapshot. */
 export const maxUntrackedBytes = 1024 * 1024;
 
-const decoder = new TextDecoder();
+
 const snapshotIdentity = {
   GIT_AUTHOR_NAME: "trunkr",
   GIT_AUTHOR_EMAIL: "trunkr@localhost",
   GIT_COMMITTER_NAME: "trunkr",
   GIT_COMMITTER_EMAIL: "trunkr@localhost",
 };
-
-function nulSeparated(bytes: Uint8Array): string[] {
-  return decoder.decode(bytes).split("\0").filter(Boolean);
-}
 
 function errorCode(error: unknown): string | undefined {
   return (error as { code?: string } | null)?.code;
@@ -146,29 +142,6 @@ export function localTree({ repo, runDir }: { repo: string; runDir: string }): C
     });
   }
 
-  async function changedPaths(from: string, to: string, policy: string): Promise<ChangedPath[]> {
-    const diff = (format: string) =>
-      gitBytes(["diff-tree", "-r", "-z", "-M", format, from, to], { cwd: runDir, env: { ...env, GIT_ATTR_SOURCE: policy } });
-    const counts = new Map<string, [number | null, number | null]>();
-    const numstat = nulSeparated(await diff("--numstat"));
-    for (let index = 0; index < numstat.length; index++) {
-      const [added = "-", removed = "-", path = ""] = (numstat[index] as string).split("\t");
-      // A rename's line is "added<TAB>removed<TAB>", then its old and new paths.
-      const key = path === "" ? (numstat[(index += 2)] as string) : path;
-      counts.set(key, [added === "-" ? null : Number(added), removed === "-" ? null : Number(removed)]);
-    }
-    const statuses = nulSeparated(await diff("--name-status"));
-    const paths: ChangedPath[] = [];
-    for (let index = 0; index < statuses.length; ) {
-      const status = (statuses[index++] as string)[0] as ChangedPath["status"];
-      const renamedFrom = status === "R" ? (statuses[index++] as string) : undefined;
-      const path = statuses[index++] as string;
-      const [added, removed] = counts.get(path) ?? [null, null];
-      paths.push({ path, status, added, removed, ...(renamedFrom === undefined ? {} : { from: renamedFrom }) });
-    }
-    return paths;
-  }
-
   async function build(): Promise<Change> {
     if ((await inRepo(["ls-files", "-u", "-z"])).length > 0) throw new StopReview("resolve conflicts first");
 
@@ -201,7 +174,7 @@ export function localTree({ repo, runDir }: { repo: string; runDir: string }): C
       base,
       head: snapshot,
       mergeBase,
-      paths: await changedPaths(mergeBase, snapshot, base),
+      paths: await changedPaths(mergeBase, snapshot, { cwd: runDir, env: { ...env, GIT_ATTR_SOURCE: base } }),
       text: { body: "", origin: "unavailable" },
       git: { GIT_DIR: privateDir, GIT_ATTR_SOURCE: base, GIT_INDEX_FILE: indexFile, GIT_WORK_TREE: repo },
     };
