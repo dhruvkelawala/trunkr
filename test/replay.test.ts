@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { readdir } from "node:fs/promises";
 import type { Change } from "../src/change.ts";
-import { gitAuthEnv } from "../src/forge.ts";
+import { githubForge } from "../src/forge.ts";
 import { git } from "../src/git.ts";
 import { Pipeline } from "../src/pipeline.ts";
 import { replay } from "../src/replay.ts";
@@ -96,7 +96,7 @@ describe("replay", () => {
   test("the GitHub token never reaches the store's config, a warning, report.json or summary.md", async () => {
     const token = "ghp_replay0123456789abcdef";
     const remote = await pastPullRequest();
-    const env = gitAuthEnv(token);
+    const { env } = githubForge({ token }).gitRemote("octo/app");
     let storeConfig = "";
     const engine = fakeEngine({
       review: async ({ change }) => {

@@ -63,7 +63,7 @@ export async function git(args: string[], options: GitOptions): Promise<string> 
   return new TextDecoder().decode(await gitBytes(args, options));
 }
 
-function nulSeparated(bytes: Uint8Array): string[] {
+export function nulSeparated(bytes: Uint8Array): string[] {
   return new TextDecoder().decode(bytes).split("\0").filter(Boolean);
 }
 

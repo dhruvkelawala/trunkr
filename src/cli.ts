@@ -7,7 +7,7 @@ import { noEngine, savedReportEngine } from "./engine.ts";
 import { githubForge } from "./forge.ts";
 import { localTree } from "./local-tree.ts";
 import { Pipeline, systemClock } from "./pipeline.ts";
-import { replay } from "./replay.ts";
+import { replay, replayInputError } from "./replay.ts";
 import { terminalSink } from "./terminal-sink.ts";
 
 const usage = `usage: ${displayName} review [--saved-report <dir>] [--out <dir>]
@@ -21,7 +21,6 @@ report.json and summary.md, and exit 0 once the review starts.
 `;
 
 const deadlineMs = 55 * 60_000;
-const commitId = /^[0-9a-f]{40}([0-9a-f]{24})?$/;
 
 type Command =
   | { name: "review"; options: Record<string, string> }
@@ -52,8 +51,7 @@ function parse(args: string[]): Command | null {
 
   const [repo, pr] = positional;
   if (positional.length !== 2 || !repo || !/^[1-9][0-9]*$/.test(pr ?? "")) return null;
-  if (options.at !== undefined && (options.head === undefined || Number.isNaN(Date.parse(options.at)))) return null;
-  if ([options.head, options.base].some((sha) => sha !== undefined && !commitId.test(sha))) return null;
+  if (replayInputError(options)) return null;
   return { name, repo, pr: Number(pr), options };
 }
 

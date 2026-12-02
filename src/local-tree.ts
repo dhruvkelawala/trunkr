@@ -1,21 +1,16 @@
 import { constants } from "node:fs";
 import { lstat, mkdir, open, readlink, rm } from "node:fs/promises";
 import { StopReview, type Change, type ChangeSource } from "./change.ts";
-import { changedPaths, git, gitBytes } from "./git.ts";
+import { changedPaths, git, gitBytes, nulSeparated } from "./git.ts";
 
 type IndexEntry = { mode: string; object: string; path: string; sparse?: boolean };
 
-const decoder = new TextDecoder();
 const snapshotIdentity = {
   GIT_AUTHOR_NAME: "trunkr",
   GIT_AUTHOR_EMAIL: "trunkr@localhost",
   GIT_COMMITTER_NAME: "trunkr",
   GIT_COMMITTER_EMAIL: "trunkr@localhost",
 };
-
-function nulSeparated(bytes: Uint8Array): string[] {
-  return decoder.decode(bytes).split("\0").filter(Boolean);
-}
 
 function errorCode(error: unknown): string | undefined {
   return (error as { code?: string } | null)?.code;

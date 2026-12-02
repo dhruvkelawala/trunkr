@@ -60,7 +60,7 @@ function splitRepo(repo: string): { owner: string; name: string } {
  * Git config passed through the environment, so the token authenticates a fetch from
  * `gitUrl` without being written to any repository's config or appearing on a command line.
  */
-export function gitAuthEnv(token: string | null | undefined, gitUrl = "https://github.com"): Record<string, string> {
+function gitAuthEnv(token: string | null | undefined, gitUrl = "https://github.com"): Record<string, string> {
   if (!token) return {};
   return {
     GIT_CONFIG_COUNT: "1",
