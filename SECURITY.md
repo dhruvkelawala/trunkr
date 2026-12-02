@@ -18,6 +18,17 @@ Anyone who can push to a repository that runs trunkr is trusted, including codin
 
 ### Code under review runs only inside the Codex sandbox
 
+The model's shell runs in Codex's sandbox (bubblewrap on Linux) with no network and a read-only filesystem. Codex gets a fresh `HOME` and `CODEX_HOME`, all its settings come from command-line overrides, and project docs, skills, plugins and every tool but the shell are off. A session stops at the first event that isn't a message, a reasoning step or a shell command.
+
+The endpoint key reaches Codex only through `env_key`, and the shell's environment never holds it. The shell can't read:
+
+- the runner's home, the runner's work root and temp directory except the run directory, and the tool cache (CI), or your home and your real `.git` (local review)
+- Docker and tailscaled sockets, and `XDG_RUNTIME_DIR`
+- the checkout's secret paths (`.env` files, keys and certificates, credential files)
+- Codex's own `CODEX_HOME`
+
+git can't run without the repository's config, so the sandbox can read it. Instead, trunkr refuses to start Codex when that config holds `http.*.extraheader`, `credential.*`, `include.path`, `includeIf.*` or a URL with user info in it (an ssh user name alone is allowed).
+
 ### Review policy comes from the policy commit
 
 ## What each job can reach

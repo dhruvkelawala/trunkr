@@ -13,7 +13,20 @@ trunkr review --saved-report <dir>   # replay report.json and verdicts.json from
 trunkr review --out <dir>            # where report.json and summary.md go (default: a temporary directory)
 ```
 
-It reviews `origin/main..HEAD` plus your staged, unstaged and untracked work, from a snapshot in a private git directory that is deleted afterwards. Untracked files are picked by `origin/main`'s `.gitignore` files, then your local and global excludes; credential files such as `.env` and SSH keys, and untracked files over 1 MiB, are left out. Symlinks are stored as links and never followed. Your `.git` is only read. trunkr runs from its own directory with no `.env` and no `bunfig.toml`, so nothing in your checkout loads. Once the review starts it always exits 0: a failure prints a warning with the key removed. No model engine is wired in yet, so without `--saved-report` the review stops at preflight with a warning.
+It reviews `origin/main..HEAD` plus your staged, unstaged and untracked work, from a snapshot in a private git directory that is deleted afterwards. Untracked files are picked by `origin/main`'s `.gitignore` files, then your local and global excludes; credential files such as `.env` and SSH keys, and untracked files over 1 MiB, are left out. Symlinks are stored as links and never followed. Your `.git` is only read. trunkr runs from its own directory with no `.env` and no `bunfig.toml`, so nothing in your checkout loads. Once the review starts it always exits 0: a failure prints a warning with the key removed.
+
+### The model
+
+trunkr runs Codex against any endpoint that serves the OpenAI Responses API. Install the pinned Codex package, then point trunkr at the endpoint:
+
+```sh
+ci/install-codex.sh ~/.local/share/trunkr     # prints the path of bin/codex
+export TRUNKR_CODEX=~/.local/share/trunkr/codex/bin/codex
+export TRUNKR_MODEL_URL=http://127.0.0.1:8317/v1 TRUNKR_MODEL=<model> TRUNKR_MODEL_KEY=<key>
+trunkr review
+```
+
+`TRUNKR_EFFORT` and `TRUNKR_VERIFY_EFFORT` set the review and verify effort (default `xhigh` and `medium`). Before the review, trunkr sends one request with the real report schema, so a wrong URL, key or API shape fails fast. Codex needs the package layout, because its Linux sandbox uses the bundled `bwrap`. A Codex from `npm` or a version manager's shim won't do, so set `TRUNKR_CODEX` to the installed `bin/codex`.
 
 ## Replay
 
@@ -31,10 +44,12 @@ trunkr needs [Bun](https://bun.sh) 1.4.
 
 ```sh
 bun install
-bun run test
+TRUNKR_CODEX=<install dir>/codex/bin/codex bun run test
 bun run typecheck
 lefthook install   # the pre-push gate; see AGENTS.md
 ```
+
+The boundary tests start the real Codex sandbox, so they need the package from `ci/install-codex.sh` and unprivileged user namespaces.
 
 ## Security
 
