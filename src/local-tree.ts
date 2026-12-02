@@ -26,6 +26,16 @@ function errorCode(error: unknown): string | undefined {
   return (error as { code?: string } | null)?.code;
 }
 
+/** Null when the user can't read the path, which git skips too. */
+async function unlessUnreadable<T>(read: Promise<T>): Promise<T | null> {
+  try {
+    return await read;
+  } catch (error) {
+    if (errorCode(error) === "EACCES" || errorCode(error) === "EPERM") return null;
+    throw error;
+  }
+}
+
 /**
  * The user's work as a snapshot commit in a private bare repository under `runDir`. Their
  * `.git` is only read: no object, index, hook or config is written to it.
@@ -55,7 +65,7 @@ export function localTree({ repo, runDir }: { repo: string; runDir: string }): C
   }
 
   /** Writes a regular file's bytes, or a link's own text, never following a link. */
-  async function blobEntry(path: string, stats: Stats): Promise<IndexEntry | null> {
+  async function blobEntry(path: string, stats: Stats, maxBytes = Infinity): Promise<IndexEntry | null> {
     if (stats.isSymbolicLink()) {
       const target = await readlink(`${repo}/${path}`, { encoding: "buffer" });
       const object = (await inPrivate(["hash-object", "-w", "--no-filters", "--stdin"], target)).trim();
@@ -69,6 +79,7 @@ export function localTree({ repo, runDir }: { repo: string; runDir: string }): C
     } finally {
       await handle.close();
     }
+    if (bytes.length > maxBytes) return null;
     const object = (await inPrivate(["hash-object", "-w", "--no-filters", "--stdin"], bytes)).trim();
     return { mode: stats.mode & 0o100 ? "100755" : "100644", object, path };
   }
@@ -108,8 +119,8 @@ export function localTree({ repo, runDir }: { repo: string; runDir: string }): C
       for (const { path, stats } of found) {
         if (!stats.isDirectory()) {
           if (!ignored.has(path) && stats.size <= maxUntrackedBytes) files.push({ path, stats });
-        } else if (!ignored.has(`${path}/`) && !(await lstatInRepo(`${path}/.git`))) {
-          for (const name of await readdir(`${repo}/${path}`)) next.push(`${path}/${name}`);
+        } else if (!ignored.has(`${path}/`) && !(await unlessUnreadable(lstatInRepo(`${path}/.git`)))) {
+          for (const name of (await unlessUnreadable(readdir(`${repo}/${path}`))) ?? []) next.push(`${path}/${name}`);
         }
       }
       level = next;
@@ -167,7 +178,7 @@ export function localTree({ repo, runDir }: { repo: string; runDir: string }): C
 
     const entries = [
       ...(await writeBlobs(await trackedEntries(), (entry) => snapshotObject(head, entry))),
-      ...(await writeBlobs(await untrackedFiles(await loadIgnores({ repo, privateDir, policyCommit: base })), ({ path, stats }) => blobEntry(path, stats))),
+      ...(await writeBlobs(await untrackedFiles(await loadIgnores({ repo, privateDir, policyCommit: base })), ({ path, stats }) => unlessUnreadable(blobEntry(path, stats, maxUntrackedBytes)))),
     ];
     await inPrivate(["update-index", "-z", "--index-info"], entries.map((e) => `${e.mode} ${e.object}\t${e.path}\0`).join(""));
     const tree = (await inPrivate(["write-tree"])).trim();
