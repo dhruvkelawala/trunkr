@@ -71,7 +71,7 @@ export const defaultExcludedPaths: readonly string[] = [
   ".cachefile/**", "_packages/**", "rpm/**",
 ];
 
-/** Credential paths, never selected and never snapshotted. `.env` files are handled in isSecretPath. */
+/** Credential paths, which the selector never selects. `.env` files are handled in isSecretPath. */
 export const secretPaths: readonly string[] = [
   "**/.ssh/**", "**/id_rsa", "**/id_dsa", "**/id_ecdsa", "**/id_ed25519",
   "**/.netrc", "**/_netrc", "**/.npmrc", "**/.pypirc", "**/.dockercfg",
