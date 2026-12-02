@@ -62,10 +62,15 @@ async function sameDirectory(a: string, b: string): Promise<boolean> {
   return (await real(a)) === (await real(b));
 }
 
-/** The host replay reads from: GITHUB_SERVER_URL's when it is a web URL, else github.com. */
-function githubHost(): string {
+/**
+ * The host the token is sent to: GITHUB_API_URL's (api.github.com counts as github.com).
+ * Null when GITHUB_SERVER_URL names another host, so no token goes where it doesn't belong.
+ */
+function githubHost(): string | null {
+  const apiHost = new URL(process.env.GITHUB_API_URL || "https://api.github.com").hostname;
+  const host = apiHost === "api.github.com" ? "github.com" : apiHost;
   const server = process.env.GITHUB_SERVER_URL ?? "";
-  return /^https?:\/\//.test(server) ? new URL(server).hostname : "github.com";
+  return /^https?:\/\//.test(server) && new URL(server).hostname !== host ? null : host;
 }
 
 /** GITHUB_TOKEN or GH_TOKEN, else the GitHub CLI's login for `host`, else none (public repos only). */
@@ -114,7 +119,15 @@ async function main(args: string[]): Promise<number> {
     process.stderr.write(`${displayName}: --out must not be the --saved-report directory\n`);
     return 2;
   }
-  const token = command.name === "replay" ? await githubToken(githubHost()) : null;
+  let token: string | null = null;
+  if (command.name === "replay") {
+    const host = githubHost();
+    if (host === null) {
+      process.stderr.write(`${displayName}: GITHUB_API_URL and GITHUB_SERVER_URL name different hosts\n`);
+      return 2;
+    }
+    token = await githubToken(host);
+  }
   const runDir = await mkdtemp(`${tmpdir()}/${displayName}-`);
   const outDir = out ?? runDir;
   const engine = saved ? savedReportEngine(saved) : noEngine;
