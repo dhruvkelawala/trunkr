@@ -166,4 +166,40 @@ describe("replay", () => {
     expect(pruned.prompt).toContain("Title: First title");
     expect(pruned.prompt).not.toContain("as opened");
   });
+
+  test("the base follows the branch the PR targeted at the time, and falls back to a merge base when that branch is gone", async () => {
+    const remote = await pastPullRequest();
+    await remote.sh(["checkout", "-q", "-b", "develop", remote.base]);
+    const developTip = await remote.commit("develop.txt", "2026-11-10T12:00:00Z");
+    await remote.commit("develop-later.txt", "2026-11-12T06:00:00Z");
+    const baseOf = async (pull = remote.pull, history = remote.history) => {
+      const sink = recordingSink();
+      const result = await Pipeline.run(
+        replay({ forge: fakeForge({ remote: remote.dir, pull, history }), repo: "octo/app", pr: 7, head: remote.head, at: "2026-11-12T00:00:00Z", runDir: await tempDir() }),
+        config(),
+        fakeEngine({ review: report([]) }),
+        sink,
+        fakeClock(),
+      );
+      return { result, base: sink.delivered[0]?.outcome.snapshot?.base };
+    };
+
+    const retargeted = await baseOf(remote.pull, {
+      ...remote.history,
+      baseChanges: [{ at: "2026-11-13T00:00:00Z", before: "develop", after: "main" }],
+    });
+    expect(retargeted.base).toEqual({
+      value: developTip,
+      provenance: "inferred",
+      how: "branch-at-time: the last first-parent commit on develop committed at or before 2026-11-12T00:00:00.000Z",
+    });
+
+    const gone = await baseOf({ ...remote.pull, baseRefName: "deleted-branch" });
+    expect(gone.result.status).toBe("complete");
+    expect(gone.base).toEqual({
+      value: remote.base,
+      provenance: "inferred",
+      how: `merge-base: deleted-branch no longer exists, so the merge base of the head and the PR's current base ${remote.laterBase.slice(0, 12)}, computed at replay time`,
+    });
+  });
 });
