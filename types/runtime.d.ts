@@ -6,10 +6,21 @@ declare class Blob {
   constructor(parts: (string | Uint8Array)[]);
 }
 declare class Response {
-  constructor(body: ReadableStream);
+  constructor(body: ReadableStream | string, init?: { status?: number });
+  readonly ok: boolean;
+  readonly status: number;
   bytes(): Promise<Uint8Array>;
   text(): Promise<string>;
+  json(): Promise<unknown>;
 }
+declare class URL {
+  constructor(url: string);
+  readonly pathname: string;
+}
+declare function fetch(
+  url: string,
+  init?: { method?: string; headers?: Record<string, string>; body?: string; signal?: AbortSignal },
+): Promise<Response>;
 declare class TextDecoder {
   decode(bytes: Uint8Array): string;
 }
