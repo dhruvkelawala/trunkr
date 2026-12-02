@@ -12,6 +12,7 @@ export const trunkrHome = `${import.meta.dir}/..`;
 export const testEnv: Record<string, string> = {
   PATH: process.env.PATH ?? "/usr/bin:/bin",
   HOME: tmpdir(),
+  TMPDIR: tmpdir(),
   GIT_CONFIG_GLOBAL: "/dev/null",
   GIT_CONFIG_NOSYSTEM: "1",
   GIT_AUTHOR_NAME: "Test",
