@@ -6,7 +6,7 @@ import { chmod } from "node:fs/promises";
 import { codexEngine, strictSchema, type CodexEngineOptions } from "../src/codex-engine.ts";
 import { reportSchema } from "../src/report.ts";
 import { Pipeline } from "../src/pipeline.ts";
-import { config, dummyKey, fakeClock, launchOptions, localChange, makeRepo, recordingSink, report, responsesEndpoint, tempDir } from "./support.ts";
+import { checkoutChange, config, dummyKey, fakeClock, launchOptions, localChange, makeRepo, recordingSink, report, responsesEndpoint, tempDir } from "./support.ts";
 
 const engineOptions = (overrides: Partial<CodexEngineOptions> & { runDir: string }): CodexEngineOptions => ({
   ...launchOptions(overrides),
@@ -129,5 +129,66 @@ describe("the Codex engine", () => {
 
     expect(String(error)).toContain("codex stopped: the review pass produced file_change");
     expect(Date.now() - started).toBeLessThan(10_000);
+  });
+
+  describe("the .git/config guard", () => {
+    async function reviewCheckout(setup: (repo: Awaited<ReturnType<typeof makeRepo>>) => Promise<unknown>) {
+      const endpoint = responsesEndpoint();
+      const repo = await makeRepo();
+      await repo.write("src/app.ts", "export const a = 5;\n");
+      await repo.git("commit", "-q", "-am", "change");
+      await setup(repo);
+      const sink = recordingSink();
+      try {
+        const runDir = await tempDir();
+        const result = await Pipeline.run(
+          { resolve: () => checkoutChange(repo), dispose: async () => {} },
+          config({ secrets: [dummyKey] }),
+          codexEngine(engineOptions({ runDir, runner: "ci", baseUrl: endpoint.url, hostEnv: { ...process.env, HOME: await tempDir() } })),
+          sink,
+          fakeClock(),
+        );
+        return { result, codexRequests: endpoint.requests.filter((request) => request.body.stream) };
+      } finally {
+        endpoint.stop();
+      }
+    }
+
+    const refused: [string, string[]][] = [
+      ["http.https://github.com/.extraheader", ["config", "http.https://github.com/.extraheader", "AUTHORIZATION: basic dummy"]],
+      ["credential.helper", ["config", "credential.helper", "store"]],
+      ["include.path", ["config", "include.path", "/dev/null"]],
+      ["includeif.gitdir:/tmp/.path", ["config", "includeIf.gitdir:/tmp/.path", "/dev/null"]],
+      ["remote.origin.url", ["remote", "set-url", "origin", "https://x-access-token:dummy@github.com/o/r.git"]],
+    ];
+    for (const [key, command] of refused) {
+      test(`refuses to start Codex when .git/config holds ${key}`, async () => {
+        const { result, codexRequests } = await reviewCheckout((repo) => repo.git(...command));
+
+        expect(result.status).toBe("failed");
+        expect(result.warning ?? "").toContain(`refusing to start Codex: the checkout's git config holds ${key}`);
+        expect(codexRequests).toEqual([]);
+      });
+    }
+
+    test("refuses a credential key in config.worktree too", async () => {
+      const { result } = await reviewCheckout(async (repo) => {
+        await repo.git("config", "extensions.worktreeConfig", "true");
+        await repo.git("config", "--worktree", "credential.username", "dummy");
+      });
+
+      expect(result.warning ?? "").toContain("refusing to start Codex: the checkout's git config holds credential.username");
+    });
+
+    test("doesn't refuse a branch named for credentials or an ssh remote", async () => {
+      const { result, codexRequests } = await reviewCheckout(async (repo) => {
+        await repo.git("branch", "credential-rotation");
+        await repo.git("config", "branch.credential-rotation.remote", "origin");
+        await repo.git("remote", "add", "mirror", "ssh://git@github.com/o/r.git");
+      });
+
+      expect({ status: result.status, warning: result.warning }).toEqual({ status: "complete", warning: null });
+      expect(codexRequests.length).toBe(1);
+    });
   });
 });

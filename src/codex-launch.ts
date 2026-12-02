@@ -155,9 +155,43 @@ async function gitBinDir(): Promise<string[]> {
   return bin && (await Bun.file(`${bin}/git`).exists()) ? [bin] : [];
 }
 
+/** A URL whose user info can carry a credential; an ssh user name alone carries none. */
+function urlWithCredential(value: string): boolean {
+  const match = /^([a-z][a-z0-9+.-]*):\/\/([^/@]*)@/i.exec(value.trim());
+  if (!match) return false;
+  const [, scheme = "", userInfo = ""] = match;
+  return !(/^(ssh|git\+ssh|ssh\+git)$/i.test(scheme) && !userInfo.includes(":"));
+}
+
+const credentialKey = (key: string) =>
+  /^http\.(.+\.)?extraheader$/.test(key) || key.startsWith("credential.") || key === "include.path" || key.startsWith("includeif.");
+
+/**
+ * The sandbox can read the reviewed repository's git config, because git can't run without
+ * it. So trunkr refuses to start Codex when that config could hold a credential, parsing it
+ * with `git config --list` rather than searching its text.
+ */
+async function refuseCredentialConfig(change: Change): Promise<void> {
+  const gitDir = change.git.GIT_DIR;
+  const commonDir = (await git(["rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd: change.repo, env: { GIT_DIR: gitDir } })).trim();
+  for (const file of new Set([`${commonDir}/config`, `${commonDir}/config.worktree`, `${gitDir}/config.worktree`])) {
+    if (!(await Bun.file(file).exists())) continue;
+    const entries = (await git(["config", "--list", "--null", "--file", file], { cwd: change.repo })).split("\0").filter(Boolean);
+    for (const entry of entries) {
+      const newline = entry.indexOf("\n");
+      const key = newline === -1 ? entry : entry.slice(0, newline);
+      const value = newline === -1 ? "" : entry.slice(newline + 1);
+      if (credentialKey(key) || urlWithCredential(value)) {
+        throw new Error(`refusing to start Codex: the checkout's git config holds ${key}`);
+      }
+    }
+  }
+}
+
 let sessions = 0;
 
 export async function openSession(options: LaunchOptions, change: Change): Promise<Session> {
+  await refuseCredentialConfig(change);
   const codex = await realpath(options.codex);
   const launch = { ...options, codex };
   const dir = `${options.runDir}/codex-${(sessions += 1)}`;
