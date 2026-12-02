@@ -4,6 +4,17 @@ trunkr is an advisory AI code reviewer for trunk-based development. It reviews p
 
 Status: early development. Nothing here is ready to use yet. `docs/spec.md` describes what is being built.
 
+## Local review
+
+Put `bin/trunkr` on your `PATH` (a symlink works), then run it inside the repository you want reviewed:
+
+```sh
+trunkr review --saved-report <dir>   # replay report.json and verdicts.json from <dir>
+trunkr review --out <dir>            # where report.json and summary.md go (default: a temporary directory)
+```
+
+It reviews `origin/main..HEAD` plus your tracked edits, from a snapshot in a private git directory that is deleted afterwards. Your `.git` is only read. trunkr runs from its own directory with no `.env` and no `bunfig.toml`, so nothing in your checkout loads. Once the review starts it always exits 0: a failure prints a warning with the key removed. No model engine is wired in yet, so without `--saved-report` the review stops at preflight with a warning.
+
 ## Development
 
 trunkr needs [Bun](https://bun.sh) 1.4.

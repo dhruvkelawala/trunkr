@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# Reviews the repository you run it from. trunkr runs from its own directory with
+# no .env and no bunfig.toml, so nothing in the reviewed checkout loads or runs.
+set -euo pipefail
+
+if ! repo=$(git rev-parse --show-toplevel 2>/dev/null); then
+  echo "trunkr: run this inside a git repository" >&2
+  exit 2
+fi
+self=$(readlink -f -- "${BASH_SOURCE[0]}")
+home=$(cd -- "$(dirname -- "$self")/.." && pwd -P)
+
+cd -- "$home"
+command=${1-}
+[[ $# -gt 0 ]] && shift
+exec bun --no-env-file --config=/dev/null src/cli.ts "$command" --repo "$repo" "$@"
