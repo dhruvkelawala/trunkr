@@ -45,3 +45,19 @@ export async function gitBytes(args: string[], options: GitOptions): Promise<Uin
 export async function git(args: string[], options: GitOptions): Promise<string> {
   return new TextDecoder().decode(await gitBytes(args, options));
 }
+
+/**
+ * Refuses a git that ignores `GIT_ATTR_SOURCE`, because the head's `.gitattributes` could then hide
+ * files. Writes a probe commit whose `.gitattributes` marks `probe` binary into the repository at
+ * `options`, and checks that git reads the attribute from it.
+ */
+export async function requireAttrSource(options: GitOptions): Promise<void> {
+  const blob = (await git(["hash-object", "-w", "--stdin"], { ...options, input: "probe binary\n" })).trim();
+  const tree = (await git(["mktree"], { ...options, input: `100644 blob ${blob}\t.gitattributes\n` })).trim();
+  const commit = (await git(["commit-tree", tree, "-m", "trunkr attribute probe"], options)).trim();
+  const answer = await git(["check-attr", "binary", "--", "probe"], { ...options, env: { ...options.env, GIT_ATTR_SOURCE: commit } });
+  if (answer.trim() !== "probe: binary: set") {
+    const version = (await git(["--version"], options)).trim();
+    throw new GitError(`${version} ignores GIT_ATTR_SOURCE, so a change's own .gitattributes could hide its files; trunkr needs git 2.40 or newer`);
+  }
+}

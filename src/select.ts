@@ -25,7 +25,7 @@ async function binaryPaths(change: Change, paths: string[]): Promise<Set<string>
   if (paths.length === 0) return new Set();
   const output = await gitBytes(["cat-file", "--batch", "-z"], {
     cwd: change.git.GIT_DIR,
-    env: { GIT_DIR: change.git.GIT_DIR },
+    env: { GIT_DIR: change.git.GIT_DIR, GIT_ATTR_SOURCE: change.git.GIT_ATTR_SOURCE },
     input: paths.map((path) => `${change.head}:${path}\0`).join(""),
   });
   const binary = new Set<string>();

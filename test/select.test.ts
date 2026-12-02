@@ -1,5 +1,7 @@
 import { describe, expect, test } from "bun:test";
-import { makeRepo, reviewLocal } from "./support.ts";
+import { localTree } from "../src/local-tree.ts";
+import { Pipeline } from "../src/pipeline.ts";
+import { config, fakeClock, fakeEngine, makeRepo, recordingSink, report, reviewLocal, run, tempDir, testEnv } from "./support.ts";
 
 const moved = Array.from({ length: 20 }, (_, i) => `export const line${i} = ${i};\n`).join("");
 
@@ -92,5 +94,29 @@ describe("setup and policy paths", () => {
     expect(outcome.selection?.selected.map(({ path }) => path)).toEqual(selected);
     for (const path of selected) expect(prompt).toContain(`- ${path}${path.endsWith("deploy.yml") ? " (renamed from tools/deploy.yml)" : ""} [rule: base/agent-instructions]`);
     expect(outcome.selection?.leftOut).toEqual([{ path: ".trunkr/.env", reason: "secret path" }]);
+  });
+});
+
+describe("attributes come from the policy commit", () => {
+  test("a head .gitattributes marking source binary or -diff hides nothing, from the selector or from git the engine runs", async () => {
+    const repo = await makeRepo({ "src/app.ts": "export const a = 1;\n", "src/run.js": "run(1);\n" });
+    await repo.write(".gitattributes", "*.ts binary\n*.js -diff\n");
+    await repo.write("src/app.ts", "export const a = 2;\n");
+    await repo.write("src/run.js", "run(2);\n");
+    await repo.git("add", "-A");
+    let seen = "";
+    const engine = fakeEngine({
+      review: async ({ change }) => {
+        expect(change.git.GIT_ATTR_SOURCE).toBe(change.policyCommit);
+        seen = (await run(["git", "diff", "--numstat", change.mergeBase, change.head, "--", "src"], { cwd: repo.dir, env: { ...testEnv, ...change.git } })).stdout;
+        return report([]);
+      },
+    });
+    const sink = recordingSink();
+
+    await Pipeline.run(localTree({ repo: repo.dir, runDir: await tempDir() }), config(), engine, sink, fakeClock());
+
+    expect(sink.delivered[0]?.outcome.selection?.selected.map(({ path }) => path)).toEqual([".gitattributes", "src/app.ts", "src/run.js"]);
+    expect(seen).toBe("1\t1\tsrc/app.ts\n1\t1\tsrc/run.js\n");
   });
 });

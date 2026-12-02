@@ -57,6 +57,25 @@ describe("the trunkr shim", () => {
     expect(await Bun.file(marker).exists()).toBe(false);
   });
 
+  test("fails soft when the installed git ignores GIT_ATTR_SOURCE", async () => {
+    const repo = await makeRepo();
+    await repo.write("src/app.ts", "export const a = 13;\n");
+    const bin = await tempDir();
+    const realGit = (await run(["sh", "-c", "command -v git"], { cwd: bin })).stdout.trim();
+    await writeFile(`${bin}/git`, `#!/bin/sh\nunset GIT_ATTR_SOURCE\nexec ${realGit} "$@"\n`);
+    await run(["chmod", "+x", `${bin}/git`], { cwd: bin });
+    const out = await tempDir();
+
+    const { code, stderr } = await run([`${trunkrHome}/bin/trunkr`, "review", "--saved-report", await savedReview(), "--out", out], {
+      cwd: repo.dir,
+      env: { ...testEnv, PATH: `${bin}:${testEnv.PATH}` },
+    });
+
+    expect(code).toBe(0);
+    expect(stderr).toMatch(/warning: review failed: git version [\d.]+ ignores GIT_ATTR_SOURCE, so a change's own \.gitattributes could hide its files/);
+    expect(JSON.parse(await Bun.file(`${out}/report.json`).text()).status).toBe("failed");
+  });
+
   test("resolves relative --saved-report and --out against the caller's directory", async () => {
     const repo = await makeRepo();
     await repo.write("src/app.ts", "export const a = 12;\n");

@@ -16,7 +16,8 @@ export type Change = {
   mergeBase: string;
   paths: ChangedPath[];
   text: { body: string; origin: "exact" | "inferred" | "unavailable" };
-  git: { GIT_DIR: string; GIT_INDEX_FILE?: string; GIT_WORK_TREE?: string };
+  /** The environment any git call on this change uses, the sandbox's included. `GIT_ATTR_SOURCE` is the policy commit. */
+  git: { GIT_DIR: string; GIT_ATTR_SOURCE: string; GIT_INDEX_FILE?: string; GIT_WORK_TREE?: string };
 };
 
 export interface ChangeSource {
