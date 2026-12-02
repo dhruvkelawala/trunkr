@@ -18,6 +18,7 @@ declare class Response {
 declare class URL {
   constructor(url: string);
   readonly pathname: string;
+  readonly hostname: string;
 }
 declare function fetch(
   url: string,
