@@ -135,6 +135,34 @@ describe("LocalTree", () => {
     });
   });
 
+  test("resets a staged secret to HEAD's entry, or leaves it out, so neither copy can be read from the private repo", async () => {
+    const repo = await makeRepo({ "src/app.ts": "export const a = 1;\n", "config/.npmrc": "HEAD-NPMRC\n" });
+    await repo.write("config/.npmrc", "STAGED-NPMRC\n");
+    await repo.write(".env", "STAGED-ENV\n");
+    await repo.git("add", "-f", "config/.npmrc", ".env");
+    await repo.write("config/.npmrc", "WORKING-NPMRC\n");
+    await repo.write(".env", "WORKING-ENV\n");
+    const headNpmrc = (await repo.git("rev-parse", "HEAD:config/.npmrc")).trim();
+
+    await reviewSeeing(repo.dir, async (git, change, runDir) => {
+      const env = { ...testEnv, ...change.git };
+      const attempt = async (...args: string[]) => {
+        const { stdout, stderr } = await run(["git", ...args], { cwd: runDir, env, allowFailure: true });
+        return stdout + stderr;
+      };
+      expect(await git("ls-tree", "--name-only", "-r", change.head)).not.toContain(".env\n");
+      expect((await git("rev-parse", `${change.head}:config/.npmrc`)).trim()).toBe(headNpmrc);
+      const seen = [
+        await attempt("diff", "--cached", change.head),
+        await attempt("show", ":.env"),
+        await attempt("show", ":config/.npmrc"),
+        await attempt("cat-file", "--batch-all-objects", "--batch"),
+      ].join("\n");
+      for (const secret of ["STAGED-ENV", "WORKING-ENV", "STAGED-NPMRC", "WORKING-NPMRC"]) expect(seen).not.toContain(secret);
+      expect(change.paths.map(({ path }) => path)).toEqual([]);
+    });
+  });
+
   test("ignores the user's global git config and inherited GIT_* variables", async () => {
     const repo = await makeRepo();
     await repo.write("src/app.ts", "export const a = 5;\n");

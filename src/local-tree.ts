@@ -73,7 +73,16 @@ export function localTree({ repo, runDir }: { repo: string; runDir: string }): C
     return { mode: stats.mode & 0o100 ? "100755" : "100644", object, path };
   }
 
-  async function snapshotObject(entry: IndexEntry): Promise<IndexEntry | null> {
+  /** HEAD's own entry for a path, which the fetch already brought into the private repo. */
+  async function headEntry(head: string, path: string): Promise<IndexEntry | null> {
+    const line = (await inPrivate(["--literal-pathspecs", "ls-tree", "-z", head, "--", path])).split("\0")[0];
+    if (!line) return null;
+    const [mode = "", , object = ""] = line.slice(0, line.indexOf("\t")).split(" ");
+    return { mode, object, path };
+  }
+
+  async function snapshotObject(head: string, entry: IndexEntry): Promise<IndexEntry | null> {
+    if (isSecretPath(entry.path)) return headEntry(head, entry.path);
     if (entry.mode === "160000" || entry.sparse) return entry;
     const stats = await lstatInRepo(entry.path);
     return stats ? blobEntry(entry.path, stats) : null;
@@ -157,7 +166,7 @@ export function localTree({ repo, runDir }: { repo: string; runDir: string }): C
     const base = (await inPrivate(["rev-parse", "--verify", "refs/trunkr/base^{commit}"])).trim();
 
     const entries = [
-      ...(await writeBlobs(await trackedEntries(), snapshotObject)),
+      ...(await writeBlobs(await trackedEntries(), (entry) => snapshotObject(head, entry))),
       ...(await writeBlobs(await untrackedFiles(await loadIgnores({ repo, privateDir, policyCommit: base })), ({ path, stats }) => blobEntry(path, stats))),
     ];
     await inPrivate(["update-index", "-z", "--index-info"], entries.map((e) => `${e.mode} ${e.object}\t${e.path}\0`).join(""));
