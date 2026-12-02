@@ -1,7 +1,7 @@
 import { constants } from "node:fs";
 import { lstat, mkdir, open, readlink, rm } from "node:fs/promises";
-import { StopReview, type Change, type ChangedPath, type ChangeSource } from "./change.ts";
-import { git, gitBytes } from "./git.ts";
+import { StopReview, type Change, type ChangeSource } from "./change.ts";
+import { changedPaths, git, gitBytes } from "./git.ts";
 
 type IndexEntry = { mode: string; object: string; path: string; sparse?: boolean };
 
@@ -75,22 +75,6 @@ export function localTree({ repo, runDir }: { repo: string; runDir: string }): C
     });
   }
 
-  async function changedPaths(from: string, to: string): Promise<ChangedPath[]> {
-    const statuses = nulSeparated(await gitBytes(["diff-tree", "-r", "-z", "--no-renames", "--name-status", from, to], { cwd: runDir, env }));
-    const counts = new Map<string, [number | null, number | null]>();
-    for (const line of nulSeparated(await gitBytes(["diff-tree", "-r", "-z", "--no-renames", "--numstat", from, to], { cwd: runDir, env }))) {
-      const [added = "-", removed = "-", path = ""] = line.split("\t");
-      counts.set(path, [added === "-" ? null : Number(added), removed === "-" ? null : Number(removed)]);
-    }
-    const paths: ChangedPath[] = [];
-    for (let index = 0; index + 1 < statuses.length; index += 2) {
-      const path = statuses[index + 1] as string;
-      const [added, removed] = counts.get(path) ?? [null, null];
-      paths.push({ path, status: statuses[index] as ChangedPath["status"], added, removed });
-    }
-    return paths;
-  }
-
   async function build(): Promise<Change> {
     if ((await inRepo(["ls-files", "-u", "-z"])).length > 0) throw new StopReview("resolve conflicts first");
 
@@ -123,7 +107,7 @@ export function localTree({ repo, runDir }: { repo: string; runDir: string }): C
       base,
       head: snapshot,
       mergeBase,
-      paths: await changedPaths(mergeBase, snapshot),
+      paths: await changedPaths(mergeBase, snapshot, { cwd: runDir, env }),
       text: { body: "", origin: "unavailable" },
       git: { GIT_DIR: privateDir, GIT_INDEX_FILE: indexFile, GIT_WORK_TREE: repo },
     };

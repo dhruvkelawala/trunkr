@@ -1,3 +1,5 @@
+import type { ChangedPath } from "./change.ts";
+
 /** Runs git with the user's global and system config switched off and no inherited GIT_* variables. */
 export class GitError extends Error {
   override name = "GitError";
@@ -42,4 +44,26 @@ export async function gitBytes(args: string[], options: GitOptions): Promise<Uin
 
 export async function git(args: string[], options: GitOptions): Promise<string> {
   return new TextDecoder().decode(await gitBytes(args, options));
+}
+
+function nulSeparated(bytes: Uint8Array): string[] {
+  return new TextDecoder().decode(bytes).split("\0").filter(Boolean);
+}
+
+/** The paths that differ between two commits, with status and line counts (null for binary). */
+export async function changedPaths(from: string, to: string, options: GitOptions): Promise<ChangedPath[]> {
+  const diff = (format: string) => gitBytes(["diff-tree", "-r", "-z", "--no-renames", format, from, to], options);
+  const statuses = nulSeparated(await diff("--name-status"));
+  const counts = new Map<string, [number | null, number | null]>();
+  for (const line of nulSeparated(await diff("--numstat"))) {
+    const [added = "-", removed = "-", path = ""] = line.split("\t");
+    counts.set(path, [added === "-" ? null : Number(added), removed === "-" ? null : Number(removed)]);
+  }
+  const paths: ChangedPath[] = [];
+  for (let index = 0; index + 1 < statuses.length; index += 2) {
+    const path = statuses[index + 1] as string;
+    const [added, removed] = counts.get(path) ?? [null, null];
+    paths.push({ path, status: statuses[index] as ChangedPath["status"], added, removed });
+  }
+  return paths;
 }

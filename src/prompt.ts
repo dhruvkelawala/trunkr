@@ -17,6 +17,7 @@ export function renderPrompt(change: Change, selection: Selection, rules: Rules)
     "",
     "Selected files:",
     ...(files.length ? files : ["(none)"]),
+    ...(change.text.origin !== "unavailable" && change.text.body ? ["", "The pull request as it read then:", change.text.body] : []),
     ...(rules.context ? ["", "Repository context:", rules.context] : []),
   ].join("\n");
 }

@@ -66,6 +66,7 @@ async function review(change: Change, engine: Engine, config: PipelineConfig, si
     findings: kept,
     dropped: dropped.length,
     coverage: report.coverage,
+    snapshot: change.snapshot ?? null,
   };
 }
 
@@ -112,6 +113,7 @@ async function run(source: ChangeSource, config: PipelineConfig, engine: Engine,
       findings: [],
       dropped: 0,
       coverage: null,
+      snapshot: (change as Change | null)?.snapshot ?? null,
     };
   } finally {
     work.abort();
