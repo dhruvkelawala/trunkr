@@ -153,3 +153,23 @@ describe("renames across a secret path", () => {
     });
   });
 });
+
+describe(".gitignore at the policy commit", () => {
+  test("nested files and negations apply as git applies them", async () => {
+    const repo = await makeRepo({
+      ".gitignore": "*.out.ts\n!keep.out.ts\n",
+      "sub/.gitignore": "local/\n",
+      "sub/app.ts": "export const s = 1;\n",
+    });
+    for (const path of ["a.out.ts", "keep.out.ts", "sub/local/x.ts", "local/y.ts"]) await repo.write(path, "export const x = 1;\n");
+    await repo.git("add", "-f", "-A");
+
+    const { outcome } = await reviewLocal(repo);
+
+    expect(outcome.selection?.selected.map(({ path }) => path)).toEqual(["keep.out.ts", "local/y.ts"]);
+    expect(outcome.selection?.leftOut).toEqual([
+      { path: "a.out.ts", reason: "gitignore" },
+      { path: "sub/local/x.ts", reason: "gitignore" },
+    ]);
+  });
+});
