@@ -3,11 +3,13 @@ import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { displayName } from "./brand.ts";
 import type { ChangeSource } from "./change.ts";
-import { noEngine, savedReportEngine } from "./engine.ts";
+import { codexEngine } from "./codex-engine.ts";
+import { refusingEngine, savedReportEngine, type Engine } from "./engine.ts";
 import { githubForge } from "./forge.ts";
 import { localTree } from "./local-tree.ts";
 import { Pipeline, systemClock } from "./pipeline.ts";
 import { replay, replayInputError } from "./replay.ts";
+import { secretPaths } from "./secret-paths.ts";
 import { terminalSink } from "./terminal-sink.ts";
 
 const usage = `usage: ${displayName} review [--saved-report <dir>] [--out <dir>]
@@ -16,8 +18,13 @@ const usage = `usage: ${displayName} review [--saved-report <dir>] [--out <dir>]
 
 review reviews origin/main..HEAD plus your staged, unstaged and untracked work.
 replay reviews a past pull request as it was at --at (default: when --head was
-committed), reading GitHub with GITHUB_TOKEN and posting nothing. Both print the findings, write
-report.json and summary.md, and exit 0 once the review starts.
+committed), reading GitHub with GITHUB_TOKEN and posting nothing. Both print the
+findings, write report.json and summary.md, and exit 0 once the review starts.
+
+The model is reached through TRUNKR_MODEL_URL (a Responses API endpoint),
+TRUNKR_MODEL and TRUNKR_MODEL_KEY, with Codex from TRUNKR_CODEX or PATH
+(installed by ci/install-codex.sh). TRUNKR_EFFORT and TRUNKR_VERIFY_EFFORT
+default to xhigh and medium.
 `;
 
 const deadlineMs = 55 * 60_000;
@@ -53,6 +60,30 @@ function parse(args: string[]): Command | null {
   if (positional.length !== 2 || !repo || !/^[1-9][0-9]*$/.test(pr ?? "")) return null;
   if (replayInputError(options)) return null;
   return { name, repo, pr: Number(pr), options };
+}
+
+const engineSettings = ["TRUNKR_MODEL_URL", "TRUNKR_MODEL", "TRUNKR_MODEL_KEY"] as const;
+
+/** The Codex engine when the model settings are given, and a refusal naming what is missing otherwise. */
+async function engineFor(repo: string | null, runDir: string, env: Record<string, string | undefined>): Promise<Engine> {
+  const missing = engineSettings.filter((name) => !env[name]);
+  if (missing.length === engineSettings.length) {
+    return refusingEngine(`no engine is configured: set ${engineSettings.join(", ")}, or pass --saved-report <dir>`);
+  }
+  if (missing.length > 0) return refusingEngine(`${missing.join(" and ")} ${missing.length === 1 ? "is" : "are"} not set`);
+  return codexEngine({
+    codex: env.TRUNKR_CODEX || Bun.which("codex") || "codex",
+    runDir,
+    runner: env.GITHUB_ACTIONS === "true" ? "ci" : "local",
+    baseUrl: env.TRUNKR_MODEL_URL as string,
+    model: env.TRUNKR_MODEL as string,
+    key: env.TRUNKR_MODEL_KEY as string,
+    // A replay reads only its frozen store, which has no working tree to hold secret files.
+    secretPaths: repo === null ? [] : await secretPaths(repo),
+    hostEnv: env,
+    effort: env.TRUNKR_EFFORT || "xhigh",
+    verifyEffort: env.TRUNKR_VERIFY_EFFORT || "medium",
+  });
 }
 
 async function sameDirectory(a: string, b: string): Promise<boolean> {
@@ -128,7 +159,7 @@ async function main(args: string[]): Promise<number> {
   }
   const runDir = await mkdtemp(`${tmpdir()}/${displayName}-`);
   const outDir = out ?? runDir;
-  const engine = saved ? savedReportEngine(saved) : noEngine;
+  const engine = saved ? savedReportEngine(saved) : await engineFor(command.name === "review" ? (options.repo as string) : null, runDir, process.env);
   const key = process.env.TRUNKR_MODEL_KEY;
   const result = await Pipeline.run(
     changeSource(command, runDir, token),

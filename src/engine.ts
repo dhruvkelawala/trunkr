@@ -22,19 +22,13 @@ export interface Engine {
   usage?(): PassUsage[];
 }
 
-/** The engine until one is configured: preflight refuses, so the run fails soft. */
-export const noEngine: Engine = {
-  name: "none",
-  async preflight() {
-    return { ok: false, reason: "no engine is configured (pass --saved-report <dir> to replay a saved review)" };
-  },
-  async review() {
-    throw new Error("no engine is configured");
-  },
-  async verify() {
-    throw new Error("no engine is configured");
-  },
-};
+/** An engine whose preflight refuses with `reason`, so the run fails soft and says why. */
+export function refusingEngine(reason: string): Engine {
+  const refused = async (): Promise<never> => {
+    throw new Error(reason);
+  };
+  return { name: "none", preflight: async () => ({ ok: false, reason }), review: refused, verify: refused };
+}
 
 /** Replays a saved review: `report.json` and `verdicts.json` in one directory. */
 export function savedReportEngine(dir: string): Engine {
