@@ -1,0 +1,156 @@
+export type PullRequest = {
+  title: string;
+  body: string;
+  createdAt: string;
+  baseRefName: string;
+  baseRefOid: string;
+  headRefOid: string;
+};
+
+/** One version of the PR description. `text` is null when GitHub no longer holds it. */
+export type Edit = { at: string; text: string | null; deleted: boolean };
+export type Rename = { at: string; before: string; after: string };
+export type PullRequestHistory = { edits: Edit[]; renames: Rename[]; baseChanges: Rename[] };
+
+/** Where git fetches a repo's commits from, and the environment that authenticates the fetch. */
+export type GitRemote = { url: string; env: Record<string, string> };
+
+/** Reads from the hosting API. It has no method that writes. */
+export interface Forge {
+  getPullRequest(repo: string, number: number, signal?: AbortSignal): Promise<PullRequest>;
+  pullRequestHistory(repo: string, number: number, signal?: AbortSignal): Promise<PullRequestHistory>;
+  gitRemote(repo: string): GitRemote;
+}
+
+const EDITS = `query($owner: String!, $name: String!, $number: Int!, $cursor: String) {
+  repository(owner: $owner, name: $name) { pullRequest(number: $number) {
+    userContentEdits(first: 100, after: $cursor) {
+      pageInfo { hasNextPage endCursor }
+      nodes { editedAt deletedAt diff }
+    }
+  } }
+}`;
+
+const TIMELINE = `query($owner: String!, $name: String!, $number: Int!, $cursor: String) {
+  repository(owner: $owner, name: $name) { pullRequest(number: $number) {
+    timelineItems(first: 100, after: $cursor, itemTypes: [RENAMED_TITLE_EVENT, BASE_REF_CHANGED_EVENT]) {
+      pageInfo { hasNextPage endCursor }
+      nodes {
+        __typename
+        ... on RenamedTitleEvent { createdAt previousTitle currentTitle }
+        ... on BaseRefChangedEvent { createdAt previousRefName currentRefName }
+      }
+    }
+  } }
+}`;
+
+type Page<T> = { pageInfo: { hasNextPage: boolean; endCursor: string | null }; nodes: T[] };
+type EditNode = { editedAt: string; deletedAt: string | null; diff: string | null };
+type TimelineNode =
+  | { __typename: "RenamedTitleEvent"; createdAt: string; previousTitle: string; currentTitle: string }
+  | { __typename: "BaseRefChangedEvent"; createdAt: string; previousRefName: string; currentRefName: string };
+
+function splitRepo(repo: string): { owner: string; name: string } {
+  const match = /^([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)$/.exec(repo);
+  if (!match || repo.includes("..")) throw new Error(`repo must be owner/name, got ${JSON.stringify(repo)}`);
+  return { owner: match[1] as string, name: match[2] as string };
+}
+
+/**
+ * Git config passed through the environment, so the token authenticates a fetch from
+ * `gitUrl` without being written to any repository's config or appearing on a command line.
+ */
+export function gitAuthEnv(token: string | null | undefined, gitUrl = "https://github.com"): Record<string, string> {
+  if (!token) return {};
+  return {
+    GIT_CONFIG_COUNT: "1",
+    GIT_CONFIG_KEY_0: `http.${gitUrl}/.extraheader`,
+    GIT_CONFIG_VALUE_0: `AUTHORIZATION: basic ${btoa(`x-access-token:${token}`)}`,
+  };
+}
+
+/**
+ * GitHub over REST and GraphQL, read-only: REST calls are GETs and GraphQL documents are
+ * queries. Ported from Lakitu's github-client (argentlabs/ready-reviewer), with permission.
+ */
+export function githubForge({
+  token = null,
+  fetch: fetchImpl = fetch,
+  apiUrl = "https://api.github.com",
+  gitUrl = "https://github.com",
+}: { token?: string | null; fetch?: typeof fetch; apiUrl?: string; gitUrl?: string } = {}): Forge {
+  const headers: Record<string, string> = {
+    Accept: "application/vnd.github+json",
+    "X-GitHub-Api-Version": "2022-11-28",
+    "User-Agent": "trunkr",
+    ...(token ? { Authorization: `Bearer ${token}` } : {}),
+  };
+
+  async function read(path: string, signal?: AbortSignal, query?: { document: string; variables: object }): Promise<unknown> {
+    if (query && !/^\s*query\b/.test(query.document)) throw new Error("the forge client only reads");
+    const init = query
+      ? { method: "POST", headers: { ...headers, "Content-Type": "application/json" }, body: JSON.stringify({ query: query.document, variables: query.variables }) }
+      : { method: "GET", headers };
+    const response = await fetchImpl(`${apiUrl}${path}`, signal ? { ...init, signal } : init);
+    if (!response.ok) throw new Error(`GitHub ${init.method} ${path} failed (${response.status})`);
+    return response.json();
+  }
+
+  async function pages<T>(repo: string, number: number, document: string, field: string, signal?: AbortSignal): Promise<T[]> {
+    const { owner, name } = splitRepo(repo);
+    const nodes: T[] = [];
+    let cursor: string | null = null;
+    for (;;) {
+      const result = (await read("/graphql", signal, { document, variables: { owner, name, number, cursor } })) as {
+        data?: { repository?: { pullRequest?: Record<string, Page<T>> } };
+        errors?: { message: string }[];
+      };
+      if (result.errors?.length) throw new Error(`GitHub GraphQL error: ${result.errors.map((e) => e.message).join("; ")}`);
+      const page = result.data?.repository?.pullRequest?.[field];
+      if (!page) throw new Error(`GitHub returned no ${field} for ${repo}#${number}`);
+      nodes.push(...page.nodes);
+      if (!page.pageInfo.hasNextPage) return nodes;
+      cursor = page.pageInfo.endCursor;
+    }
+  }
+
+  return {
+    async getPullRequest(repo, number, signal) {
+      const { owner, name } = splitRepo(repo);
+      const pull = (await read(`/repos/${owner}/${name}/pulls/${number}`, signal)) as {
+        title: string;
+        body: string | null;
+        created_at: string;
+        base: { ref: string; sha: string };
+        head: { sha: string };
+      };
+      return {
+        title: pull.title,
+        body: pull.body ?? "",
+        createdAt: pull.created_at,
+        baseRefName: pull.base.ref,
+        baseRefOid: pull.base.sha,
+        headRefOid: pull.head.sha,
+      };
+    },
+
+    async pullRequestHistory(repo, number, signal) {
+      const edits = await pages<EditNode>(repo, number, EDITS, "userContentEdits", signal);
+      const timeline = await pages<TimelineNode>(repo, number, TIMELINE, "timelineItems", signal);
+      return {
+        edits: edits.map((edit) => ({ at: edit.editedAt, text: edit.diff, deleted: edit.deletedAt !== null || edit.diff === null })),
+        renames: timeline.flatMap((event) =>
+          event.__typename === "RenamedTitleEvent" ? [{ at: event.createdAt, before: event.previousTitle, after: event.currentTitle }] : [],
+        ),
+        baseChanges: timeline.flatMap((event) =>
+          event.__typename === "BaseRefChangedEvent" ? [{ at: event.createdAt, before: event.previousRefName, after: event.currentRefName }] : [],
+        ),
+      };
+    },
+
+    gitRemote(repo) {
+      const { owner, name } = splitRepo(repo);
+      return { url: `${gitUrl}/${owner}/${name}.git`, env: gitAuthEnv(token, gitUrl) };
+    },
+  };
+}
