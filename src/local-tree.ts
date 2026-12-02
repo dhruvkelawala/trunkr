@@ -1,5 +1,5 @@
 import { constants } from "node:fs";
-import { lstat, mkdir, open, readlink, rm } from "node:fs/promises";
+import { lstat, mkdir, open, readdir, readlink, rm, type Stats } from "node:fs/promises";
 import { StopReview, type Change, type ChangedPath, type ChangeSource } from "./change.ts";
 import { git, gitBytes } from "./git.ts";
 
@@ -23,7 +23,7 @@ function errorCode(error: unknown): string | undefined {
 
 /**
  * The user's work as a snapshot commit in a private bare repository under `runDir`. Their
- * `.git` is only read: no object, index, hook or config is written to it. Tracked paths only.
+ * `.git` is only read: no object, index, hook or config is written to it.
  */
 export function localTree({ repo, runDir }: { repo: string; runDir: string }): ChangeSource {
   const privateDir = `${runDir}/git`;
@@ -40,23 +40,24 @@ export function localTree({ repo, runDir }: { repo: string; runDir: string }): C
     return git(args, { cwd: runDir, env: { ...env, ...snapshotIdentity }, ...(input === undefined ? {} : { input }) });
   };
 
-  async function snapshotObject(entry: IndexEntry): Promise<IndexEntry | null> {
-    if (entry.mode === "160000" || entry.sparse) return entry;
-    const path = `${repo}/${entry.path}`;
-    let stats;
+  async function lstatInRepo(path: string): Promise<Stats | null> {
     try {
-      stats = await lstat(path);
+      return await lstat(`${repo}/${path}`);
     } catch (error) {
       if (errorCode(error) === "ENOENT" || errorCode(error) === "ENOTDIR") return null;
       throw error;
     }
+  }
+
+  /** Writes a regular file's bytes, or a link's own text, never following a link. */
+  async function blobEntry(path: string, stats: Stats): Promise<IndexEntry | null> {
     if (stats.isSymbolicLink()) {
-      const target = await readlink(path);
+      const target = await readlink(`${repo}/${path}`, { encoding: "buffer" });
       const object = (await inPrivate(["hash-object", "-w", "--no-filters", "--stdin"], target)).trim();
-      return { mode: "120000", object, path: entry.path };
+      return { mode: "120000", object, path };
     }
     if (!stats.isFile()) return null;
-    const handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
+    const handle = await open(`${repo}/${path}`, constants.O_RDONLY | constants.O_NOFOLLOW);
     let bytes: Uint8Array;
     try {
       bytes = await handle.readFile();
@@ -64,7 +65,44 @@ export function localTree({ repo, runDir }: { repo: string; runDir: string }): C
       await handle.close();
     }
     const object = (await inPrivate(["hash-object", "-w", "--no-filters", "--stdin"], bytes)).trim();
-    return { mode: stats.mode & 0o100 ? "100755" : "100644", object, path: entry.path };
+    return { mode: stats.mode & 0o100 ? "100755" : "100644", object, path };
+  }
+
+  async function snapshotObject(entry: IndexEntry): Promise<IndexEntry | null> {
+    if (entry.mode === "160000" || entry.sparse) return entry;
+    const stats = await lstatInRepo(entry.path);
+    return stats ? blobEntry(entry.path, stats) : null;
+  }
+
+  /** Untracked files and links, with each untracked folder walked level by level, skipping nested repos. */
+  async function untrackedFiles(): Promise<{ path: string; stats: Stats }[]> {
+    const files: { path: string; stats: Stats }[] = [];
+    let level = nulSeparated(await inRepo(["ls-files", "-z", "--others", "--directory"])).map((path) => path.replace(/\/$/, ""));
+    while (level.length > 0) {
+      const next: string[] = [];
+      for (const path of level) {
+        stillWanted();
+        const stats = await lstatInRepo(path);
+        if (!stats) continue;
+        if (!stats.isDirectory()) {
+          files.push({ path, stats });
+          continue;
+        }
+        if (await lstatInRepo(`${path}/.git`)) continue;
+        for (const name of await readdir(`${repo}/${path}`)) next.push(`${path}/${name}`);
+      }
+      level = next;
+    }
+    return files;
+  }
+
+  async function writeBlobs<T>(items: T[], write: (item: T) => Promise<IndexEntry | null>): Promise<IndexEntry[]> {
+    const entries: IndexEntry[] = [];
+    for (let start = 0; start < items.length; start += 16) {
+      const batch = await Promise.all(items.slice(start, start + 16).map(write));
+      for (const entry of batch) if (entry) entries.push(entry);
+    }
+    return entries;
   }
 
   async function trackedEntries(): Promise<IndexEntry[]> {
@@ -106,12 +144,10 @@ export function localTree({ repo, runDir }: { repo: string; runDir: string }): C
     const head = (await inPrivate(["rev-parse", "--verify", "refs/trunkr/head^{commit}"])).trim();
     const base = (await inPrivate(["rev-parse", "--verify", "refs/trunkr/base^{commit}"])).trim();
 
-    const entries: IndexEntry[] = [];
-    const tracked = await trackedEntries();
-    for (let start = 0; start < tracked.length; start += 16) {
-      const batch = await Promise.all(tracked.slice(start, start + 16).map(snapshotObject));
-      for (const entry of batch) if (entry) entries.push(entry);
-    }
+    const entries = [
+      ...(await writeBlobs(await trackedEntries(), snapshotObject)),
+      ...(await writeBlobs(await untrackedFiles(), ({ path, stats }) => blobEntry(path, stats))),
+    ];
     await inPrivate(["update-index", "-z", "--index-info"], entries.map((e) => `${e.mode} ${e.object}\t${e.path}\0`).join(""));
     const tree = (await inPrivate(["write-tree"])).trim();
     const snapshot = (await inPrivate(["commit-tree", tree, "-p", head, "-m", "trunkr snapshot"])).trim();

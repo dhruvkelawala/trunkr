@@ -3,7 +3,7 @@ import { writeFile } from "node:fs/promises";
 import type { Change } from "../src/change.ts";
 import { localTree } from "../src/local-tree.ts";
 import { Pipeline } from "../src/pipeline.ts";
-import { config, fakeClock, fakeEngine, makeRepo, recordingSink, report, run, snapshotDir, tempDir, testEnv } from "./support.ts";
+import { config, fakeClock, fakeEngine, makeRepo, recordingSink, repoAt, report, run, snapshotDir, tempDir, testEnv } from "./support.ts";
 
 /** Runs a review whose engine reads the snapshot through the private git directory while it exists. */
 async function reviewSeeing(repoDir: string, look: (git: (...args: string[]) => Promise<string>, change: Change, runDir: string) => Promise<void>) {
@@ -59,6 +59,25 @@ describe("LocalTree", () => {
 
     expect(result.status).toBe("complete");
     expect(await Bun.file(`${runDir}/git/HEAD`).exists()).toBe(false);
+  });
+
+  test("snapshots untracked files, walking a new folder file by file and skipping nested repos", async () => {
+    const repo = await makeRepo({ "src/app.ts": "export const a = 1;\n" });
+    await repo.write("src/extra.ts", "extra\n");
+    await repo.write("lib/new/one.ts", "one\n");
+    await repo.write("lib/new/deep/two.ts", "two\n");
+    const nested = repoAt(`${repo.dir}/vendor/inner`);
+    await run(["git", "init", "-q", nested.dir], { cwd: repo.dir });
+    await nested.write("inner.ts", "inner\n");
+
+    await reviewSeeing(repo.dir, async (git, change) => {
+      expect(await git("show", `${change.head}:lib/new/deep/two.ts`)).toBe("two\n");
+      expect(change.paths.map(({ path, status }) => `${status} ${path}`).sort()).toEqual([
+        "A lib/new/deep/two.ts",
+        "A lib/new/one.ts",
+        "A src/extra.ts",
+      ]);
+    });
   });
 
   test("ignores the user's global git config and inherited GIT_* variables", async () => {

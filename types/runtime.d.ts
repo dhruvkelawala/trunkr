@@ -42,9 +42,11 @@ declare module "node:fs" {
 }
 
 declare module "node:fs/promises" {
-  interface Stats {
+  export interface Stats {
     mode: number;
+    size: number;
     isFile(): boolean;
+    isDirectory(): boolean;
     isSymbolicLink(): boolean;
   }
   interface FileHandle {
@@ -58,9 +60,11 @@ declare module "node:fs/promises" {
   }
   export function lstat(path: string): Promise<Stats>;
   export function readdir(path: string, options: { recursive: true; withFileTypes: true }): Promise<Dirent[]>;
+  export function readdir(path: string): Promise<string[]>;
   export function readFile(path: string): Promise<Uint8Array>;
   export function writeFile(path: string, data: string | Uint8Array, options?: { flag: "wx" }): Promise<void>;
   export function readlink(path: string): Promise<string>;
+  export function readlink(path: string, options: { encoding: "buffer" }): Promise<Uint8Array>;
   export function realpath(path: string): Promise<string>;
   export function open(path: string, flags: number): Promise<FileHandle>;
   export function mkdir(path: string, options: { recursive: true }): Promise<string | undefined>;
