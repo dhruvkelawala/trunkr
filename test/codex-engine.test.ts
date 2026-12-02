@@ -2,9 +2,11 @@
 // inert dummy key. Needs the codex-package install (ci/install-codex.sh).
 import { describe, expect, test } from "bun:test";
 import { mkdir, writeFile } from "node:fs/promises";
-import { codexEngine, type CodexEngineOptions } from "../src/codex-engine.ts";
+import { chmod } from "node:fs/promises";
+import { codexEngine, strictSchema, type CodexEngineOptions } from "../src/codex-engine.ts";
+import { reportSchema } from "../src/report.ts";
 import { Pipeline } from "../src/pipeline.ts";
-import { config, dummyKey, fakeClock, launchOptions, makeRepo, recordingSink, report, responsesEndpoint, tempDir } from "./support.ts";
+import { config, dummyKey, fakeClock, launchOptions, localChange, makeRepo, recordingSink, report, responsesEndpoint, tempDir } from "./support.ts";
 
 const engineOptions = (overrides: Partial<CodexEngineOptions> & { runDir: string }): CodexEngineOptions => ({
   ...launchOptions(overrides),
@@ -55,5 +57,77 @@ describe("the Codex engine", () => {
     } finally {
       endpoint.stop();
     }
+  });
+
+  describe("preflight", () => {
+    const preflight = async (baseUrl: string, overrides: Partial<CodexEngineOptions> = {}) =>
+      codexEngine(engineOptions({ runDir: await tempDir(), baseUrl, ...overrides })).preflight(new AbortController().signal);
+    const error = (status: number, message: string, code = "") =>
+      () => Response.json({ error: { message, type: "invalid_request_error", code } }, { status });
+
+    test("passes an endpoint that answers the real strict report schema", async () => {
+      const endpoint = responsesEndpoint();
+      try {
+        expect(await preflight(endpoint.url)).toEqual({ ok: true });
+        const format = (endpoint.requests[0]?.body.text as { format: object }).format;
+        expect(endpoint.requests[0]?.authorization).toBe(`Bearer ${dummyKey}`);
+        expect(format).toMatchObject({ type: "json_schema", strict: true, schema: strictSchema(reportSchema) });
+      } finally {
+        endpoint.stop();
+      }
+    });
+
+    const refusals: { name: string; reply?: () => string | Response; reason: RegExp }[] = [
+      { name: "a refused connection", reason: /^could not reach http:\/\/127\.0\.0\.1:\d+\/v1\/responses: / },
+      { name: "no Responses API", reply: () => new Response("404 page not found", { status: 404 }), reason: /has no Responses API \(HTTP 404\)/ },
+      { name: "an answer that is not a Responses API response", reply: () => Response.json({ choices: [] }), reason: /did not answer like a Responses API/ },
+      { name: "a refused key", reply: error(401, "Invalid API key"), reason: /refused the key \(HTTP 401\)/ },
+      { name: "a rejected schema", reply: error(400, "Invalid schema for response_format", "invalid_json_schema"), reason: /rejected the strict output schema: Invalid schema for response_format/ },
+      { name: "an answer that breaks the schema", reply: () => JSON.stringify({ change_model: "x", findings: "none" }), reason: /broke the strict output schema: review report is missing coverage/ },
+    ];
+    for (const { name, reply, reason } of refusals) {
+      test(`reports ${name}`, async () => {
+        const endpoint = responsesEndpoint(reply);
+        if (!reply) endpoint.stop();
+        try {
+          const result = await preflight(endpoint.url);
+          expect(result.ok).toBe(false);
+          expect(result.ok ? "" : result.reason).toMatch(reason);
+        } finally {
+          endpoint.stop();
+        }
+      });
+    }
+
+    test("reports a Codex that is not a codex-package install", async () => {
+      const endpoint = responsesEndpoint();
+      const lone = `${await tempDir()}/codex`;
+      await writeFile(lone, "#!/bin/sh\n");
+      await chmod(lone, 0o755);
+      try {
+        const result = await preflight(endpoint.url, { codex: lone });
+        expect(result.ok ? "" : result.reason).toMatch(/is not a codex-package install: no codex-resources\/bwrap/);
+        expect(endpoint.requests).toEqual([]);
+      } finally {
+        endpoint.stop();
+      }
+    });
+  });
+
+  test("a disallowed event stops the session at once", async () => {
+    const standIn = `${await tempDir()}/codex`;
+    await writeFile(
+      standIn,
+      `#!/bin/sh\necho '{"type":"item.started","item":{"type":"file_change"}}'\nsleep 30\necho '{"type":"turn.completed","usage":{}}'\n`,
+    );
+    await chmod(standIn, 0o755);
+    const { runDir, change } = await localChange();
+    const engine = codexEngine(engineOptions({ runDir, codex: standIn }));
+    const started = Date.now();
+
+    const error = await engine.review({ prompt: "review", schema: reportSchema, change }, new AbortController().signal).catch((e: Error) => e);
+
+    expect(String(error)).toContain("codex stopped: the review pass produced file_change");
+    expect(Date.now() - started).toBeLessThan(10_000);
   });
 });

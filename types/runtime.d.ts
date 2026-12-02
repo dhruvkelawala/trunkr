@@ -58,6 +58,7 @@ declare const process: {
   argv: string[];
   cwd(): string;
   exit(code: number): never;
+  kill(pid: number, signal: string): void;
   stdout: { write(text: string): void };
   stderr: { write(text: string): void };
 };
@@ -96,6 +97,7 @@ declare module "node:fs/promises" {
   export function open(path: string, flags: number): Promise<FileHandle>;
   export function mkdir(path: string, options: { recursive: true }): Promise<string | undefined>;
   export function mkdtemp(prefix: string): Promise<string>;
+  export function chmod(path: string, mode: number): Promise<void>;
   export function rm(path: string, options: { recursive?: true; force: true }): Promise<void>;
   export function symlink(target: string, path: string): Promise<void>;
 }

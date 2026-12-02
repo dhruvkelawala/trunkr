@@ -34,6 +34,8 @@ export type Exec = {
   usage: Usage[];
   /** The last error Codex reported in its events or on stderr. */
   error: string | null;
+  /** Disallowed event items the session produced; the first one stopped it. */
+  stoppedFor: string[];
 };
 
 /** One Codex launch: fresh HOME and CODEX_HOME under the run directory, removed by close(). */
@@ -46,6 +48,9 @@ export type Session = {
 };
 
 const keyEnv = "TRUNKR_ENGINE_KEY";
+
+/** Event items a review or verify session may produce. Anything else stops it. */
+const allowedItems = new Set(["agent_message", "command_execution", "reasoning", "error"]);
 
 const featuresOff = [
   "apps", "browser_use", "browser_use_external", "computer_use", "goals", "hooks",
@@ -137,7 +142,13 @@ export async function openSession(options: LaunchOptions, change: Change): Promi
         "--output-schema", schemaFile, "-o", lastMessageFile,
         prompt,
       ];
-      const ran = await run(codex, args, at);
+      const stoppedFor: string[] = [];
+      const ran = await run(codex, args, at, (line, stop) => {
+        const item = parseEvents(line)[0]?.item;
+        if (!item?.type || allowedItems.has(item.type)) return;
+        stoppedFor.push(item.type === "mcp_tool_call" ? `mcp_tool_call(${item.server}/${item.tool})` : item.type);
+        stop();
+      });
       const events = parseEvents(ran.stdout);
       const lastMessage = await readFile(lastMessageFile)
         .then((bytes) => new TextDecoder().decode(bytes))
@@ -147,6 +158,7 @@ export async function openSession(options: LaunchOptions, change: Change): Promi
         lastMessage,
         usage: events.flatMap((event) => (event.type === "turn.completed" && event.usage ? [usageOf(event.usage)] : [])),
         error: lastError(events) ?? (ran.code === 0 ? null : ran.stderr.trim().split("\n").at(-1) ?? null),
+        stoppedFor,
       };
     },
     sandbox: (argv) => run(codex, ["sandbox", ...config(sandboxSettings), "--", ...argv], at),
@@ -154,7 +166,13 @@ export async function openSession(options: LaunchOptions, change: Change): Promi
   };
 }
 
-type Event = { type?: string; usage?: Partial<Usage>; message?: string; error?: { message?: string }; item?: { type?: string } };
+type Event = {
+  type?: string;
+  usage?: Partial<Usage>;
+  message?: string;
+  error?: { message?: string };
+  item?: { type?: string; server?: string; tool?: string };
+};
 
 function parseEvents(stdout: string): Event[] {
   return stdout.split("\n").flatMap((line) => {
@@ -181,12 +199,33 @@ function lastError(events: Event[]): string | null {
   return failed?.error?.message ?? failed?.message ?? null;
 }
 
-function run(command: string, args: string[], options: { cwd: string; env: Record<string, string> }): Promise<Ran> {
+/** Runs a command to its end, calling `onLine` with each complete stdout line and a way to kill it. */
+function run(
+  command: string,
+  args: string[],
+  options: { cwd: string; env: Record<string, string> },
+  onLine?: (line: string, stop: () => void) => void,
+): Promise<Ran> {
   return new Promise((resolve) => {
-    const child = spawn(command, args, { cwd: options.cwd, env: options.env, stdio: ["ignore", "pipe", "pipe"] });
+    // Its own process group, so stopping it also stops every process it started.
+    const child = spawn(command, args, { cwd: options.cwd, env: options.env, stdio: ["ignore", "pipe", "pipe"], detached: true });
+    const stop = () => {
+      try {
+        if (child.pid) process.kill(-child.pid, "SIGKILL");
+      } catch {
+        child.kill("SIGKILL");
+      }
+    };
     let stdout = "";
     let stderr = "";
-    child.stdout.on("data", (chunk) => (stdout += chunk));
+    let pending = "";
+    child.stdout.on("data", (chunk) => {
+      stdout += chunk;
+      pending += chunk;
+      const lines = pending.split("\n");
+      pending = lines.pop() ?? "";
+      for (const line of lines) onLine?.(line, stop);
+    });
     child.stderr.on("data", (chunk) => (stderr += chunk));
     child.on("error", (error) => resolve({ code: 1, stdout, stderr: `${stderr}${error.message}` }));
     child.on("close", (code) => resolve({ code: code ?? 1, stdout, stderr }));
