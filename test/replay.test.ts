@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { readdir } from "node:fs/promises";
 import type { Change } from "../src/change.ts";
+import { gitAuthEnv } from "../src/forge.ts";
 import { git } from "../src/git.ts";
 import { Pipeline } from "../src/pipeline.ts";
 import { replay } from "../src/replay.ts";
@@ -90,5 +91,48 @@ describe("replay", () => {
     expect(seen.ownFile).toBe("feature.txt");
     expect(seen.runDir).toEqual(["git"]);
     expect(await readdir(runDir)).toEqual([]);
+  });
+
+  test("the GitHub token never reaches the store's config, a warning, report.json or summary.md", async () => {
+    const token = "ghp_replay0123456789abcdef";
+    const remote = await pastPullRequest();
+    const env = gitAuthEnv(token);
+    let storeConfig = "";
+    const engine = fakeEngine({
+      review: async ({ change }) => {
+        storeConfig = await git(["config", "--list", "--show-origin"], { cwd: remote.dir, env: change.git });
+        return report([]);
+      },
+    });
+    const ok = await Pipeline.run(
+      replay({ forge: fakeForge({ remote: remote.dir, pull: remote.pull, history: remote.history, env }), repo: "octo/app", pr: 7, head: remote.head, at: "2026-11-12T00:00:00Z", runDir: await tempDir() }),
+      config({ secrets: [token] }),
+      engine,
+      recordingSink(),
+      fakeClock(),
+    );
+    expect(ok.status).toBe("complete");
+    expect(storeConfig).not.toContain("extraheader");
+    expect(storeConfig).not.toContain("credential");
+    expect(storeConfig).not.toContain(btoa(`x-access-token:${token}`));
+
+    const out = await tempDir();
+    const failing = fakeForge({
+      remote: remote.dir,
+      pull: remote.pull,
+      env,
+      fail: { pullRequestHistory: new Error(`401 for ${token}, header ${btoa(`x-access-token:${token}`)}`) },
+    });
+    const failed = await Pipeline.run(
+      replay({ forge: failing, repo: "octo/app", pr: 7, head: remote.head, runDir: await tempDir() }),
+      config({ secrets: [token] }),
+      fakeEngine({}),
+      terminalSink(out, () => {}),
+      fakeClock(),
+    );
+    expect(failed.status).toBe("failed");
+    const written = [failed.warning ?? "", await Bun.file(`${out}/report.json`).text(), await Bun.file(`${out}/summary.md`).text()].join("\n");
+    expect(written).toContain("401 for [redacted]");
+    for (const form of [token, btoa(token), btoa(`x-access-token:${token}`)]) expect(written).not.toContain(form);
   });
 });
