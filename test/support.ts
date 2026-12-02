@@ -175,6 +175,14 @@ export function fakeClock(expired = false): Clock {
   };
 }
 
+/** A saved review with one finding, for `--saved-report`. */
+export async function savedReview(): Promise<string> {
+  const dir = await tempDir();
+  await writeFile(`${dir}/report.json`, report([finding({ title: "Counter overflows" })]));
+  await writeFile(`${dir}/verdicts.json`, verdicts([{}]));
+  return dir;
+}
+
 export const config = (overrides: Partial<PipelineConfig> = {}): PipelineConfig => ({
   deadlineMs: 55 * 60_000,
   secrets: [],

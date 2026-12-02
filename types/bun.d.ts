@@ -8,6 +8,7 @@ declare module "bun:test" {
     toEqual(expected: unknown): void;
     toContain(expected: unknown): void;
     toMatch(expected: string | RegExp): void;
+    toBeGreaterThan(expected: number): void;
   }
   export function describe(name: string, body: () => void): void;
   export function test(name: string, body: () => void | Promise<void>): void;
@@ -19,6 +20,13 @@ declare namespace Bun {
     text(): Promise<string>;
     exists(): Promise<boolean>;
   }
+}
+
+declare class Request {
+  readonly url: string;
+  readonly method: string;
+  readonly headers: { get(name: string): string | null };
+  text(): Promise<string>;
 }
 
 declare const Bun: {
@@ -35,6 +43,10 @@ declare const Bun: {
       stderr: "pipe";
     },
   ): { stdout: ReadableStream; stderr: ReadableStream; exited: Promise<number> };
+  serve(options: {
+    port: number;
+    fetch(request: Request): Promise<Response> | Response;
+  }): { readonly port: number; stop(): void };
   YAML: { parse(text: string): unknown };
   Glob: new (pattern: string) => {
     scan(options: { cwd: string; onlyFiles?: boolean }): AsyncIterable<string>;

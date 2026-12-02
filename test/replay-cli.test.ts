@@ -1,0 +1,79 @@
+import { describe, expect, test } from "bun:test";
+import { fakeGitHub, pastPullRequest } from "./fake-forge.ts";
+import { makeRepo, run, savedReview, tempDir, testEnv, trunkrHome } from "./support.ts";
+
+const token = "ghp_cli0123456789abcdef";
+
+/** A fake GitHub on localhost for `bin/trunkr`: its API over HTTP and its git remotes on disk. */
+async function localGitHub() {
+  const gitRoot = await tempDir();
+  const remote = await pastPullRequest(`${gitRoot}/octo/app.git`);
+  const github = fakeGitHub({
+    pull: {
+      title: remote.pull.title,
+      body: remote.pull.body,
+      created_at: remote.pull.createdAt,
+      base: { ref: remote.pull.baseRefName, sha: remote.pull.baseRefOid },
+      head: { sha: remote.pull.headRefOid },
+    },
+    edits: [remote.history.edits.map((edit) => ({ editedAt: edit.at, deletedAt: null, diff: edit.text }))],
+    timeline: [
+      remote.history.renames.map((rename) => ({
+        __typename: "RenamedTitleEvent",
+        createdAt: rename.at,
+        previousTitle: rename.before,
+        currentTitle: rename.after,
+      })),
+    ],
+  });
+  const server = Bun.serve({
+    port: 0,
+    fetch: async (request) =>
+      github.fetch(request.url, {
+        method: request.method,
+        headers: { Authorization: request.headers.get("Authorization") ?? "" },
+        ...(request.method === "GET" ? {} : { body: await request.text() }),
+      }),
+  });
+  const env = {
+    ...testEnv,
+    GITHUB_API_URL: `http://localhost:${server.port}`,
+    GITHUB_SERVER_URL: gitRoot,
+    GITHUB_TOKEN: token,
+  };
+  return { remote, requests: github.requests, env, stop: () => server.stop() };
+}
+
+describe("trunkr replay", () => {
+  test("writes report.json and summary.md for a past PR, and only reads from GitHub", async () => {
+    const github = await localGitHub();
+    const out = await tempDir();
+    const caller = await makeRepo();
+    try {
+      const { code, stdout } = await run(
+        [`${trunkrHome}/bin/trunkr`, "replay", "octo/app", "7", "--head", github.remote.head, "--at", "2026-11-12T00:00:00Z", "--saved-report", await savedReview(), "--out", out],
+        { cwd: caller.dir, env: github.env, allowFailure: true },
+      );
+
+      expect(code).toBe(0);
+      expect(stdout).toContain("HIGH src/app.ts:1 Counter overflows");
+      const written = JSON.parse(await Bun.file(`${out}/report.json`).text());
+      expect(written.status).toBe("complete");
+      expect(written.head).toBe(github.remote.head);
+      expect(written.snapshot.base).toEqual({
+        value: github.remote.base,
+        provenance: "inferred",
+        how: "branch-at-time: the last first-parent commit on main committed at or before 2026-11-12T00:00:00.000Z",
+      });
+      expect(await Bun.file(`${out}/summary.md`).text()).toContain("## Snapshot");
+      expect(github.requests.length).toBeGreaterThan(0);
+      for (const request of github.requests) {
+        expect(request.method === "GET" || (request.path === "/graphql" && /^\s*query\b/.test(request.query ?? ""))).toBe(true);
+        expect(request.authorization).toBe(`Bearer ${token}`);
+      }
+      expect(JSON.stringify(written)).not.toContain(token);
+    } finally {
+      github.stop();
+    }
+  });
+});
