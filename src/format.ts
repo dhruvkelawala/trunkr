@@ -1,6 +1,8 @@
 import { displayName } from "./brand.ts";
 import type { ChangedPath, Snapshot, Sourced } from "./change.ts";
 import type { PassUsage } from "./engine.ts";
+import { renderState, type FindingsState, type KeyedFinding, type Since, type StateFinding } from "./findings.ts";
+import { markers } from "./markers.ts";
 import type { Finding, Report } from "./report.ts";
 import type { LeftOut } from "./select.ts";
 
@@ -11,7 +13,16 @@ export type Outcome = {
   base: string | null;
   engine: string;
   model: string | null;
-  findings: Finding[];
+  /** The open findings, worst first: this review's verified findings and earlier ones still open. */
+  findings: KeyedFinding[];
+  /** Earlier findings that recheck found fixed in this run. */
+  fixed: StateFinding[];
+  /** What changed since the earlier state's head, or null when there was no earlier state. */
+  since: Since | null;
+  /** The 0-5 confidence score of a complete review. */
+  score: { score: number; reason: string; scope: string } | null;
+  /** The state the next run starts from. A failed run carries the earlier state forward. */
+  state: FindingsState | null;
   dropped: number;
   coverage: Report["coverage"] | null;
   /** Which changed files were reviewed, and why each other one was left out. Null when no selection ran. */
@@ -59,10 +70,22 @@ function snapshotLines(snapshot: Snapshot): string[] {
   ];
 }
 
+const short = (sha: string) => `\`${sha.slice(0, 12)}\``;
+
 export function format(outcome: Outcome): Formatted {
-  const lines = [`# ${displayName} review`, ""];
+  const lines = [`<!-- ${markers.summary} -->`];
+  if (outcome.state) lines.push(renderState(outcome.state));
+  lines.push(`# ${displayName} review`, "");
   if (outcome.status !== "complete") {
     lines.push(`**${outcome.status === "stopped" ? "Stopped" : "Failed"}:** ${outcome.reason ?? "unknown reason"}`, "");
+  }
+  if (outcome.score) {
+    const { score, reason, scope } = outcome.score;
+    lines.push(`**Confidence ${score}/5** · ${reason}. ${scope}`, "");
+  }
+  if (outcome.since) {
+    const { head, new: fresh, stillOpen, fixed } = outcome.since;
+    lines.push(`${fresh} new · ${stillOpen} still open · ${fixed} fixed since ${short(head)}`, "");
   }
   if (outcome.head) lines.push(`- Reviewed: \`${outcome.head.slice(0, 12)}\` against \`${outcome.base?.slice(0, 12)}\``);
   lines.push(`- Engine: ${outcome.engine}${outcome.model ? `, model ${outcome.model}` : ""}`);
@@ -87,6 +110,11 @@ export function format(outcome: Outcome): Formatted {
         ...(finding.suggestion ? [`- Suggestion: ${finding.suggestion}`] : []),
         "",
       );
+    }
+    if (outcome.fixed.length) {
+      lines.push("## Fixed", "");
+      for (const finding of outcome.fixed) lines.push(`- \`${location(finding)}\` ${finding.title}: fixed in ${short(finding.fixed_in ?? "")}`);
+      lines.push("");
     }
   }
   if (outcome.selection) {

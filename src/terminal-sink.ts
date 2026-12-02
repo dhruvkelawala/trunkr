@@ -1,7 +1,13 @@
 import { mkdir, rm, writeFile } from "node:fs/promises";
+import type { StateRecord } from "./findings.ts";
 import { location, type Formatted } from "./format.ts";
 
 export interface Sink {
+  /**
+   * The records that may hold the earlier run's state, and trunkr's own identity to trust them by.
+   * A sink with nowhere to keep state (the terminal) has none.
+   */
+  earlier?(signal: AbortSignal): Promise<{ self: number; records: StateRecord[] }>;
   deliver(result: Formatted): Promise<void>;
 }
 

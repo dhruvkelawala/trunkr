@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { ChangeSource } from "../src/change.ts";
+import { findingKey } from "../src/findings.ts";
 import { localTree } from "../src/local-tree.ts";
 import { Pipeline } from "../src/pipeline.ts";
 import { config, fakeClock, fakeEngine, finding, makeRepo, recordingSink, report, tempDir, trunkrHome, verdicts } from "./support.ts";
@@ -32,7 +33,7 @@ describe("Pipeline.run", () => {
     expect(prompt).toContain("- src/old.ts: deleted");
     expect(sink.delivered.length).toBe(1);
     const { outcome, summary } = sink.delivered[0]!;
-    expect(outcome.findings).toEqual([kept]);
+    expect(outcome.findings).toEqual([{ ...kept, key: findingKey(kept) }]);
     expect(outcome.dropped).toBe(1);
     expect(prompt).toContain(`Head: ${outcome.head}`);
     expect(summary).toContain("## high: Counter overflows");

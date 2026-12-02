@@ -1,0 +1,207 @@
+// Finding keys, matching across runs, the 0-5 score and the hidden state that carries findings
+// from one run to the next. Ported from Lakitu's review-findings.mjs, review-score.mjs,
+// review-summary.mjs and recheck.mjs (Argent Labs, with permission; see NOTICE).
+import { createHash } from "node:crypto";
+import { markers } from "./markers.ts";
+import { isFinding, type Finding, type Report, type Verdict } from "./report.ts";
+
+/** A finding with its stable key. The key stays the one it was first reported under. */
+export type KeyedFinding = Finding & { key: string };
+
+export type StateFinding = KeyedFinding & { status: "open" | "fixed"; fixed_in?: string };
+
+/** What one run hands the next: the commits it reviewed and every finding it knows of. */
+export type FindingsState = { version: 1; head: string; base: string; findings: StateFinding[] };
+
+/** A comment, issue or record that may carry state, with who wrote it and who last edited it (null: never edited). */
+export type StateRecord = { body: string; author: number | null; editor: number | null };
+
+const words = (title: string) =>
+  title
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+
+/** A hash of the path, the category and the title's words, so rewording punctuation or moving lines keeps it. */
+export function findingKey(finding: Pick<Finding, "path" | "category" | "title">): string {
+  return createHash("sha256").update(`${finding.path}\0${finding.category}\0${words(finding.title)}`).digest("hex").slice(0, 12);
+}
+
+function span(finding: Finding): [number, number] | null {
+  if (finding.start_line === undefined) return null;
+  const end = finding.end_line ?? finding.start_line;
+  return [Math.min(finding.start_line, end), Math.max(finding.start_line, end)];
+}
+
+function distance(a: Finding, b: Finding): number {
+  const [x, y] = [span(a), span(b)];
+  if (!x || !y) return Number.POSITIVE_INFINITY;
+  if (x[0] <= y[1] && y[0] <= x[1]) return 0;
+  return Math.min(Math.abs(x[0] - y[1]), Math.abs(y[0] - x[1]));
+}
+
+/**
+ * Pairs new findings with earlier ones: equal keys first, then, on the same path and category,
+ * the nearest lines within `maxDistance`. A matched finding keeps the earlier key.
+ */
+export function matchFindings(current: Finding[], earlier: KeyedFinding[], maxDistance = 15) {
+  const usedEarlier = new Set<number>();
+  const pairs = new Map<number, number>();
+  current.forEach((finding, index) => {
+    const key = findingKey(finding);
+    const match = earlier.findIndex((candidate, at) => !usedEarlier.has(at) && candidate.key === key);
+    if (match === -1) return;
+    usedEarlier.add(match);
+    pairs.set(index, match);
+  });
+  const near: { index: number; at: number; gap: number }[] = [];
+  current.forEach((finding, index) => {
+    if (pairs.has(index)) return;
+    earlier.forEach((candidate, at) => {
+      if (usedEarlier.has(at) || candidate.path !== finding.path || candidate.category !== finding.category) return;
+      const gap = distance(finding, candidate);
+      if (gap <= maxDistance) near.push({ index, at, gap });
+    });
+  });
+  near.sort((a, b) => a.gap - b.gap || a.index - b.index || a.at - b.at);
+  for (const { index, at } of near) {
+    if (pairs.has(index) || usedEarlier.has(at)) continue;
+    usedEarlier.add(at);
+    pairs.set(index, at);
+  }
+  const matched: { finding: KeyedFinding; earlier: KeyedFinding }[] = [];
+  const fresh: KeyedFinding[] = [];
+  current.forEach((finding, index) => {
+    const at = pairs.get(index);
+    if (at === undefined) fresh.push({ ...finding, key: findingKey(finding) });
+    else matched.push({ finding: { ...finding, key: (earlier[at] as KeyedFinding).key }, earlier: earlier[at] as KeyedFinding });
+  });
+  return { matched, fresh, unmatched: earlier.filter((_, at) => !usedEarlier.has(at)) };
+}
+
+/**
+ * A recheck verdict on an earlier open finding at the new head. Reviewers vary from run to run, so
+ * a finding is fixed only when its premise no longer holds.
+ */
+export const recheckFixed = (verdict: Verdict): boolean => verdict.premise === "fails";
+
+/** What changed since the earlier state's head. */
+export type Since = { head: string; new: number; stillOpen: number; fixed: number };
+
+const severityOrder = { critical: 0, high: 1, medium: 2, low: 3 } as const;
+
+/**
+ * The state after a review at `head`: this review's findings, matched to earlier ones so they keep
+ * their keys, plus earlier open findings it didn't repeat, which stay open unless `fixedKeys` (from
+ * recheck) holds them. Open findings are sorted worst first; earlier fixed findings are kept.
+ */
+export function advance(
+  earlier: FindingsState | null,
+  found: Finding[],
+  fixedKeys: ReadonlySet<string>,
+  at: { head: string; base: string },
+): { open: KeyedFinding[]; fixed: StateFinding[]; since: Since | null; state: FindingsState } {
+  const { matched, fresh, unmatched } = matchFindings(found, earlier?.findings ?? []);
+  const open: KeyedFinding[] = [...matched.map(({ finding }) => finding), ...fresh];
+  const fixed: StateFinding[] = [];
+  const keptFixed: StateFinding[] = [];
+  for (const finding of unmatched as StateFinding[]) {
+    if (finding.status === "fixed") keptFixed.push(finding);
+    else if (fixedKeys.has(finding.key)) fixed.push({ ...finding, status: "fixed", fixed_in: at.head });
+    else {
+      const { status: _status, fixed_in: _fixedIn, ...still } = finding;
+      open.push(still);
+    }
+  }
+  open.sort((a, b) => severityOrder[a.severity] - severityOrder[b.severity]);
+  const since = earlier && { head: earlier.head, new: fresh.length, stillOpen: open.length - fresh.length, fixed: fixed.length };
+  const state: FindingsState = {
+    version: 1,
+    ...at,
+    findings: [...open.map((finding) => ({ ...finding, status: "open" as const })), ...fixed, ...keptFixed],
+  };
+  return { open, fixed, since, state };
+}
+
+const severityScore = { critical: 1, high: 2, medium: 3, low: 4 } as const;
+
+/**
+ * The 0-5 confidence score: 5 with nothing open and complete coverage, then the worst open
+ * finding (low 4, medium 3, high 2, critical 1), capped at 3 when coverage is not complete.
+ */
+export function score(open: Finding[], coverage: Report["coverage"]): { score: number; reason: string; scope: string } {
+  let value = 5;
+  let worst: Finding["severity"] | null = null;
+  for (const { severity } of open) {
+    if (severityScore[severity] < value) {
+      value = severityScore[severity];
+      worst = severity;
+    }
+  }
+  const { status, selected_files: selected, reviewed_files: reviewed } = coverage;
+  const complete = status === "complete" && reviewed >= selected;
+  if (!complete) value = Math.min(value, 3);
+
+  let reason = status === "nothing-selected" ? "No reviewable files selected" : "No open findings";
+  if (worst) {
+    const count = open.filter((finding) => finding.severity === worst).length;
+    reason = `${count} ${worst} finding${count === 1 ? "" : "s"} open${open.length > count ? ` (${open.length} total)` : ""}`;
+  }
+  let scope = "Tests not run.";
+  if (!complete && status !== "nothing-selected") {
+    const missed = selected - reviewed;
+    scope =
+      missed > 0
+        ? `${missed} of ${selected} selected ${selected === 1 ? "file" : "files"} ${missed === 1 ? "was" : "were"} not reviewed. Tests not run.`
+        : "Coverage is incomplete. Tests not run.";
+  }
+  return { score: value, reason, scope };
+}
+
+const statePattern = new RegExp(`<!-- ${markers.state} (\\{[^>]*\\}) -->`);
+
+/** The state as a hidden comment. `<` and `>` are escaped, so no text inside can end the comment early. */
+export function renderState(state: FindingsState): string {
+  const json = JSON.stringify(state).replaceAll("<", "\\u003c").replaceAll(">", "\\u003e");
+  return `<!-- ${markers.state} ${json} -->`;
+}
+
+const isSha = (value: unknown) => typeof value === "string" && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(value);
+
+function isStateFinding(value: unknown): value is StateFinding {
+  if (!isFinding(value)) return false;
+  const { key, status, fixed_in } = value as Partial<StateFinding>;
+  if (typeof key !== "string" || !/^[0-9a-f]{12}$/.test(key)) return false;
+  if (status === "open") return fixed_in === undefined;
+  return status === "fixed" && isSha(fixed_in);
+}
+
+/** The state in `text`, or null when there is none or any part of it is malformed, including any SHA. */
+export function parseState(text: string): FindingsState | null {
+  const match = statePattern.exec(text);
+  if (!match) return null;
+  let value: Partial<FindingsState>;
+  try {
+    value = JSON.parse(match[1] as string);
+  } catch {
+    return null;
+  }
+  if (typeof value !== "object" || value === null || value.version !== 1 || !isSha(value.head) || !isSha(value.base)) return null;
+  if (!Array.isArray(value.findings) || !value.findings.every(isStateFinding)) return null;
+  if (new Set(value.findings.map(({ key }) => key)).size !== value.findings.length) return null;
+  return value as FindingsState;
+}
+
+/**
+ * The newest state trunkr itself wrote: from a record authored by `self` and never edited, or last
+ * edited by `self`. A marker anywhere else is ignored.
+ */
+export function trustedState(records: StateRecord[], self: number): FindingsState | null {
+  for (const record of [...records].reverse()) {
+    if (record.author !== self || (record.editor !== null && record.editor !== self)) continue;
+    const state = parseState(record.body);
+    if (state) return state;
+  }
+  return null;
+}

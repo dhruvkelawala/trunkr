@@ -4,7 +4,8 @@ import { format, type Outcome } from "./format.ts";
 import { loadPolicy } from "./policy.ts";
 import { renderPrompt, renderVerifyPrompt } from "./prompt.ts";
 import { redact } from "./redact.ts";
-import { applyVerdicts, parseReport, reportSchema, verdictSchema, type Finding } from "./report.ts";
+import { advance, recheckFixed, score, trustedState, type FindingsState } from "./findings.ts";
+import { applyVerdicts, parseReport, parseVerdicts, reportSchema, verdictSchema, type Finding, type Verdict } from "./report.ts";
 import { resolveRules } from "./rules.ts";
 import { select } from "./select.ts";
 import type { Sink } from "./terminal-sink.ts";
@@ -49,18 +50,40 @@ class DeadlineReached extends Error {
   }
 }
 
-async function review(change: Change, engine: Engine, config: PipelineConfig, signal: AbortSignal): Promise<Outcome> {
+/** The earlier run's state, from the sink's records that trunkr itself wrote; null when the sink keeps none. */
+async function readEarlier(sink: Sink, signal: AbortSignal): Promise<FindingsState | null> {
+  if (!sink.earlier) return null;
+  const { self, records } = await sink.earlier(signal);
+  return trustedState(records, self);
+}
+
+async function review(
+  change: Change,
+  earlier: FindingsState | null,
+  engine: Engine,
+  config: PipelineConfig,
+  signal: AbortSignal,
+): Promise<Outcome> {
   const policy = await loadPolicy(change);
   const selection = await select(change, policy);
   const rules = await resolveRules(policy, selection);
   const prompt = await renderPrompt(change, selection, rules);
-  const report = parseReport(await engine.review({ prompt, schema: reportSchema, change }, signal));
   const verify = async (findings: Finding[]) =>
-    applyVerdicts(
+    parseVerdicts(
       findings,
       await engine.verify({ prompt: await renderVerifyPrompt(change, rules, findings), findings, schema: verdictSchema, change }, signal),
     );
-  const { kept, dropped } = report.findings.length ? await verify(report.findings) : { kept: [], dropped: [] };
+  // Earlier open findings are rechecked at the new head, in a fresh session beside the review.
+  const recheckable = earlier && earlier.head !== change.head ? earlier.findings.filter(({ status }) => status === "open") : [];
+  const [report, rechecked] = await Promise.all([
+    engine.review({ prompt, schema: reportSchema, change }, signal).then(parseReport),
+    recheckable.length ? verify(recheckable) : Promise.resolve([]),
+  ]);
+  const fixedKeys = new Set(recheckable.filter((_, index) => recheckFixed(rechecked[index] as Verdict)).map(({ key }) => key));
+  const { kept, dropped } = report.findings.length
+    ? applyVerdicts(report.findings, await verify(report.findings))
+    : { kept: [], dropped: [] };
+  const { open, fixed, since, state } = advance(earlier, kept, fixedKeys, { head: change.head, base: change.base });
   return {
     status: "complete",
     reason: null,
@@ -68,7 +91,11 @@ async function review(change: Change, engine: Engine, config: PipelineConfig, si
     base: change.base,
     engine: engine.name,
     model: config.model,
-    findings: kept,
+    findings: open,
+    fixed,
+    since,
+    score: score(open, report.coverage),
+    state,
     dropped: dropped.length,
     coverage: report.coverage,
     selection: {
@@ -87,11 +114,13 @@ async function review(change: Change, engine: Engine, config: PipelineConfig, si
 async function run(source: ChangeSource, config: PipelineConfig, engine: Engine, sink: Sink, clock: Clock): Promise<RunResult> {
   const work = new AbortController();
   let change: Change | null = null;
+  let earlier: FindingsState | null = null;
   const body = async (): Promise<Outcome> => {
     const preflight = await engine.preflight(work.signal);
     if (!preflight.ok) throw new Error(`engine preflight refused: ${preflight.reason}`);
+    earlier = await readEarlier(sink, work.signal);
     change = await source.resolve(work.signal);
-    return review(change, engine, config, work.signal);
+    return review(change, earlier, engine, config, work.signal);
   };
   const deadline = clock.sleep(config.deadlineMs, work.signal).then(() => {
     throw new DeadlineReached(config.deadlineMs);
@@ -121,6 +150,10 @@ async function run(source: ChangeSource, config: PipelineConfig, engine: Engine,
       engine: engine.name,
       model: config.model,
       findings: [],
+      fixed: [],
+      since: null,
+      score: null,
+      state: earlier,
       dropped: 0,
       coverage: null,
       selection: null,

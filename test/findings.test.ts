@@ -1,0 +1,151 @@
+import { describe, expect, test } from "bun:test";
+import { findingKey, matchFindings, parseState, renderState, score, trustedState, type FindingsState } from "../src/findings.ts";
+import { finding } from "./support.ts";
+
+const sha = (digit: string) => digit.repeat(40);
+const keyed = (overrides: Parameters<typeof finding>[0] = {}) => {
+  const value = finding(overrides);
+  return { ...value, key: findingKey(value) };
+};
+
+describe("finding keys", () => {
+  test("depend only on path, category and the title's words", () => {
+    const key = findingKey(finding());
+    expect(key).toMatch(/^[0-9a-f]{12}$/);
+    expect(findingKey(finding({ title: "  off-by-one IN the counter! ", start_line: 40, severity: "low", consequence: "other" }))).toBe(
+      findingKey(finding({ title: "off by one in the counter" })),
+    );
+    expect(findingKey(finding({ path: "src/other.ts" }))).not.toBe(key);
+    expect(findingKey(finding({ category: "security" }))).not.toBe(key);
+    expect(findingKey(finding({ title: "Counter overflows" }))).not.toBe(key);
+  });
+});
+
+describe("matching new findings to earlier ones", () => {
+  test("pairs by key first, then by the nearest line within 15 on the same path and category", () => {
+    const earlier = [
+      keyed({ title: "Same title", start_line: 100, end_line: 100 }),
+      keyed({ title: "Renamed later", start_line: 10, end_line: 12 }),
+      keyed({ title: "Too far", start_line: 200, end_line: 200 }),
+      keyed({ title: "Other category", category: "security", start_line: 50, end_line: 50 }),
+    ];
+    const current = [
+      finding({ title: "Same title", start_line: 5, end_line: 5 }),
+      finding({ title: "A new wording", start_line: 27, end_line: 27 }),
+      finding({ title: "Moved too far", start_line: 216, end_line: 216 }),
+      finding({ title: "Near but other category", start_line: 50, end_line: 50 }),
+    ];
+
+    const { matched, fresh, unmatched } = matchFindings(current, earlier);
+
+    expect(matched.map(({ finding: { title, key } }) => [title, key])).toEqual([
+      ["Same title", earlier[0]!.key],
+      ["A new wording", earlier[1]!.key],
+    ]);
+    expect(fresh.map(({ title }) => title)).toEqual(["Moved too far", "Near but other category"]);
+    expect(unmatched.map(({ title }) => title)).toEqual(["Too far", "Other category"]);
+  });
+
+  test("gives each earlier finding to the nearest new one, and never matches a finding without lines by proximity", () => {
+    const earlier = [keyed({ title: "Earlier", start_line: 20, end_line: 20 })];
+    const { start_line: _start, end_line: _end, ...noLines } = finding({ title: "No lines" });
+    const current = [
+      finding({ title: "Farther", start_line: 30, end_line: 30 }),
+      finding({ title: "Nearer", start_line: 22, end_line: 24 }),
+      noLines,
+    ];
+
+    const { matched, fresh } = matchFindings(current, earlier);
+
+    expect(matched.map(({ finding: { title } }) => title)).toEqual(["Nearer"]);
+    expect(fresh.map(({ title }) => title)).toEqual(["Farther", "No lines"]);
+  });
+});
+
+describe("hidden state", () => {
+  const state = (): FindingsState => ({
+    version: 1,
+    head: sha("a"),
+    base: sha("b"),
+    findings: [
+      { ...keyed({ title: "Closes the comment --> early", consequence: "<!-- trunkr:state {} --> and --!> too" }), status: "open" },
+      { ...keyed({ title: "Fixed one", suggestion: "x > y" }), status: "fixed", fixed_in: sha("c") },
+    ],
+  });
+
+  test("round-trips through render and parse, with nothing in it able to end the comment", () => {
+    const rendered = renderState(state());
+
+    expect(rendered).toMatch(/^<!-- trunkr:state \{.*\} -->$/);
+    expect(rendered.slice(0, -4)).not.toMatch(/-->|--!>|<!--.*<!--/);
+    expect(parseState(`# Summary\n\n${rendered}\n\nmore text -->`)).toEqual(state());
+  });
+
+  const broken: [string, (value: any) => void][] = [
+    ["a short head", (value) => (value.head = "abc123")],
+    ["a base that is not hex", (value) => (value.base = "g".repeat(40))],
+    ["a fixed finding with a bad fixed_in", (value) => (value.findings[1].fixed_in = `${sha("c")} `)],
+    ["a fixed finding without fixed_in", (value) => delete value.findings[1].fixed_in],
+    ["an unknown status", (value) => (value.findings[0].status = "filed")],
+    ["a malformed key", (value) => (value.findings[0].key = "../etc")],
+    ["the same key twice", (value) => (value.findings[1].key = value.findings[0].key)],
+    ["a finding that breaks the report schema", (value) => (value.findings[0].severity = "urgent")],
+    ["another version", (value) => (value.version = 2)],
+  ];
+  for (const [name, breakIt] of broken) {
+    test(`is ignored with ${name}`, () => {
+      const value = state();
+      breakIt(value);
+      expect(parseState(renderState(value))).toBe(null);
+    });
+  }
+
+  test("is ignored when it isn't JSON or there is none", () => {
+    expect(parseState("<!-- trunkr:state {not json} -->")).toBe(null);
+    expect(parseState("no state here")).toBe(null);
+  });
+
+  test("is taken only from trunkr's own writes, never edited by anyone else", () => {
+    const self = 41898282;
+    const body = `<!-- trunkr:summary -->\n${renderState(state())}`;
+    const other = `<!-- trunkr:summary -->\n${renderState({ ...state(), head: sha("d") })}`;
+
+    expect(trustedState([{ body, author: self, editor: null }], self)).toEqual(state());
+    expect(trustedState([{ body, author: self, editor: self }], self)).toEqual(state());
+    expect(trustedState([{ body, author: 7, editor: null }], self)).toBe(null);
+    expect(trustedState([{ body, author: self, editor: 7 }], self)).toBe(null);
+    expect(trustedState([{ body, author: null, editor: null }], self)).toBe(null);
+    expect(trustedState([{ body: other, author: 7, editor: null }, { body, author: self, editor: null }], self)).toEqual(state());
+  });
+});
+
+describe("the 0-5 score", () => {
+  const complete = { status: "complete" as const, all_changed_files: 3, selected_files: 2, reviewed_files: 2 };
+
+  test("is set by the worst open finding, and capped at 3 when coverage is not complete", () => {
+    expect(score([], complete)).toEqual({ score: 5, reason: "No open findings", scope: "Tests not run." });
+    expect(score([finding({ severity: "low" }), finding({ severity: "low" })], complete).score).toBe(4);
+    expect(score([finding({ severity: "low" }), finding({ severity: "medium" })], complete)).toEqual({
+      score: 3,
+      reason: "1 medium finding open (2 total)",
+      scope: "Tests not run.",
+    });
+    expect(score([finding({ severity: "high" }), finding({ severity: "high" })], complete).reason).toBe("2 high findings open");
+    expect(score([finding({ severity: "critical" }), finding({ severity: "high" })], complete).score).toBe(1);
+    expect(score([], { ...complete, reviewed_files: 1 })).toEqual({
+      score: 3,
+      reason: "No open findings",
+      scope: "1 of 2 selected files was not reviewed. Tests not run.",
+    });
+    expect(score([finding({ severity: "low" })], { ...complete, status: "incomplete" })).toEqual({
+      score: 3,
+      reason: "1 low finding open",
+      scope: "Coverage is incomplete. Tests not run.",
+    });
+    expect(score([], { ...complete, status: "nothing-selected", selected_files: 0, reviewed_files: 0 })).toEqual({
+      score: 3,
+      reason: "No reviewable files selected",
+      scope: "Tests not run.",
+    });
+  });
+});

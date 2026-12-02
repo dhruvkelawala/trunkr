@@ -175,11 +175,8 @@ export function parseReport(text: string): Report {
   return parse(text, reportSchema, "review report") as Report;
 }
 
-/**
- * Splits findings by their verdicts, keeping order. A finding survives only when no check
- * fails, and an unsettled check keeps it only at high or critical severity.
- */
-export function applyVerdicts(findings: Finding[], text: string): { kept: Finding[]; dropped: Finding[] } {
+/** One verdict per finding, in the findings' order. Throws InvalidOutput unless every finding has exactly one. */
+export function parseVerdicts(findings: Finding[], text: string): Verdict[] {
   const { verdicts } = parse(text, verdictSchema, "verify verdicts") as { verdicts: Verdict[] };
   const byIndex = new Map<number, Verdict>();
   for (const verdict of verdicts) {
@@ -189,13 +186,21 @@ export function applyVerdicts(findings: Finding[], text: string): { kept: Findin
     if (byIndex.has(verdict.index)) throw new InvalidOutput(`more than one verdict for finding ${verdict.index}`);
     byIndex.set(verdict.index, verdict);
   }
-  const kept: Finding[] = [];
-  const dropped: Finding[] = [];
-  findings.forEach((finding, index) => {
+  return findings.map((_, index) => {
     const verdict = byIndex.get(index);
     if (!verdict) throw new InvalidOutput(`no verdict for finding ${index}`);
-    (keeps(finding, verdict) ? kept : dropped).push(finding);
+    return verdict;
   });
+}
+
+/**
+ * Splits findings by their verdicts, keeping order. A finding survives only when no check
+ * fails, and an unsettled check keeps it only at high or critical severity.
+ */
+export function applyVerdicts(findings: Finding[], verdicts: Verdict[]): { kept: Finding[]; dropped: Finding[] } {
+  const kept: Finding[] = [];
+  const dropped: Finding[] = [];
+  findings.forEach((finding, index) => (keeps(finding, verdicts[index] as Verdict) ? kept : dropped).push(finding));
   return { kept, dropped };
 }
 
@@ -205,4 +210,14 @@ function keeps(finding: Finding, verdict: Verdict): boolean {
   }
   const unsettled = [verdict.new_in_change, verdict.intended, verdict.premise, verdict.matters].includes("unclear");
   return !unsettled || finding.severity === "high" || finding.severity === "critical";
+}
+
+/** Whether `value` is a finding as the report schema defines it. Extra properties are allowed. */
+export function isFinding(value: unknown): value is Finding {
+  try {
+    check(value, reportSchema.properties.findings.items, "finding");
+    return true;
+  } catch {
+    return false;
+  }
 }

@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { writeFile } from "node:fs/promises";
+import { findingKey } from "../src/findings.ts";
 import { localTree } from "../src/local-tree.ts";
 import { Pipeline } from "../src/pipeline.ts";
 import { terminalSink } from "../src/terminal-sink.ts";
@@ -29,10 +30,10 @@ describe("TerminalSink", () => {
     expect(await Bun.file(`${outDir}/summary.md`).exists()).toBe(true);
     const written = JSON.parse(await Bun.file(`${outDir}/report.json`).text());
     expect(written.status).toBe("complete");
-    expect(written.findings).toEqual([reported]);
+    expect(written.findings).toEqual([{ ...reported, key: findingKey(reported) }]);
     expect(written.model).toBe("gpt-test");
     const summary = await Bun.file(`${outDir}/summary.md`).text();
-    expect(summary).toContain("# trunkr review");
+    expect(summary).toContain("# trunkr review\n\n**Confidence 2/5** · 1 high finding open. Tests not run.\n");
     expect(summary).toContain("## high: Counter overflows");
     expect(summary).toContain("`src/app.ts:3-5` · correctness · confidence high");
     expect(summary).toContain("- Consequence: the total wraps");
