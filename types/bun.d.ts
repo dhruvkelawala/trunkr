@@ -1,0 +1,32 @@
+// The subset of Bun's API this repo uses. @types/bun would be a second dev
+// dependency, and the spec allows only TypeScript.
+
+declare module "bun:test" {
+  interface Matchers {
+    not: Matchers;
+    toBe(expected: unknown): void;
+    toEqual(expected: unknown): void;
+    toContain(expected: unknown): void;
+    toMatch(expected: string | RegExp): void;
+    toBeTruthy(): void;
+    toHaveLength(length: number): void;
+  }
+  export function describe(name: string, body: () => void): void;
+  export function test(name: string, body: () => void | Promise<void>): void;
+  export function expect(actual: unknown): Matchers;
+}
+
+declare namespace Bun {
+  interface BunFile {
+    text(): Promise<string>;
+    exists(): Promise<boolean>;
+  }
+}
+
+declare const Bun: {
+  file(path: string): Bun.BunFile;
+};
+
+interface ImportMeta {
+  readonly dir: string;
+}

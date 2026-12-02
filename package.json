@@ -1,0 +1,19 @@
+{
+  "name": "trunkr",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Advisory AI code review for pull requests, pushes to trunk and local work.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "packageManager": "bun@1.4.5",
+  "engines": {
+    "bun": "1.4.x"
+  },
+  "scripts": {
+    "test": "bun test --parallel",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "typescript": "7.0.2"
+  }
+}

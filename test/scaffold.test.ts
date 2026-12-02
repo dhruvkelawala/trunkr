@@ -1,9 +1,9 @@
 import { describe, expect, test } from "bun:test";
 
-const repo = new URL("../", import.meta.url);
+const repo = `${import.meta.dir}/..`;
 // A missing file reads as empty, so the test fails on what the file must say.
 async function read(path: string): Promise<string> {
-  const file = Bun.file(new URL(path, repo));
+  const file = Bun.file(`${repo}/${path}`);
   return (await file.exists()) ? file.text() : "";
 }
 
@@ -22,5 +22,19 @@ describe("licensing", () => {
     expect(notice).toMatch(/with permission/);
     expect(notice).toMatch(/Alibaba/);
     expect(notice).toMatch(/open-code-review/);
+  });
+});
+
+describe("toolchain", () => {
+  test("package.json pins Bun 1.4.x, has TypeScript as its only dev dependency and no runtime dependencies", async () => {
+    const pkg = JSON.parse((await read("package.json")) || "{}");
+    expect(pkg.packageManager).toMatch(/^bun@1\.4\.\d+$/);
+    expect(pkg.engines?.bun).toMatch(/^1\.4\./);
+    expect(Object.keys(pkg.devDependencies ?? {})).toEqual(["typescript"]);
+    expect(pkg.dependencies).toBe(undefined);
+    expect(pkg.optionalDependencies).toBe(undefined);
+    expect(pkg.peerDependencies).toBe(undefined);
+    expect(pkg.scripts?.test).toBe("bun test --parallel");
+    expect(pkg.scripts?.typecheck).toMatch(/tsc --noEmit/);
   });
 });
