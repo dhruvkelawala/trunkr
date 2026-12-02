@@ -39,7 +39,8 @@ export type Change = {
 };
 
 export interface ChangeSource {
-  resolve(): Promise<Change>;
+  /** `signal` aborts when the run gives up, so reads and child processes stop. */
+  resolve(signal?: AbortSignal): Promise<Change>;
   /** Removes anything resolve() created. Safe to call when resolve() never ran or failed. */
   dispose(): Promise<void>;
 }

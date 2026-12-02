@@ -226,5 +226,36 @@ describe("replay", () => {
       expect(await readdir(runDir)).toEqual([]);
     }
   });
+
+  test("a deadline during a hung GitHub read or git fetch still ends the run with a failed record", async () => {
+    const remote = await pastPullRequest();
+    const deadlineSoon = { now: () => 0, sleep: () => Bun.sleep(300) };
+    const hungFetch = {
+      GIT_CONFIG_COUNT: "1",
+      GIT_CONFIG_KEY_0: "protocol.ext.allow",
+      GIT_CONFIG_VALUE_0: "always",
+    };
+    const forges = [
+      fakeForge({ remote: remote.dir, pull: remote.pull, hang: true }),
+      fakeForge({ remote: "ext::sleep 30", pull: remote.pull, history: remote.history, env: hungFetch }),
+    ];
+    for (const forge of forges) {
+      const runDir = await tempDir();
+      const sink = recordingSink();
+      const ended = Pipeline.run(
+        replay({ forge, repo: "octo/app", pr: 7, head: remote.head, runDir }),
+        config({ deadlineMs: 300 }),
+        fakeEngine({}),
+        sink,
+        deadlineSoon,
+      );
+
+      const result = await Promise.race([ended, Bun.sleep(2_000).then(() => "still running")]);
+
+      expect(result).toEqual({ exitCode: 0, status: "failed", warning: "review failed: the review passed its 0-minute deadline", findings: 0 });
+      expect(sink.delivered.length).toBe(1);
+      expect(await readdir(runDir)).toEqual([]);
+    }
+  });
 });
 

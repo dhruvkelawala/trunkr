@@ -17,6 +17,8 @@ export type GitOptions = {
   input?: string | Uint8Array;
   /** Exit codes other than 0 that mean success, such as 1 from check-ignore when nothing matched. */
   allowExit?: number[];
+  /** Kills git when it aborts. */
+  signal?: AbortSignal;
 };
 
 function environment(extra: Record<string, string> = {}): Record<string, string> {
@@ -27,6 +29,14 @@ function environment(extra: Record<string, string> = {}): Record<string, string>
   return { ...env, ...isolation, ...extra };
 }
 
+function aborted(signal: AbortSignal, args: string[]): Promise<never> {
+  return new Promise((_, reject) => {
+    const stop = () => reject(new GitError(`git ${args[0]} was stopped`));
+    if (signal.aborted) stop();
+    else signal.addEventListener("abort", stop, { once: true });
+  });
+}
+
 export async function gitBytes(args: string[], options: GitOptions): Promise<Uint8Array> {
   const child = Bun.spawn(["git", ...args], {
     cwd: options.cwd,
@@ -34,12 +44,11 @@ export async function gitBytes(args: string[], options: GitOptions): Promise<Uin
     stdin: options.input === undefined ? "ignore" : new Blob([options.input]),
     stdout: "pipe",
     stderr: "pipe",
+    ...(options.signal ? { signal: options.signal } : {}),
   });
-  const [stdout, stderr, code] = await Promise.all([
-    new Response(child.stdout).bytes(),
-    new Response(child.stderr).text(),
-    child.exited,
-  ]);
+  const finished = Promise.all([new Response(child.stdout).bytes(), new Response(child.stderr).text(), child.exited]);
+  // A killed git can leave a helper (git-remote-https, an ext:: command) holding its pipes open.
+  const [stdout, stderr, code] = options.signal ? await Promise.race([finished, aborted(options.signal, args)]) : await finished;
   if (code !== 0 && !options.allowExit?.includes(code)) throw new GitError(`git ${args[0]} failed (${code}): ${stderr.trim()}`);
   return stdout;
 }

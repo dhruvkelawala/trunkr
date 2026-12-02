@@ -49,12 +49,17 @@ export function fakeForge(script: {
   history?: Partial<PullRequestHistory>;
   env?: Record<string, string>;
   fail?: { getPullRequest?: Error; pullRequestHistory?: Error };
+  /** getPullRequest never answers, and only gives up when its signal aborts. */
+  hang?: boolean;
 }): FakeForge {
   const calls: string[] = [];
   return {
     calls,
-    async getPullRequest(repo, number) {
+    async getPullRequest(repo, number, signal) {
       calls.push(`getPullRequest ${repo}#${number}`);
+      if (script.hang) {
+        await new Promise((_, reject) => signal?.addEventListener("abort", () => reject(new Error("aborted")), { once: true }));
+      }
       if (script.fail?.getPullRequest) throw script.fail.getPullRequest;
       return { ...script.pull };
     },
