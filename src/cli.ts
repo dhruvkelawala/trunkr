@@ -1,4 +1,4 @@
-import { mkdtemp, realpath, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, resolve } from "node:path";
 import { displayName } from "./brand.ts";
@@ -98,6 +98,20 @@ async function engineFor(repo: string | null, runDir: string, env: Record<string
   });
 }
 
+/**
+ * Where each run's directory goes: trunkr's folder in the user's cache, not the machine's shared
+ * temp folder. The review's sandbox denies that folder whole, because other programs keep their
+ * sockets there, and Codex can't keep a path readable inside a denied one without listing every
+ * entry beside it.
+ */
+async function runsFolder(env: Record<string, string | undefined>): Promise<string> {
+  const cache = env.XDG_CACHE_HOME?.startsWith("/") ? env.XDG_CACHE_HOME : env.HOME ? `${env.HOME}/.cache` : null;
+  if (cache === null) return tmpdir();
+  const folder = `${cache}/${displayName}/runs`;
+  await mkdir(folder, { recursive: true });
+  return folder;
+}
+
 async function sameDirectory(a: string, b: string): Promise<boolean> {
   const real = (path: string) => realpath(path).catch(() => path);
   return (await real(a)) === (await real(b));
@@ -169,7 +183,7 @@ async function main(args: string[]): Promise<number> {
     }
     token = await githubToken(host);
   }
-  const runDir = await mkdtemp(`${tmpdir()}/${displayName}-`);
+  const runDir = await mkdtemp(`${await runsFolder(process.env)}/${displayName}-`);
   const outDir = out ?? runDir;
   const engine = saved ? savedReportEngine(saved) : await engineFor(command.name === "review" ? (options.repo as string) : null, runDir, process.env);
   const key = process.env.TRUNKR_MODEL_KEY;

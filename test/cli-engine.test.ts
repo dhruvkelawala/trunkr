@@ -67,3 +67,25 @@ describe("trunkr review's engine settings", () => {
     }
   }, piTimeout);
 });
+
+// The sandbox denies the machine's shared temp folder whole, so the run directory it must keep readable lives elsewhere.
+describe("trunkr review's run directory", () => {
+  const cases: [string, (home: string) => Record<string, string>, (home: string) => string][] = [
+    ["under HOME's cache folder", () => ({}), (home) => `${home}/.cache/trunkr/runs/`],
+    ["under XDG_CACHE_HOME when it is set", (home) => ({ XDG_CACHE_HOME: `${home}/xdg-cache` }), (home) => `${home}/xdg-cache/trunkr/runs/`],
+  ];
+  for (const [where, env, folder] of cases) {
+    test(`is ${where}, not in TMPDIR, and holds the report when there is no --out`, async () => {
+      const repo = await makeRepo();
+      const home = await tempDir();
+      const sharedTemp = await tempDir();
+
+      const { code, stdout } = await run([`${trunkrHome}/bin/trunkr`, "review"], { cwd: repo.dir, env: { ...testEnv, HOME: home, TMPDIR: sharedTemp, ...env(home) } });
+
+      expect(code).toBe(0);
+      const report = /^Report: (.*)$/m.exec(stdout)?.[1] ?? "";
+      expect(report.startsWith(folder(home))).toBe(true);
+      expect(await Bun.file(report).exists()).toBe(true);
+    });
+  }
+});
