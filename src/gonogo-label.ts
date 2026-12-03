@@ -25,17 +25,28 @@ export type LabelResult = {
 
 const tries = 3;
 
+/**
+ * The JSON object a model replied with, inside a code fence or not. A backslash JSON doesn't allow
+ * (models write `\d` in a reason) is read as a literal backslash.
+ */
+function readReply(reply: string): { answer?: unknown } {
+  const body = reply.trim().replace(/^```(?:json)?\s*/, "").replace(/\s*```$/, "");
+  try {
+    return JSON.parse(body) as { answer?: unknown };
+  } catch {
+    return JSON.parse(body.replace(/\\(?!["\\/bfnrtu])/g, "\\\\")) as { answer?: unknown };
+  }
+}
+
 /** The `answer` field of the JSON object a model returned, checked against what was allowed. */
 export function parseAnswer<T extends string>(reply: string, allowed: readonly T[]): T {
-  const body = reply.trim().replace(/^```(?:json)?\s*/, "").replace(/\s*```$/, "");
-  const parsed = JSON.parse(body) as { answer?: unknown };
+  const parsed = readReply(reply);
   if (typeof parsed?.answer !== "string" || !allowed.includes(parsed.answer as T)) throw new Error(`the answer ${JSON.stringify(parsed?.answer)} isn't one of ${allowed.join(", ")}`);
   return parsed.answer as T;
 }
 
 function parseChoice(reply: string, options: string[]): string[] {
-  const body = reply.trim().replace(/^```(?:json)?\s*/, "").replace(/\s*```$/, "");
-  const parsed = JSON.parse(body) as { answer?: unknown };
+  const parsed = readReply(reply);
   if (!Array.isArray(parsed?.answer) || parsed.answer.some((id) => typeof id !== "string" || !options.includes(id))) {
     throw new Error(`the answer ${JSON.stringify(parsed?.answer)} isn't a list of the options shown`);
   }

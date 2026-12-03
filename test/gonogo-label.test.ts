@@ -46,6 +46,10 @@ describe("parseAnswer", () => {
     expect(parseAnswer('```json\n{"answer": "not-real", "reason": "r"}\n```', ["real", "not-real", "unsure"])).toBe("not-real");
   });
 
+  test("reads a reply whose reason has a backslash JSON doesn't allow, as models write in regexes and paths", () => {
+    expect(parseAnswer(String.raw`{"answer": "real", "reason": "the pattern \d+ misses C:\temp and \"quoted\" text"}`, ["real", "not-real", "unsure"])).toBe("real");
+  });
+
   test("refuses an answer outside the allowed set or not in the shape asked", () => {
     expect(() => parseAnswer('{"answer":"maybe"}', ["yes", "no"])).toThrow(/maybe/);
     expect(() => parseAnswer("yes", ["yes", "no"])).toThrow();
