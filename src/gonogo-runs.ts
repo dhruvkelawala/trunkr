@@ -50,8 +50,23 @@ export function linesChanged(diff: string, start: number, end: number): boolean 
   return false;
 }
 
-/** What decides a replay's review besides its snapshot: prompt hashes, a hash over trunkr's source, and Codex's version. */
-export type RunInputs = { prompts: Record<string, string>; source: string; codex: string };
+/** The engine a replay ran, as cli.ts picks it. Runs from before engines were recorded have none. */
+export type EngineInputs = { name: "codex" } | { name: "pi"; pi: string; verifyModel: string | null };
+
+/**
+ * What decides a replay's review besides its snapshot: prompt hashes, a hash over trunkr's source,
+ * Codex's version, and the engine.
+ */
+export type RunInputs = { prompts: Record<string, string>; source: string; codex: string; engine?: EngineInputs };
+
+/** The engine a replay with settings `env` runs: Pi only with TRUNKR_TRY_PI=1, as cli.ts decides. */
+export function engineInputs(env: Record<string, string | undefined>, piVersion: string | null): EngineInputs {
+  if (env.TRUNKR_TRY_PI !== "1") {
+    if (env.TRUNKR_VERIFY_MODEL) throw new Error("TRUNKR_VERIFY_MODEL is set, but only the Pi engine (TRUNKR_TRY_PI=1) honours it");
+    return { name: "codex" };
+  }
+  return { name: "pi", pi: piVersion ?? "not found", verifyModel: env.TRUNKR_VERIFY_MODEL || env.TRUNKR_MODEL || null };
+}
 
 /** Whether every run recorded the same inputs. A run that recorded none, or no runs at all, is not proof. */
 export function sameInputs(runs: { inputs?: RunInputs }[]) {

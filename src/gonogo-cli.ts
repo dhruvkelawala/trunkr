@@ -9,6 +9,7 @@
 //   bun src/gonogo-cli.ts score <dir> <answers.json>
 //
 // `run` needs TRUNKR_MODEL_KEY; the model, endpoint and efforts come from the frozen manifest.
+// TRUNKR_TRY_PI=1 (and TRUNKR_VERIFY_MODEL) run the Pi engine; each run records the engine it ran.
 // `label` needs TRUNKR_LABEL_URL (a local endpoint) and TRUNKR_LABEL_KEY.
 import { appendFile, lstat, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
@@ -31,8 +32,9 @@ import {
 } from "./gonogo-corpus.ts";
 import { excerpt, labelTwice, locate, type Labeller } from "./gonogo-label.ts";
 import { buildPacket, renderPage, toAnswers, type PacketModel, type PageAnswers, type PageItem } from "./gonogo-packet.ts";
-import { linesChanged, runFindings, sameInputs, type RunInputs } from "./gonogo-runs.ts";
+import { engineInputs, linesChanged, runFindings, sameInputs, type RunInputs } from "./gonogo-runs.ts";
 import { score, shareGroups, candidatePairs, verdict, type TrunkrFinding } from "./gonogo-score.ts";
+import { piPath, piVersion } from "./pi-engine.ts";
 import { prTextAt } from "./replay.ts";
 import { sha256 } from "./selector-gate.ts";
 
@@ -254,9 +256,10 @@ async function filesUnder(path: string): Promise<string[]> {
 
 /**
  * What decides a replay's review besides its snapshot, read as the replay starts: the prompts'
- * hashes, one hash over trunkr's source, rules and lockfile (the gate's own files aside), and Codex's version.
+ * hashes, one hash over trunkr's source, rules and lockfile (the gate's own files aside), Codex's
+ * version, and the engine the replay's settings `env` pick.
  */
-async function runInputs(): Promise<RunInputs> {
+async function runInputs(env: Record<string, string | undefined>): Promise<RunInputs> {
   const paths = [...(await filesUnder("src")), ...(await filesUnder("bin")), ...(await filesUnder("rules")), "package.json", "bun.lock"]
     .filter((path) => !/^src\/gonogo-/.test(path))
     .sort();
@@ -264,7 +267,8 @@ async function runInputs(): Promise<RunInputs> {
   for (const path of paths) lines.push(`${sha256(await readFile(`${home}/${path}`))}  ${path}`);
   const codex = Bun.spawn([process.env.TRUNKR_CODEX as string, "--version"], { cwd: home, env: hostEnv(), stdin: "ignore", stdout: "pipe", stderr: "pipe" });
   const [version] = await Promise.all([new Response(codex.stdout).text(), codex.exited]);
-  return { prompts: await promptHashes(), source: sha256(lines.join("\n")), codex: version.trim() };
+  const engine = engineInputs(env, env.TRUNKR_TRY_PI === "1" ? await piVersion(piPath(env)) : null);
+  return { prompts: await promptHashes(), source: sha256(lines.join("\n")), codex: version.trim(), engine };
 }
 
 const runDir = (dir: string, snapshot: GateSnapshot, run: 1 | 2) => `${dir}/runs/${snapshot.id}/run${run}`;
@@ -284,7 +288,7 @@ async function replayOnce(dir: string, manifest: Manifest, snapshot: GateSnapsho
     TRUNKR_EFFORT: manifest.settings.effort,
     TRUNKR_VERIFY_EFFORT: manifest.settings.verifyEffort,
   };
-  const inputs = await runInputs();
+  const inputs = await runInputs(env);
   const started = Date.now();
   const child = Bun.spawn([`${home}/bin/trunkr`, ...args], { cwd: out, env, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
   const [stdout, stderr, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
@@ -309,6 +313,7 @@ async function runGate(dir: string, cohorts: Cohort[], jobs: number): Promise<vo
   if (!key) throw new Error("TRUNKR_MODEL_KEY is not set");
   // Without it, the replay would find whatever `codex` is on PATH, and every run would fail preflight.
   if (!process.env.TRUNKR_CODEX) throw new Error("set TRUNKR_CODEX to the codex that ci/install-codex.sh installed");
+  engineInputs(process.env, null);
   const manifest = await frozenManifest(dir);
   const secrets = [key, await githubToken()].filter((secret): secret is string => !!secret);
   const tasks: { snapshot: GateSnapshot; run: 1 | 2 }[] = [];
@@ -634,7 +639,7 @@ if (command === "corpus") {
 } else if (command === "inputs") {
   // The inputs a replay started now would record: hashes and Codex's version only.
   if (!process.env.TRUNKR_CODEX) usage("set TRUNKR_CODEX");
-  print(await runInputs());
+  print(await runInputs(process.env));
 } else if (command === "run") {
   const jobs = values(rest, "--jobs")[0] ?? "2";
   if (!/^[1-9][0-9]*$/.test(jobs)) usage("--jobs must be a positive whole number");

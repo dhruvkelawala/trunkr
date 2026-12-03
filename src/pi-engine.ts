@@ -53,8 +53,14 @@ function failure(ran: Awaited<ReturnType<typeof runPi>>, pass: string): string |
   return `pi settled without submitting output in the ${pass} pass${ran.submitError ? `; the last submission was refused: ${ran.submitError}` : ""}`;
 }
 
+/** Where ci/install-pi.sh puts Pi's cli.js, unless TRUNKR_PI names another. */
+export function piPath(env: Record<string, string | undefined>): string {
+  const cache = env.XDG_CACHE_HOME || `${env.HOME}/.cache`;
+  return env.TRUNKR_PI || `${cache}/trunkr/tools/pi/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js`;
+}
+
 /** The installed Pi's version, from the package.json two folders above cli.js. */
-async function piVersion(pi: string): Promise<string | null> {
+export async function piVersion(pi: string): Promise<string | null> {
   try {
     const manifest = (await Bun.file(`${dirname(dirname(dirname(pi)))}/package.json`).json()) as { name?: string; version?: string };
     return manifest.name === "@earendil-works/pi-coding-agent" ? (manifest.version ?? null) : null;

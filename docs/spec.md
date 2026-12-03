@@ -500,7 +500,8 @@ trunkr is an open-source (Apache-2.0), advisory-only AI code reviewer. It treats
     - Codex reviews that found nothing are read from the edit history of the PR's `codex-pull-request-review-summary` comment (`codex-review-state:v1` entries, with the state JSON nested under `code_review`).
   - **Freeze.** The corpus and the production prompt are frozen before any scoring run. Any tuning uses PRs outside the corpus.
   - **Runs.** trunkr replays each snapshot twice with the production settings (for the inferred cohort, each snapshot of its frozen sample). A failed replay counts as a run with no findings and is listed.
-    - Each run records the inputs that decide its review besides the snapshot: the prompts' sha256, one sha256 over trunkr's source, rules and lockfile, and Codex's version. The report confirms every run recorded the same inputs, and records the prompts' sha256.
+    - Each run records the inputs that decide its review besides the snapshot: the prompts' sha256, one sha256 over trunkr's source, rules and lockfile, Codex's version, and the engine (Codex, or Pi with its version and verify model). The report confirms every run recorded the same inputs, and records the prompts' sha256.
+    - Each run's `report.json` records the tokens (`usage`) and the wall time in milliseconds (`timings`) of each pass.
     - The report lists each deciding snapshot whose exact base already contains its head, since its replay stops with nothing to review, and each one that couldn't be checked.
   - **Matching.** A trunkr finding is a candidate match for a Codex finding when it is in the same file within ±15 lines. The labellers record "same defect: yes or no" for each candidate pair.
     - **Caught** is credited only for a match at the same snapshot.

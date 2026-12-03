@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { linesChanged, runFindings, sameInputs } from "../src/gonogo-runs.ts";
+import { engineInputs, linesChanged, runFindings, sameInputs } from "../src/gonogo-runs.ts";
 import { finding } from "./support.ts";
 
 describe("a replay run's findings", () => {
@@ -59,5 +59,22 @@ describe("whether every run had the same trunkr inputs", () => {
   test("is false when a run recorded nothing, or there are no runs", () => {
     expect(sameInputs([{ inputs }, {}])).toEqual({ runs: 2, unrecorded: 1, distinct: 1, identical: false });
     expect(sameInputs([]).identical).toBe(false);
+  });
+});
+
+describe("the engine a replay records", () => {
+  const settings = { TRUNKR_MODEL: "gpt-x" };
+
+  test("is Codex by default", () => {
+    expect(engineInputs(settings, null)).toEqual({ name: "codex" });
+  });
+
+  test("is Pi with TRUNKR_TRY_PI=1, with Pi's version and the verify model, which defaults to the review model", () => {
+    expect(engineInputs({ ...settings, TRUNKR_TRY_PI: "1", TRUNKR_VERIFY_MODEL: "claude-y" }, "1.7.0")).toEqual({ name: "pi", pi: "1.7.0", verifyModel: "claude-y" });
+    expect(engineInputs({ ...settings, TRUNKR_TRY_PI: "1" }, null)).toEqual({ name: "pi", pi: "not found", verifyModel: "gpt-x" });
+  });
+
+  test("refuses a verify model the Codex engine would ignore", () => {
+    expect(() => engineInputs({ ...settings, TRUNKR_VERIFY_MODEL: "claude-y" }, null)).toThrow("only the Pi engine");
   });
 });

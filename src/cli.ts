@@ -5,7 +5,7 @@ import { displayName } from "./brand.ts";
 import type { ChangeSource } from "./change.ts";
 import { codexEngine } from "./codex-engine.ts";
 import { refusingEngine, savedReportEngine, type Engine } from "./engine.ts";
-import { piEngine } from "./pi-engine.ts";
+import { piEngine, piPath } from "./pi-engine.ts";
 import { githubForge } from "./forge.ts";
 import { localTree } from "./local-tree.ts";
 import { Pipeline, systemClock } from "./pipeline.ts";
@@ -89,9 +89,8 @@ async function engineFor(repo: string | null, runDir: string, env: Record<string
     verifyEffort: env.TRUNKR_VERIFY_EFFORT || "medium",
   };
   if (env.TRUNKR_TRY_PI !== "1") return codexEngine({ codex, ...shared });
-  const cache = env.XDG_CACHE_HOME || `${env.HOME}/.cache`;
   return piEngine({
-    pi: env.TRUNKR_PI || `${cache}/trunkr/tools/pi/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js`,
+    pi: piPath(env),
     // Codex's package bundles a bubblewrap, so a machine set up for Codex can run Pi's sandbox too.
     bwrap: env.TRUNKR_BWRAP || Bun.which("bwrap") || `${dirname(dirname(codex))}/codex-resources/bwrap`,
     verifyModel: env.TRUNKR_VERIFY_MODEL || null,
