@@ -55,7 +55,11 @@ fi
 
 # Every check runs in a detached worktree of HEAD, so uncommitted and untracked files can't make
 # it pass, and every temporary directory the checks make goes under $scratch and is removed.
-scratch=$(mktemp -d "${TMPDIR:-/tmp}/trunkr-gate.XXXXXX")
+# Without TMPDIR it goes in trunkr's cache folder, not /tmp: the sandbox tests keep their temporary
+# repos readable, which lists every entry beside them, and a busy /tmp makes that list too long.
+temp_root=${TMPDIR:-${XDG_CACHE_HOME:-$HOME/.cache}/trunkr/tmp}
+mkdir -p "$temp_root"
+scratch=$(mktemp -d "$temp_root/trunkr-gate.XXXXXX")
 tree="$scratch/tree"
 cleanup() {
   git worktree remove --force "$tree" 2>/dev/null || true

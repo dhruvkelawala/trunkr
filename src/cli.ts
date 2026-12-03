@@ -99,17 +99,17 @@ async function engineFor(repo: string | null, runDir: string, env: Record<string
 }
 
 /**
- * Where each run's directory goes: trunkr's folder in the user's cache, not the machine's shared
- * temp folder. The review's sandbox denies that folder whole, because other programs keep their
- * sockets there, and Codex can't keep a path readable inside a denied one without listing every
- * entry beside it.
+ * A new folder for one run, in `kind` (runs or reports) of trunkr's folder in the user's cache,
+ * or in TMPDIR when there is no cache folder to write to. Run directories stay out of the machine's
+ * shared temp folder: the review's sandbox denies it whole, because other programs keep their
+ * sockets there, and Codex can't keep a path readable inside a denied folder without listing every
+ * entry beside it. Reports go in a folder of their own, so old ones never add to that list.
  */
-async function runsFolder(env: Record<string, string | undefined>): Promise<string> {
+async function newCacheFolder(env: Record<string, string | undefined>, kind: "runs" | "reports"): Promise<string> {
   const cache = env.XDG_CACHE_HOME?.startsWith("/") ? env.XDG_CACHE_HOME : env.HOME ? `${env.HOME}/.cache` : null;
-  if (cache === null) return tmpdir();
-  const folder = `${cache}/${displayName}/runs`;
-  await mkdir(folder, { recursive: true });
-  return folder;
+  const folder = cache === null ? null : `${cache}/${displayName}/${kind}`;
+  const usable = folder !== null && (await mkdir(folder, { recursive: true }).then(() => true, () => false));
+  return mkdtemp(`${usable ? folder : tmpdir()}/${displayName}-`);
 }
 
 async function sameDirectory(a: string, b: string): Promise<boolean> {
@@ -183,8 +183,8 @@ async function main(args: string[]): Promise<number> {
     }
     token = await githubToken(host);
   }
-  const runDir = await mkdtemp(`${await runsFolder(process.env)}/${displayName}-`);
-  const outDir = out ?? runDir;
+  const runDir = await newCacheFolder(process.env, "runs");
+  const outDir = out ?? (await newCacheFolder(process.env, "reports"));
   const engine = saved ? savedReportEngine(saved) : await engineFor(command.name === "review" ? (options.repo as string) : null, runDir, process.env);
   const key = process.env.TRUNKR_MODEL_KEY;
   const result = await Pipeline.run(
@@ -194,7 +194,7 @@ async function main(args: string[]): Promise<number> {
     terminalSink(outDir),
     systemClock,
   );
-  if (out) await rm(runDir, { recursive: true, force: true });
+  await rm(runDir, { recursive: true, force: true });
   if (result.warning) process.stderr.write(`${displayName}: warning: ${result.warning}\n`);
   return result.exitCode;
 }

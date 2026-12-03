@@ -49,8 +49,8 @@ export type PolicyInput = {
 };
 
 /**
- * What the review's shell may read, as real paths: everything, except the user's home, the runner's
- * root and temp whenever GitHub Actions names them, the user's real git directory (local), daemon
+ * What the review's shell may read, as real paths: everything, except the user's home and cache
+ * folder, the runner's root and temp whenever GitHub Actions names them, the user's real git directory (local), daemon
  * sockets, the machine's temp and runtime folders, the checkout's secret paths and the engine's own
  * state. The checkout, the run directory and the engine's install stay readable.
  *
@@ -63,6 +63,8 @@ export async function filesystemPolicy(input: PolicyInput): Promise<Record<strin
   const parent = (path: string | undefined) => (path ? dirname(path) : undefined);
   const deniedRoots = [
     env.HOME,
+    // Wherever it is, the user's cache holds trunkr's other runs and old reports (cli.ts). A relative one is ignored, as cli.ts does.
+    env.XDG_CACHE_HOME?.startsWith("/") ? env.XDG_CACHE_HOME : undefined,
     env.XDG_RUNTIME_DIR,
     ...daemonPaths,
     // Denied in local mode too: `trunkr review` run inside a GitHub Actions job is local mode.

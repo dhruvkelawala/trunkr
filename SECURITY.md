@@ -22,7 +22,7 @@ The model's shell runs in Codex's sandbox (bubblewrap on Linux) with no network 
 
 The endpoint key reaches Codex only through `env_key`, and the shell's environment never holds it. The shell can't read:
 
-- your home, and your real `.git` (local review)
+- your home and cache folder (`XDG_CACHE_HOME`, wherever it is), and your real `.git` (local review)
 - the runner's work root and temp directory except the run directory, and the tool cache, whenever GitHub Actions names them, local review included
 - Docker and tailscaled sockets, `XDG_RUNTIME_DIR`, and the machine's `/tmp`, `/var/tmp`, `/run` and `TMPDIR`, where other programs keep their sockets
 - the checkout's secret paths (`.env` files, keys and certificates, credential files), including ones inside ignored folders, and every untracked nested repository and submodule working tree whole

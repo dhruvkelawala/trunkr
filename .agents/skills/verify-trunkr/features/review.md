@@ -38,5 +38,5 @@ Preconditions: the baseline state in [README.md](README.md).
 - The finding's title appears twice in `summary.md`: in its heading and in the hidden state. Count the heading, not the title.
 - The saved report's finding is printed whatever the change is. Prove the change source through `.selection`, not through the finding.
 - `--out` must not be the `--saved-report` directory; trunkr refuses that with exit 2.
-- Without `--out`, trunkr leaves its output in a `trunkr-*` folder under `TMPDIR`, which is the run's `tmp/` here, and cleanup deletes it.
+- Without `--out`, trunkr leaves its output in a `trunkr-*` folder under `~/.cache/trunkr/reports`, which is the run's `home/.cache/trunkr/reports` here, and cleanup deletes it.
 - Staged, uncommitted secrets are dropped silently: `leftOut` won't list them. That is LocalTree's design (spec, LocalTree step 3).

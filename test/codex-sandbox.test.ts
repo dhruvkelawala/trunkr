@@ -195,6 +195,24 @@ describe("the shell of a Codex review", () => {
     }
   });
 
+  // HOME is moved aside, so only XDG_CACHE_HOME's and TMPDIR's own denial can hide these.
+  test("can't read the cache folder's other runs and reports, or reach a socket in TMPDIR, when they are outside HOME", async () => {
+    const { runDir, change } = await localChange();
+    const cache = await realpath(await tempDir());
+    const temp = await realpath(await tempDir());
+    const socket = `${temp}/agent.sock`;
+    const listener = Bun.listen({ unix: socket, socket: { data() {} } });
+    const denied = [await plant(`${cache}/trunkr/runs/trunkr-other/git/HEAD`), await plant(`${cache}/trunkr/reports/trunkr-old/report.json`), socket];
+    try {
+      const hostEnv = { ...process.env, HOME: await tempDir(), XDG_CACHE_HOME: cache, TMPDIR: temp };
+      const { output } = await shellInReview(probeReads(denied), { runDir, hostEnv }, change);
+
+      expect(access(output)).toEqual(Object.fromEntries(denied.map((path) => [path, "DENIED"])));
+    } finally {
+      listener.stop(true);
+    }
+  });
+
   test("refuses to start, saying what to move, when the checkout sits among thousands of entries in a denied folder", async () => {
     const crowded = await realpath(await tempDir());
     await Promise.all(Array.from({ length: 3000 }, (_, i) => mkdir(`${crowded}/another-programs-temporary-folder-${i}`, { recursive: true })));

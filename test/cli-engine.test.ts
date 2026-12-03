@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { readdir } from "node:fs/promises";
 import { bwrapPath, modelEndpoint, piPath, piTimeout } from "./pi-support.ts";
 import { dummyKey, makeRepo, responsesEndpoint, run, tempDir, testEnv, trunkrHome } from "./support.ts";
 
@@ -71,11 +72,11 @@ describe("trunkr review's engine settings", () => {
 // The sandbox denies the machine's shared temp folder whole, so the run directory it must keep readable lives elsewhere.
 describe("trunkr review's run directory", () => {
   const cases: [string, (home: string) => Record<string, string>, (home: string) => string][] = [
-    ["under HOME's cache folder", () => ({}), (home) => `${home}/.cache/trunkr/runs/`],
-    ["under XDG_CACHE_HOME when it is set", (home) => ({ XDG_CACHE_HOME: `${home}/xdg-cache` }), (home) => `${home}/xdg-cache/trunkr/runs/`],
+    ["HOME's cache folder", () => ({}), (home) => `${home}/.cache/trunkr`],
+    ["XDG_CACHE_HOME when it is set", (home) => ({ XDG_CACHE_HOME: `${home}/xdg-cache` }), (home) => `${home}/xdg-cache/trunkr`],
   ];
   for (const [where, env, folder] of cases) {
-    test(`is ${where}, not in TMPDIR, and holds the report when there is no --out`, async () => {
+    test(`is in ${where}, not in TMPDIR, and is removed at the end, while the report stays there without --out`, async () => {
       const repo = await makeRepo();
       const home = await tempDir();
       const sharedTemp = await tempDir();
@@ -84,8 +85,22 @@ describe("trunkr review's run directory", () => {
 
       expect(code).toBe(0);
       const report = /^Report: (.*)$/m.exec(stdout)?.[1] ?? "";
-      expect(report.startsWith(folder(home))).toBe(true);
+      expect(report).toMatch(new RegExp(`^${folder(home)}/reports/trunkr-[^/]+/report\\.json$`));
       expect(await Bun.file(report).exists()).toBe(true);
+      expect(await readdir(`${folder(home)}/runs`)).toEqual([]);
+      expect(await readdir(sharedTemp)).toEqual([]);
     });
   }
+
+  test("falls back to TMPDIR when HOME can't be written", async () => {
+    const repo = await makeRepo();
+    const sharedTemp = await tempDir();
+
+    const { code, stdout } = await run([`${trunkrHome}/bin/trunkr`, "review"], { cwd: repo.dir, env: { ...testEnv, HOME: "/nonexistent-trunkr-home", TMPDIR: sharedTemp } });
+
+    expect(code).toBe(0);
+    const report = /^Report: (.*)$/m.exec(stdout)?.[1] ?? "";
+    expect(report.startsWith(`${sharedTemp}/trunkr-`)).toBe(true);
+    expect(await Bun.file(report).exists()).toBe(true);
+  });
 });

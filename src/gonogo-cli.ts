@@ -282,6 +282,8 @@ async function replayOnce(dir: string, manifest: Manifest, snapshot: GateSnapsho
   const env = {
     ...hostEnv(),
     TMPDIR: `${out}/tmp`,
+    // trunkr's run folder goes in the cache; keep it here, so a killed replay's copy of the PR's history is removed with tmp.
+    XDG_CACHE_HOME: `${out}/tmp`,
     TRUNKR_MODEL_KEY: key,
     TRUNKR_MODEL: manifest.settings.model,
     TRUNKR_MODEL_URL: manifest.settings.url,

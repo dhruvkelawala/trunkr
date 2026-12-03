@@ -28,7 +28,7 @@ Pick a run ID (`[a-z0-9-]{3,40}`, for example `rev-<short sha>-<n>`). Everything
 | Guard proxy port | the first free port in `VERIFY_PORTS` (default 47310-47339), bound by the proxy itself | takes the next free port; launch fails with "no free port" when the range is full | its process group is killed | it answers `/__verify/health` with this run ID and recorded PID, on 127.0.0.1 only |
 | Guard proxy process group | started detached, its own group (PGID = its PID) | new each run | SIGINT to the group, then SIGKILL after 3 s | the recorded PGID is alive and is its own group |
 | Captures `~/.cache/trunkr/verify/captures/<id>/` | made at launch | named for the run | kept by design; delete by hand when done | `scan` checks them |
-| trunkr's own run folders | under the run's `tmp/` (`TMPDIR`); `--out` makes trunkr delete its own | new each drive | trunkr removes them; cleanup deletes `tmp/` | none |
+| trunkr's own run folders | under the run's `home/.cache/trunkr/runs/` (trunkr's cache folder); reports without `--out` under `home/.cache/trunkr/reports/` | new each drive | trunkr removes each run folder at its end; cleanup deletes the run folder whole | none |
 | GitHub read quota on your gh token | shared with everything else using that token | an exhausted quota reaches trunkr unchanged as 403/429, and replay fails soft and names it; retry after the reset | none | none |
 | Simulators, devices, accounts, daemons, browsers | not used by trunkr | | | |
 

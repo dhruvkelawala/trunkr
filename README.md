@@ -10,7 +10,7 @@ Put `bin/trunkr` on your `PATH` (a symlink works), then run it inside the reposi
 
 ```sh
 trunkr review --saved-report <dir>   # replay report.json and verdicts.json from <dir>
-trunkr review --out <dir>            # where report.json and summary.md go (default: a new folder in ~/.cache/trunkr/runs)
+trunkr review --out <dir>            # where report.json and summary.md go (default: a new folder in ~/.cache/trunkr/reports)
 ```
 
 It reviews `origin/main..HEAD` plus your staged, unstaged and untracked work, from a snapshot in a private git directory that is deleted afterwards. Untracked files are picked by `origin/main`'s `.gitignore` files, then your local and global excludes; credential files such as `.env` and SSH keys, and untracked files over 1 MiB, are left out. Symlinks are stored as links and never followed. Your `.git` is only read. trunkr runs from its own directory with no `.env` and no `bunfig.toml`, so nothing in your checkout loads. Once the review starts it always exits 0: a failure prints a warning with the key removed.
