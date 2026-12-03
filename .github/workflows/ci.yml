@@ -31,6 +31,9 @@ jobs:
       - name: Install pinned Codex
         run: ci/install-codex.sh "$RUNNER_TEMP/tools"
 
+      - name: Install pinned Pi
+        run: ci/install-pi.sh "$RUNNER_TEMP/tools"
+
       # Codex's Linux sandbox is bubblewrap, which needs unprivileged user namespaces.
       - name: Allow user namespaces for the Codex sandbox
         run: |

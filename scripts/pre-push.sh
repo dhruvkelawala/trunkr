@@ -68,7 +68,7 @@ cd "$tree"
 TMPDIR=$scratch
 export TMPDIR
 
-# CI's pinned, checksummed tools and Codex, installed once per machine and again when their install script changes.
+# CI's pinned, checksummed tools, Codex and Pi, installed once per machine and again when their install script changes.
 tools="${XDG_CACHE_HOME:-$HOME/.cache}/trunkr/tools"
 stamp=$(sha256sum ci/install-tools.sh | cut -d' ' -f1)
 if [ "$(cat "$tools/stamp" 2>/dev/null || true)" != "$stamp" ]; then
@@ -87,6 +87,15 @@ TRUNKR_CODEX="$tools/codex/bin/codex"
 export TRUNKR_CODEX
 PATH="$tools/bin:$PATH"
 export PATH
+# The pinned Pi, for the Pi engine's tests.
+pi_stamp=$(cat ci/install-pi.sh ci/pi/package.json ci/pi/bun.lock | sha256sum | cut -d' ' -f1)
+if [ "$(cat "$tools/pi-stamp" 2>/dev/null || true)" != "$pi_stamp" ]; then
+  echo "pre-push: installing pinned Pi into $tools"
+  ci/install-pi.sh "$tools" >/dev/null
+  echo "$pi_stamp" >"$tools/pi-stamp"
+fi
+TRUNKR_PI="$tools/pi/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js"
+export TRUNKR_PI
 
 echo "pre-push: bun test, tsc, shellcheck, actionlint, zizmor"
 bun install --frozen-lockfile --ignore-scripts
