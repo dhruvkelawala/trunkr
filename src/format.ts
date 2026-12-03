@@ -1,6 +1,6 @@
 import { displayName } from "./brand.ts";
 import type { ChangedPath, Snapshot, Sourced } from "./change.ts";
-import type { PassUsage } from "./engine.ts";
+import type { PassTiming, PassUsage } from "./engine.ts";
 import { renderState, type FindingsState, type KeyedFinding, type Since, type StateFinding } from "./findings.ts";
 import { markers } from "./markers.ts";
 import type { Finding, Report } from "./report.ts";
@@ -30,6 +30,7 @@ export type Outcome = {
   /** Where a replay's inputs came from; null for other sources. */
   snapshot: Snapshot | null;
   usage: PassUsage[];
+  timings: PassTiming[];
 };
 
 /** What every sink receives: the outcome as data, and the summary people read. */

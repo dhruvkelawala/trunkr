@@ -103,4 +103,31 @@ describe("Pipeline.run", () => {
     expect(engine.calls).toEqual(["preflight", "review"]);
     expect(sink.delivered[0]?.outcome.findings).toEqual([]);
   });
+
+  test("records how long each pass took, including a pass that failed", async () => {
+    const repo = await makeRepo();
+    await repo.write("src/app.ts", "export const a = 4;\n");
+    let now = 0;
+    const clock = { now: () => now, sleep: () => new Promise<void>(() => {}) };
+    const engine = fakeEngine({
+      review: () => {
+        now += 90_000;
+        return report([finding()]);
+      },
+      verify: () => {
+        now += 12_500;
+        throw new Error("the endpoint went away");
+      },
+    });
+    const sink = recordingSink();
+
+    await Pipeline.run(localTree({ repo: repo.dir, runDir: await tempDir() }), config(), engine, sink, clock);
+
+    const outcome = sink.delivered[0]?.outcome;
+    expect(outcome?.status).toBe("failed");
+    expect(outcome?.timings).toEqual([
+      { pass: "review", ms: 90_000 },
+      { pass: "verify", ms: 12_500 },
+    ]);
+  });
 });

@@ -12,6 +12,9 @@ export type PassUsage = {
   reasoning_output_tokens: number;
 };
 
+/** How long one pass took, wall clock, whether it succeeded or not. */
+export type PassTiming = { pass: PassUsage["pass"]; ms: number };
+
 /** The model runner. Each call returns the session's final message as text; the pipeline parses it. */
 export interface Engine {
   readonly name: string;

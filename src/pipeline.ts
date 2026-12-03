@@ -1,5 +1,5 @@
 import { StopReview, type Change, type ChangeSource } from "./change.ts";
-import type { Engine } from "./engine.ts";
+import type { Engine, PassTiming } from "./engine.ts";
 import { format, type Outcome } from "./format.ts";
 import { loadPolicy } from "./policy.ts";
 import { renderPrompt, renderVerifyPrompt } from "./prompt.ts";
@@ -63,6 +63,7 @@ async function review(
   engine: Engine,
   config: PipelineConfig,
   signal: AbortSignal,
+  timed: <T>(pass: PassTiming["pass"], work: () => Promise<T>) => Promise<T>,
 ): Promise<Outcome> {
   const policy = await loadPolicy(change);
   const selection = await select(change, policy);
@@ -72,12 +73,12 @@ async function review(
     // Only the finding itself goes to the model, never trunkr's key or status.
     const findings = items.map(({ key: _key, status: _status, fixed_in: _fixedIn, ...finding }: Finding & Partial<StateFinding>) => finding);
     const prompt = await renderVerifyPrompt(change, rules, findings);
-    return parseVerdicts(findings, await engine.verify({ prompt, findings, schema: verdictSchema, change }, signal));
+    return parseVerdicts(findings, await timed("verify", () => engine.verify({ prompt, findings, schema: verdictSchema, change }, signal)));
   };
   // Earlier open findings are rechecked at the new head, in a fresh session beside the review.
   const recheckable = earlier && earlier.head !== change.head ? earlier.findings.filter(({ status }) => status === "open") : [];
   const [report, rechecked] = await Promise.all([
-    engine.review({ prompt, schema: reportSchema, change }, signal).then(parseReport),
+    timed("review", () => engine.review({ prompt, schema: reportSchema, change }, signal)).then(parseReport),
     recheckable.length ? verify(recheckable) : Promise.resolve([]),
   ]);
   const fixedKeys = new Set(recheckable.filter((_, index) => recheckFixed(rechecked[index] as Verdict)).map(({ key }) => key));
@@ -105,6 +106,7 @@ async function review(
     },
     snapshot: change.snapshot ?? null,
     usage: engine.usage?.() ?? [],
+    timings: [],
   };
 }
 
@@ -116,12 +118,21 @@ async function run(source: ChangeSource, config: PipelineConfig, engine: Engine,
   const work = new AbortController();
   let change: Change | null = null;
   let earlier: FindingsState | null = null;
+  const timings: PassTiming[] = [];
+  const timed = async <T>(pass: PassTiming["pass"], call: () => Promise<T>): Promise<T> => {
+    const started = clock.now();
+    try {
+      return await call();
+    } finally {
+      timings.push({ pass, ms: clock.now() - started });
+    }
+  };
   const body = async (): Promise<Outcome> => {
     const preflight = await engine.preflight(work.signal);
     if (!preflight.ok) throw new Error(`engine preflight refused: ${preflight.reason}`);
     earlier = await readEarlier(sink, work.signal);
     change = await source.resolve(work.signal);
-    return review(change, earlier, engine, config, work.signal);
+    return review(change, earlier, engine, config, work.signal, timed);
   };
   const deadline = clock.sleep(config.deadlineMs, work.signal).then(() => {
     throw new DeadlineReached(config.deadlineMs);
@@ -160,10 +171,12 @@ async function run(source: ChangeSource, config: PipelineConfig, engine: Engine,
       selection: null,
       snapshot: (change as Change | null)?.snapshot ?? null,
       usage: engine.usage?.() ?? [],
+      timings: [],
     };
   } finally {
     work.abort();
   }
+  outcome.timings = [...timings];
   try {
     await source.dispose();
   } catch (error) {
