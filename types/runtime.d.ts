@@ -70,8 +70,15 @@ declare const process: {
 };
 
 declare module "node:fs" {
-  export const constants: { O_RDONLY: number; O_NOFOLLOW: number };
+  export const constants: { O_RDONLY: number; O_NOFOLLOW: number; O_NONBLOCK: number };
   export function readFileSync(path: string, encoding: "utf8"): string;
+  export function readFileSync(fd: number): Uint8Array;
+  export function realpathSync(path: string): string;
+  export function statSync(path: string): { isFile(): boolean };
+  export function openSync(path: string, flags: number): number;
+  export function closeSync(fd: number): void;
+  export function fstatSync(fd: number): { isFile(): boolean; size: number };
+  export function readdirSync(path: string, options: { withFileTypes: true }): { name: string; isDirectory(): boolean; isSymbolicLink(): boolean }[];
   export function lstatSync(path: string): { isSymbolicLink(): boolean; isDirectory(): boolean; isFile(): boolean };
   export function writeFileSync(path: string, data: string, options?: { flag: "wx" }): void;
 }
@@ -116,6 +123,7 @@ declare module "node:fs/promises" {
 
 declare module "node:path" {
   export function resolve(...paths: string[]): string;
+  export function relative(from: string, to: string): string;
   export function dirname(path: string): string;
 }
 

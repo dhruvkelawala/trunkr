@@ -170,6 +170,8 @@ export async function runPi(
       sandbox: await piSandbox(options, input.change, dir),
       outputBytes: 50 * 1024,
       outputLines: 2000,
+      readBytes: 50 * 1024,
+      readLines: 2000,
       commandSeconds: 60,
       maxCommandSeconds: 300,
     };
