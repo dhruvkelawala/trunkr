@@ -5,10 +5,12 @@
 //   bun src/gonogo-cli.ts sample <dir> --size <n> --seed <n>
 //   bun src/gonogo-cli.ts run <dir> --cohort <deciding|inferred|not-reviewed>... [--jobs <n>]
 //   bun src/gonogo-cli.ts packet <dir> --cohort <...>...
+//   bun src/gonogo-cli.ts label <dir> [--jobs <n>]
 //   bun src/gonogo-cli.ts score <dir> <answers.json>
 //
 // `run` needs TRUNKR_MODEL_KEY; the model, endpoint and efforts come from the frozen manifest.
-import { lstat, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
+// `label` needs TRUNKR_LABEL_URL (a local endpoint) and TRUNKR_LABEL_KEY.
+import { appendFile, lstat, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { git } from "./git.ts";
 import { githubForge } from "./forge.ts";
@@ -27,7 +29,8 @@ import {
   type Push,
   type Sourced,
 } from "./gonogo-corpus.ts";
-import { buildPacket, renderPage, toAnswers, type PacketModel, type PageAnswers } from "./gonogo-packet.ts";
+import { excerpt, labelTwice, locate, type Labeller } from "./gonogo-label.ts";
+import { buildPacket, renderPage, toAnswers, type PacketModel, type PageAnswers, type PageItem } from "./gonogo-packet.ts";
 import { linesChanged, runFindings, sameInputs, type RunInputs } from "./gonogo-runs.ts";
 import { score, shareGroups, candidatePairs, verdict, type TrunkrFinding } from "./gonogo-score.ts";
 import { prTextAt } from "./replay.ts";
@@ -457,10 +460,98 @@ const cohortsOf = (model: PacketModel): Cohort[] => {
   return [...new Set(model.snapshots.filter(({ id }) => replayed.has(id)).map(({ cohort }) => cohort))];
 };
 
+// The labellers the spec names: two families other than the tools being compared, at high effort.
+const labellers = ["claude-opus-5-5", "gemini-4-neon"] as const;
+const labelEffort = "high";
+
+/** One labeller through an OpenAI-compatible endpoint. Replies that read are kept under <dir>/labels so a stopped run resumes. */
+async function modelLabeller(dir: string, url: string, key: string, model: string): Promise<Labeller> {
+  const cachePath = `${dir}/labels/cache-${model}.jsonl`;
+  const cache = new Map<string, string>();
+  if (await exists(cachePath)) {
+    for (const line of (await text(cachePath)).split("\n")) {
+      try {
+        const entry = JSON.parse(line) as { id: string; reply: string };
+        cache.set(entry.id, entry.reply);
+      } catch {
+        // A line cut short when a run was stopped; that prompt is asked again.
+      }
+    }
+  }
+  const idOf = (prompt: string) => sha256(`${labelEffort}\n${prompt}`);
+  return {
+    async ask(prompt, fresh) {
+      const cached = cache.get(idOf(prompt));
+      if (cached !== undefined && !fresh) return cached;
+      let status = "no response";
+      for (let attempt = 0; attempt < 4; attempt += 1) {
+        if (attempt > 0) await Bun.sleep(5_000 * attempt);
+        const response = await fetch(`${url.replace(/\/$/, "")}/chat/completions`, {
+          method: "POST",
+          headers: { authorization: `Bearer ${key}`, "content-type": "application/json" },
+          body: JSON.stringify({ model, reasoning_effort: labelEffort, messages: [{ role: "user", content: prompt }] }),
+        }).catch(() => undefined);
+        if (response?.ok) {
+          const body = (await response.json()) as { choices?: { message?: { content?: string } }[] };
+          return body.choices?.[0]?.message?.content ?? "";
+        }
+        status = response ? `HTTP ${response.status}` : "no response";
+      }
+      throw new Error(`${model} failed: ${status}`);
+    },
+    async keep(prompt, reply) {
+      const id = idOf(prompt);
+      if (cache.get(id) === reply) return;
+      cache.set(id, reply);
+      await appendFile(cachePath, `${JSON.stringify({ id, reply })}\n`);
+    },
+  };
+}
+
+async function labelGate(dir: string, jobs: number): Promise<void> {
+  const key = process.env.TRUNKR_LABEL_KEY;
+  const url = process.env.TRUNKR_LABEL_URL;
+  if (!key || !url) throw new Error("set TRUNKR_LABEL_URL and TRUNKR_LABEL_KEY");
+  const host = new URL(url).hostname;
+  if (host !== "127.0.0.1" && host !== "localhost") throw new Error("the labellers must be reached through a local endpoint");
+  const packet = await json<PacketModel>(`${dir}/packet/model.json`);
+  await mkdir(`${dir}/labels`, { recursive: true });
+
+  const sources = new Map<string, Promise<string | null>>();
+  let unavailable = 0;
+  const codeFor = async (item: PageItem): Promise<string | null> => {
+    const at = locate(item.url);
+    const id = `${at.repo} ${at.head} ${at.path}`;
+    if (!sources.has(id)) {
+      const source = withCommits(dir, at.repo, [at.head]).then((env) => git(["show", `${at.head}:${at.path}`], { cwd: dir, env }));
+      sources.set(id, source.catch(() => null));
+    }
+    const source = await sources.get(id);
+    const shown = !source ? null : at.start === null ? excerpt(source, 1, 60, 0, false) : excerpt(source, at.start, at.end ?? at.start, 30);
+    if (shown === null) unavailable += 1;
+    return shown;
+  };
+
+  const started = new Date().toISOString();
+  const models = [...labellers] as [string, string];
+  const asks = (await Promise.all(models.map((model) => modelLabeller(dir, url, key, model)))) as [Labeller, Labeller];
+  const result = await labelTwice(packet.page, asks, codeFor, jobs);
+  const run = { models, effort: labelEffort, endpoint: url, started, finished: new Date().toISOString(), agreement: result.agreement, codeUnavailable: unavailable };
+  const write = (name: string, value: unknown) => writeFile(`${dir}/labels/${name}`, `${JSON.stringify(value, null, 2)}\n`);
+  // One labeller's labels sit on the groups the combined pair answers make, so it is a record, not a score input.
+  for (const index of [0, 1] as const) await write(`answers-${models[index]}.json`, { ...result.each[index], labelledBy: { models: [models[index]], effort: labelEffort, oneOfTwo: true } });
+  // The combined answers carry who made them, so a score of them can't be credited to Dhruv.
+  await write("answers.json", { ...result.answers, labelledBy: { models, effort: labelEffort, agreement: result.agreement } });
+  await write("run.json", run);
+  print(run);
+}
+
 async function scoreGate(dir: string, answersPath: string): Promise<void> {
   const manifest = await frozenManifest(dir);
   const model = await json<PacketModel>(`${dir}/packet/model.json`);
-  const answers = toAnswers(model, await json<PageAnswers>(answersPath));
+  const answered = await json<PageAnswers & { labelledBy?: { models: string[]; effort: string; agreement: unknown } }>(answersPath);
+  const answers = toAnswers(model, answered);
+  const labelled = answered.labelledBy ?? null;
   const result = score({ snapshots: model.snapshots, replayed: model.replayed, trunkr: model.trunkr, failed: model.failed, answers });
   const deciding = result.cohorts.deciding;
   const groups = shareGroups(model.trunkr, candidatePairs(model.snapshots, model.trunkr), answers.pairs);
@@ -475,11 +566,15 @@ async function scoreGate(dir: string, answersPath: string): Promise<void> {
     replayVersions: await runVersions(dir, toReplay(manifest, cohortsOf(model))),
     prompts: manifest.prompts,
     decidingBaseHoldsHead: await baseHoldsHead(dir, manifest),
+    labelledBy: labelled ?? "Dhruv",
     cohorts: result.cohorts,
     actedOn: complete ? await actedOn(dir, model, groups) : null,
     notes: [
       "The deciding cohort holds only snapshots whose base an unbroken chain of saved pushes proves and whose PR text is exact.",
       "Unsure labels count as not real in the noise rates and the pass rule.",
+      ...(labelled
+        ? ["Two models labelled the packet in place of Dhruv (his decision of 2026-12-03): a same-defect answer needs both, and a label they split on is unsure. Model labels are not ground truth."]
+        : []),
       "Earlier than Codex and acted on are context only, outside the pass rule.",
     ],
   };
@@ -492,7 +587,7 @@ const values = (args: string[], name: string) => args.flatMap((arg, index) => (a
 
 function usage(message: string): never {
   process.stderr.write(
-    `${message}\nusage: gonogo-cli.ts corpus <dir> --events <dir> --repo <owner/name>...\n       gonogo-cli.ts sample <dir> --size <n> --seed <n>\n       gonogo-cli.ts run <dir> --cohort <name>... [--jobs <n>]\n       gonogo-cli.ts packet <dir> --cohort <name>...\n       gonogo-cli.ts score <dir> <answers.json>\n`,
+    `${message}\nusage: gonogo-cli.ts corpus <dir> --events <dir> --repo <owner/name>...\n       gonogo-cli.ts sample <dir> --size <n> --seed <n>\n       gonogo-cli.ts run <dir> --cohort <name>... [--jobs <n>]\n       gonogo-cli.ts packet <dir> --cohort <name>...\n       gonogo-cli.ts label <dir> [--jobs <n>]\n       gonogo-cli.ts score <dir> <answers.json>\n`,
   );
   process.exit(2);
 }
@@ -504,7 +599,7 @@ const cohortsFrom = (args: string[]): Cohort[] => {
 };
 
 const [command, dir, ...rest] = process.argv.slice(2);
-if (!["corpus", "sample", "inputs", "run", "packet", "score"].includes(command ?? "")) usage(`unknown command ${command ?? ""}`);
+if (!["corpus", "sample", "inputs", "run", "packet", "label", "score"].includes(command ?? "")) usage(`unknown command ${command ?? ""}`);
 if (!dir?.startsWith("/")) usage("the gate directory must be an absolute path");
 const insideRepo = await mkdir(dir, { recursive: true })
   .then(() => git(["rev-parse", "--is-inside-work-tree"], { cwd: dir }))
@@ -546,6 +641,10 @@ if (command === "corpus") {
   await runGate(dir, cohortsFrom(rest), Number(jobs));
 } else if (command === "packet") {
   await makePacket(dir, cohortsFrom(rest));
+} else if (command === "label") {
+  const jobs = values(rest, "--jobs")[0] ?? "4";
+  if (!/^[1-9][0-9]*$/.test(jobs)) usage("--jobs must be a positive whole number");
+  await labelGate(dir, Number(jobs));
 } else {
   const [answers] = rest;
   if (!answers) usage("score needs the answers file");

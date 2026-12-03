@@ -32,6 +32,7 @@ declare class URL {
   constructor(url: string);
   readonly pathname: string;
   readonly hostname: string;
+  readonly hash: string;
 }
 declare function fetch(
   url: string,
@@ -94,6 +95,7 @@ declare module "node:fs/promises" {
   export function readdir(path: string): Promise<string[]>;
   export function readFile(path: string): Promise<Uint8Array>;
   export function writeFile(path: string, data: string | Uint8Array, options?: { flag: "wx" }): Promise<void>;
+  export function appendFile(path: string, data: string): Promise<void>;
   export function readlink(path: string): Promise<string>;
   export function readlink(path: string, options: { encoding: "buffer" }): Promise<Uint8Array>;
   export function realpath(path: string): Promise<string>;
