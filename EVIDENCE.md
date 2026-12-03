@@ -10,6 +10,7 @@ Launching and driving belong to the verify skill, [`.agents/skills/verify-trunkr
 | --- | --- | --- | --- | --- |
 | `trunkr review` (CLI) | `bin/trunkr`, `src/` | `bun $V launch --run $RUN` (a scratch repo and a saved report) | harness: `verify.ts exec` plus `jq -e` assertions, from [review.md](.agents/skills/verify-trunkr/features/review.md) | terminal transcript, `report.json`, `summary.md` |
 | `trunkr replay` (CLI) | `bin/trunkr`, `src/replay.ts`, `src/forge.ts` | the same launch, whose guard proxy is replay's only road to GitHub | harness: `verify.ts exec` plus `jq -e` assertions, from [replay.md](.agents/skills/verify-trunkr/features/replay.md) | the above, plus the guard's request-log slice |
+| `trunkr review` with the Pi engine | `src/pi-engine.ts`, `src/pi-launch.ts`, `src/pi/` | the same launch; Pi from `ci/install-pi.sh` | harness: `verify.ts exec -- env TRUNKR_TRY_PI=1 ...`, from [review.md](.agents/skills/verify-trunkr/features/review.md) (`review.pi`); a live run outside the skill (below) | terminal transcript, `report.json`, the live run's body log |
 | GitHub Actions workflows (M2) | `.github/workflows/` | not built yet | | |
 
 `V=.agents/skills/verify-trunkr/scripts/verify.ts`. The commands run from the checkout root on omatron.
@@ -35,6 +36,10 @@ bun $V scan --run $RUN
 ```
 
 It fails when a capture holds the dummy key, your `TRUNKR_MODEL_KEY`, your gh token, any GitHub token, a `.trunkr-gate` path or the scratch repo's `.env` secret. Open each `summary.md` and check that it shows what the claim says.
+
+### The Pi engine against a real model
+
+The skill's runs hold only the dummy key, so they prove the Pi engine is chosen and fails soft, not that it reviews. A live run does that, outside the skill, on omatron: run `trunkr review` with `TRUNKR_TRY_PI=1` in a scratch repo against the local CLIProxyAPI, through a loopback proxy that logs request and response bodies, never headers, under `~/.cache/trunkr/`. Read the key into a variable from its file; never print it. Before keeping anything, count the key's occurrences in every file of the run with `grep -cF "$KEY"` and keep only the count, which must be 0. Report the outcome, the findings' titles, the token usage per pass and the tools each model called; the body log itself stays on omatron.
 
 ## Privacy
 

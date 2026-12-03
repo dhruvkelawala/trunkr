@@ -45,5 +45,5 @@ A check counts only once this map has seen it fail.
 
 ## Not mapped yet
 
-- `trunkr review` with the real Codex engine. It needs the real endpoint key, which `exec` never passes, so no recipe here drives it. It is proved by the engine's sandbox boundary tests (`test/codex-sandbox.test.ts`) and by a one-off review against CLIProxyAPI run outside this skill, recorded in its issue's closing comment.
+- `trunkr review` with the real Codex or Pi engine reaching a model. It needs the real endpoint key, which `exec` never passes, so no recipe here drives it; `review.pi` drives the Pi engine only as far as its preflight. It is proved by the engines' boundary tests (`test/codex-sandbox.test.ts`; `test/pi-engine.test.ts`, `pi-sandbox.test.ts`, `pi-tools.test.ts`, `pi-shell.test.ts`) and by a one-off review against CLIProxyAPI run outside this skill (EVIDENCE.md), recorded in its issue's closing comment.
 - Push mode and PR mode (M2): not built.

@@ -20,7 +20,7 @@ Status: revision 5, 2026-12-02. The council ran four rounds (the usual three plu
 - **sink**: where results go. That is the PR summary plus an inline review, a check run plus the open-findings issue, or the terminal plus report files.
 - **summary**: one comment per pull request, edited in place. It carries hidden JSON state.
 - **open-findings issue**: one issue per repo, edited in place. It is push mode's equivalent of the summary.
-- **engine**: the model runner. In v1 this is Codex CLI.
+- **engine**: the model runner. In v1 this is Codex CLI. A Pi engine is on trial behind `TRUNKR_TRY_PI=1` (#23).
 - **forge**: the hosting API. In v1 this is GitHub.
 
 ## Problem Statement
@@ -176,6 +176,8 @@ trunkr is an open-source (Apache-2.0), advisory-only AI code reviewer. It treats
 - **Untrusted runtime config never loads.** In CI and in local mode, trunkr runs as `bun --no-env-file --config=/dev/null`, with the current directory set to trunkr's own directory (never the checkout) and the repo passed as an argument. So the checkout's `.env` and `bunfig.toml` are never read. A council member showed that `--no-env-file` alone still runs a checkout `bunfig.toml` `preload` when started from the checkout. Locally, a `trunkr` shim saves the repo path with `git rev-parse --show-toplevel` before it changes into trunkr's directory, then passes it as `--repo`. It must not pass `$PWD` after the `cd`, which would name trunkr itself. Verified: Bun loads `.env` from the current directory by default, and `--no-env-file` stops it. The M3 compiled binary is built with `--no-compile-autoload-dotenv --no-compile-autoload-bunfig`, which `bun build --help` lists.
 - **The local CLI** is the `trunkr` shim over a trunkr checkout in M1–M2, and a compiled binary in M3 with prompts, rules and schemas embedded as assets.
 - **OCR**, used only as the comparison oracle in M1, is installed from its Go release binary checked against `sha256sum.txt`. It is not installed through npm.
+- **Pi runs under Bun, so the Pi engine needs no Node either** (#23 step 0, tested on omatron on 2026-12-03). Pi's docs ask for Node 22.19 or newer, so Bun support is unofficial. Pi 1.7.0, run as `bun cli.js` with no Node on the machine, passed with extensions, tools, abort and exit codes, on both gpt-6.2-sol and claude-opus-5-5. A pinned version and the engine's tests in CI on every push will catch a Pi release that breaks under Bun. Pi exits 0 on a wrong key or an unknown model, so the engine fails on Pi's error event, not its exit code.
+- **Pi** is installed by `ci/install-pi.sh` into the tools directory. `ci/pi/bun.lock` pins Pi 1.7.0 and every package it depends on by sha512. The script refuses a lockfile whose Pi entry names another version or integrity (`sha512-opRelA1oqV/o+cByICMYU87oiHuICeCkghHMqsZsDwDz9F6qo8HFhoH4J/wZkr6tBeFor7ryOSwEmpZsusYrbA==`) before it fetches anything. Install scripts never run: Bun blocks `protobufjs`'s `node` postinstall, and Pi works without it. Pi is a tool trunkr runs, like Codex, not a dependency of trunkr's own code.
 - No runtime npm dependencies. TypeScript type-checking (`tsc --noEmit`) is a dev-only dependency.
 
 ### Modules (deep modules, small interfaces)
@@ -265,6 +267,14 @@ trunkr is an open-source (Apache-2.0), advisory-only AI code reviewer. It treats
   - a program from the checkout, if run, sees no key, no network and no credential file
   
   SECURITY.md notes that secrets already committed to history reachable from the reviewed commits stay readable through git. In local mode nothing else in the user's object store is reachable.
+- **The Pi engine** (#23) runs each pass as one Pi session in RPC mode under Bun. It is selected only with `TRUNKR_TRY_PI=1`; Codex stays the default until the bake-off. Pi comes from `TRUNKR_PI` (default: the tools directory), bubblewrap from `TRUNKR_BWRAP`, `bwrap` on `PATH` or the one bundled with Codex, and the verify model from `TRUNKR_VERIFY_MODEL` (default `TRUNKR_MODEL`). GPT models go through the Responses API with strict function calling; Claude models go through Anthropic Messages at the endpoint's root, with `supportsStrictTools: false`, because the report schema exceeds Anthropic's grammar size limit. Pi has no sandbox of its own, and its process holds the key, so:
+  - Pi starts as `bun --no-env-file --config=/dev/null cli.js`, because it runs in the checkout, with `--no-builtin-tools`, no extensions, MCP, skills, prompt templates, themes or context files, `--no-approve` and `--offline`, a fresh `HOME`, and the key only in its environment through `models.json`'s `$TRUNKR_ENGINE_KEY`.
+  - trunkr's extension (`src/pi/extension.ts`) registers the only tools: `read`, `ls`, `grep`, `find`, `bash` and `submit_output`, and blocks every other call. A startup handshake proves it loaded. A tool that isn't trunkr's and still runs kills the session.
+  - `read` and `ls` run in Pi's process. A path is refused when written as a shortcut (`@`, `~`, a URL) or with an invisible or non-ASCII space; otherwise its real path must be in the checkout and outside every hidden path. The check runs when Pi accepts a call and again just before the read. `read` takes only regular files, opens them with `O_NOFOLLOW`, and returns at most 2000 lines or 50 KiB per call.
+  - `bash` passes a quote-aware restricted shell parser twice (on accept and before running): a pipeline of allowlisted read-only commands whose literal arguments are checked, with no variables, substitutions, globs, redirections other than `2>/dev/null`, git global flags or flags that make git, rg, sort, uniq or file run a program or write a file.
+  - `bash`, `grep` and `find` run in bubblewrap with every namespace unshared (no network, its own `/proc`), `/` read-only, `--clearenv` and an allowlisted environment. It hides the Codex profile's denied paths, Pi's own folder, and the machine's `/tmp`, `/var/tmp` and `/run`, which hold other programs' sockets. Output reaching the model is the last 50 KiB or 2000 lines.
+  - `submit_output` takes the strict schema; Pi checks the arguments and the extension checks them again against the pipeline's schema. A model that stops without a valid submission is reminded twice, and three refused submissions end the session.
+  - A failed model call fails the pass with Pi's own error, and a startup failure reports Pi's stderr. Preflight checks Pi's version, bubblewrap and one real session per model.
 - **Pipeline**: `run(changeSource, config, engine, sink, clock)` does the following:
   1. engine preflight
   2. select files
@@ -445,6 +455,7 @@ trunkr is an open-source (Apache-2.0), advisory-only AI code reviewer. It treats
     - a disallowed event kills the run
     - strict schema conversion
     - preflight reports a refused or Responses-less endpoint, and one that rejects or breaks the real strict output schema
+  - **Engine (Pi), as boundary tests with dummy credentials** (`test/pi-engine.test.ts`, `pi-sandbox.test.ts`, `pi-tools.test.ts`, `pi-shell.test.ts`): the Codex boundary tests above, through Pi's tools, plus a test for each hole #23 lists in the path check, the shell parser, the sandbox, the output format, the error reporting and the size limits, each seen failing without its fix.
   - **Launcher config:** a `.env` or a `bunfig.toml` with `preload`, placed in the checkout or in an evidence artifact, has no effect on trunkr. This is tested in CI mode, with the local `trunkr` shim run from inside the repo, and with the compiled binary.
   - **Findings state:** the render↔parse round-trip, escaping, key stability, proximity matching, recheck verdict mapping (fixed only when the premise fails), state from a non-trunkr author ignored, fixed findings pruned under the size limit.
   - **Sinks:**
@@ -527,7 +538,7 @@ trunkr is an open-source (Apache-2.0), advisory-only AI code reviewer. It treats
 - Blocking merges, approving, or requesting changes.
 - A hosted service, shared App, or any server that holds users' keys.
 - Chat Completions-only endpoints. That would need trunkr's own tool loop and sandbox, and is deferred.
-- Engines other than Codex in v1.
+- Engines other than Codex in v1, except the Pi engine on trial behind `TRUNKR_TRY_PI=1` (#23), which becomes the default only if the bake-off says so.
 - Pushing code or opening fix PRs. trunkr only reads and reports.
 - Jira or other ticket follow-ups.
 - Fuzzing. Swift mutation testing on Boat (Boat has no macOS runners).

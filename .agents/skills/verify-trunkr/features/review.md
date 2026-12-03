@@ -12,6 +12,7 @@ Run inside a repository, `trunkr review` reviews `origin/main..HEAD` plus staged
 - `review.readonly`: the repository's `.git` is byte-for-byte unchanged.
 - `review.findings`: the engine's verified findings are printed and written to both files.
 - `review.score`: `summary.md` opens with the 0-5 confidence score, set by the worst open finding and capped at 3 when coverage is incomplete.
+- `review.pi`: with `TRUNKR_TRY_PI=1`, review runs the Pi engine instead of Codex, and a preflight failure is reported in Pi's own words.
 - `review.state`: `summary.md` carries the findings state as a hidden `<!-- trunkr:state … -->` comment, the same state `report.json` holds, with each finding's stable key. Local review has no earlier state, so nothing is rechecked; recheck is proved by `test/recheck.test.ts` until the M2 sinks hand back earlier state.
 
 ## How to get to it (user POV)
@@ -29,6 +30,8 @@ Preconditions: the baseline state in [README.md](README.md).
 - **Check the score.** `grep -cx '\*\*Confidence 3/5\*\* · 1 medium finding open\. Tests not run\.' $C/review/summary.md` prints `1`.
 - **Check the state.** `jq -e '.score == {score:3,reason:"1 medium finding open",scope:"Tests not run."} and .state.head == .head and .state.findings == [.findings[0] + {status:"open"}] and (.findings[0].key|test("^[0-9a-f]{12}$"))' $C/review/report.json` prints `true`, and `sed -n 's/^<!-- trunkr:state \(.*\) -->$/\1/p' $C/review/summary.md | jq -e --slurpfile r $C/review/report.json '. == $r[0].state'` prints `true`.
 - **Proof.** `bun $V doctor --run $RUN` exits 0 afterwards. Its scratch `.git` digest check is the second view that review wrote nothing to the repository. It was seen failing: a clean clone with no change, `git -C $RD/scratch clone -q origin base` reviewed the same way with `--out $C/review-absent`, gave `{"selected":[],"leftOut":[]}`, and the `jq -e` above printed `false` and exited 1. The score and state checks were seen failing on the parent of the commit that added them (4b23ca4): the score `grep` printed `0`, the state `jq -e` printed `false`, and the hidden-state comparison exited 4 because `summary.md` had no state.
+
+- **The Pi engine.** `exec` passes no engine settings, so name them through `env`, with Pi as `ci/install-pi.sh` installs it and an endpoint nothing listens on: `PI=$HOME/.cache/trunkr/tools/pi/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js; bun $V exec --run $RUN --cwd $RD/scratch/work -- env TRUNKR_TRY_PI=1 TRUNKR_PI=$PI TRUNKR_MODEL_URL=http://127.0.0.1:9/v1 TRUNKR_MODEL=gpt-6.2-sol trunkr review --out $C/review-pi > $C/review-pi.txt 2>&1`. It exits 0 and prints `trunkr: warning: review failed: engine preflight refused: gpt-6.2-sol: pi failed in the preflight pass: Connection error.: bad port`. `jq -e '.engine == "pi" and .status == "failed" and (.reason | test("engine preflight refused: gpt-6.2-sol: pi failed in the preflight pass: "))' $C/review-pi/report.json` prints `true`. **Proof.** It was seen failing (c1c7bc5): the same drive without `TRUNKR_TRY_PI=1` ran Codex, and the `jq -e` printed `false` and exited 1. A review that reaches a real model is EVIDENCE.md's live run.
 
 ## Gotchas
 

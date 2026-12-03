@@ -28,6 +28,19 @@ trunkr review
 
 `TRUNKR_EFFORT` and `TRUNKR_VERIFY_EFFORT` set the review and verify effort (default `xhigh` and `medium`). Before the review, trunkr sends one request with the real report schema, so a wrong URL, key or API shape fails fast. Codex needs the package layout, because its Linux sandbox uses the bundled `bwrap`. A Codex from `npm` or a version manager's shim won't do, so set `TRUNKR_CODEX` to the installed `bin/codex`.
 
+### The Pi engine (on trial)
+
+A second engine runs [Pi](https://pi.dev) under Bun, with no Node, against the same endpoint: GPT models through the Responses API and Claude models through Anthropic Messages. It is off unless you set `TRUNKR_TRY_PI=1`, and Codex stays the default until #23's bake-off decides. It needs Linux and bubblewrap.
+
+```sh
+ci/install-pi.sh ~/.cache/trunkr/tools            # prints the path of Pi's cli.js
+export TRUNKR_TRY_PI=1 TRUNKR_PI=<that path>
+export TRUNKR_VERIFY_MODEL=claude-opus-5-5        # optional: a different model for the verify pass
+trunkr review
+```
+
+For bubblewrap, trunkr uses `TRUNKR_BWRAP`, then `bwrap` on `PATH`, then the one bundled with Codex. Pi has no sandbox of its own, so trunkr gives it its own tools and runs every command in bubblewrap; [SECURITY.md](SECURITY.md) says what they can reach.
+
 ## Replay
 
 `trunkr replay` reviews a past pull request as it was at a given time, from anywhere:
@@ -49,7 +62,7 @@ bun run typecheck
 lefthook install   # the pre-push gate; see AGENTS.md
 ```
 
-The boundary tests start the real Codex sandbox, so they need the package from `ci/install-codex.sh` and unprivileged user namespaces.
+The boundary tests start the real Codex sandbox and real Pi sessions, so they need the package from `ci/install-codex.sh`, Pi from `ci/install-pi.sh` (`TRUNKR_PI`, default `~/.cache/trunkr/tools`), bubblewrap and unprivileged user namespaces.
 
 ## Security
 

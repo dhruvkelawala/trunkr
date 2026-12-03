@@ -1,6 +1,6 @@
 ---
 name: verify-trunkr
-description: Prove a trunkr CLI feature works by driving it for real. Covers `trunkr review` in a scratch repo and `trunkr replay` of a public PR through a read-only GitHub guard. Use after changing the CLI, a change source, the selector, the pipeline or the sinks, and before you call such a step done.
+description: Prove a trunkr CLI feature works by driving it for real. Covers `trunkr review` in a scratch repo (with the saved-report engine, and the Pi engine as far as its preflight) and `trunkr replay` of a public PR through a read-only GitHub guard. Use after changing the CLI, a change source, the selector, the pipeline or the sinks, and before you call such a step done.
 ---
 
 # verify-trunkr

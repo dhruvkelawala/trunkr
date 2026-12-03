@@ -29,7 +29,13 @@ The endpoint key reaches Codex only through `env_key`, and the shell's environme
 - for a replay, which has no checkout, any checkout at all: its shell starts in an empty folder of the run
 - Codex's own `CODEX_HOME`
 
-git can't run without the repository's config, so the sandbox can read it. Instead, trunkr refuses to start Codex when that config holds `http.*.extraheader`, `credential.*`, `include.path`, `includeIf.*` or a URL with user info in it (an ssh user name alone is allowed).
+**The Pi engine** (on trial, only with `TRUNKR_TRY_PI=1`) runs code under review only inside its own sandbox instead. Pi has no sandbox of its own, and its process holds the endpoint key in its environment. trunkr starts it with no built-in tools, extensions, skills or context files, and with no `.env` or `bunfig.toml` from the checkout, and gives it six tools of its own:
+
+- `bash`, `grep` and `find` run in bubblewrap with no network, a read-only filesystem, their own `/proc` (so Pi's environment and memory aren't visible) and only the environment variables trunkr names. They can't read what the Codex shell can't (the list below), Pi's own folder, or the machine's `/tmp`, `/var/tmp` and `/run`, where other programs keep their sockets. `bash` first passes a restricted shell parser that allows only read-only commands with checked arguments.
+- `read` and `ls` run in Pi's process, so they take only paths whose real path is in the checkout and not hidden, checked when the call is accepted and again just before the read. Shortcuts (`@`, `~`, `file://`) and invisible or non-ASCII spaces in a path are refused.
+- `submit_output` takes the review's output, checked against the strict schema. Any other tool call is refused, and one that runs anyway stops the session.
+
+git can't run without the repository's config, so the sandbox can read it. Instead, trunkr refuses to start Codex or Pi when that config holds `http.*.extraheader`, `credential.*`, `include.path`, `includeIf.*` or a URL with user info in it (an ssh user name alone is allowed).
 
 ### Review policy comes from the policy commit
 
