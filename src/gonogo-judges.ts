@@ -1,0 +1,183 @@
+// The bake-off's judges (#23), as Lakitu runs them (argentlabs/ready-reviewer bench/claude-judge.mjs
+// and bench/rubric-cases.mjs): the Claude CLI with read-only tools on the snapshot's checkout, and
+// Codex in trunkr's own Codex sandbox. Here the Claude CLI also runs inside bubblewrap with a
+// read-only filesystem and the user's home hidden, and gets only its own settings and the key.
+import { spawn } from "node:child_process";
+import { mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
+import { dirname } from "node:path";
+import type { Change } from "./change.ts";
+import { openSession } from "./codex-launch.ts";
+import { strictSchema } from "./report.ts";
+import { listSecretFiles } from "./secret-paths.ts";
+
+export type JudgeUsage = { input_tokens: number; cached_input_tokens: number; output_tokens: number; reasoning_output_tokens: number };
+export type JudgeAnswer = { answer: unknown; ms: number; usage: JudgeUsage | null };
+
+export type Judge = {
+  model: string;
+  effort: string;
+  /** The tool instruction a prompt ends with, for a judge working on `checkout`. */
+  tools(checkout: string): string;
+  ask(input: { prompt: string; schema: object; checkout: string }, signal?: AbortSignal): Promise<JudgeAnswer>;
+};
+
+type Common = { baseUrl: string; key: string; model: string; effort: string; /** Where each session's own folder is made. */ workRoot: string };
+
+const lastLines = (text: string) => text.trim().split("\n").slice(-3).join(" ").slice(-500);
+
+function spawnText(command: string, args: string[], options: { cwd: string; env: Record<string, string>; input: string; signal?: AbortSignal }) {
+  return new Promise<{ code: number; stdout: string; stderr: string }>((resolve) => {
+    const child = spawn(command, args, { cwd: options.cwd, env: options.env, stdio: ["pipe", "pipe", "pipe"] });
+    const stop = () => child.kill("SIGKILL");
+    options.signal?.addEventListener("abort", stop, { once: true });
+    let stdout = "";
+    let stderr = "";
+    child.stdin.on("error", () => {});
+    child.stdin.end(options.input);
+    child.stdout.on("data", (chunk) => (stdout += chunk));
+    child.stderr.on("data", (chunk) => (stderr += chunk));
+    child.on("error", (error) => resolve({ code: 1, stdout, stderr: `${stderr}${error.message}` }));
+    child.on("close", (code) => {
+      options.signal?.removeEventListener("abort", stop);
+      resolve({ code: code ?? 1, stdout, stderr });
+    });
+  });
+}
+
+/**
+ * The Claude CLI with Lakitu's flags: an empty working folder, no user settings, hooks or MCP, and
+ * Read, Glob, Grep and four read-only git commands on the checkout. `hide` (default: the user's
+ * home) is covered by an empty folder, apart from the checkout, the session's folder and the CLI.
+ */
+export function claudeJudge(options: Common & { claude: string; bwrap: string; hide?: string[] }): Judge {
+  const tools = (checkout: string) =>
+    `Use Read, Glob and Grep on ${checkout}, and git show, git diff, git log and git grep as single plain commands of the form \`git -C ${checkout} <command> ...\`.`;
+  return {
+    model: options.model,
+    effort: options.effort,
+    tools,
+    async ask({ prompt, schema, checkout }, signal) {
+      const claude = await realpath(options.claude);
+      const work = await mkdtemp(`${options.workRoot}/claude-`);
+      for (const folder of ["home", "config", "cwd", "tmp"]) await mkdir(`${work}/${folder}`, { recursive: true });
+      const hidden = await Promise.all((options.hide ?? [process.env.HOME as string]).map((path) => realpath(path)));
+      const shown = [dirname(claude), await realpath(checkout)];
+      const sandbox = [
+        "--die-with-parent", "--new-session", "--unshare-pid",
+        "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp",
+        ...hidden.flatMap((path) => ["--tmpfs", path]),
+        ...shown.flatMap((path) => ["--ro-bind", path, path]),
+        "--bind", work, work,
+        "--chdir", `${work}/cwd`,
+      ];
+      const git = ["show", "diff", "log", "grep"].map((command) => `Bash(git -C ${checkout} ${command}:*)`);
+      const args = [
+        "--print",
+        "--model", options.model, "--effort", options.effort,
+        "--setting-sources", "project", "--strict-mcp-config",
+        "--settings", '{"disableAllHooks":true}',
+        "--add-dir", checkout,
+        "--tools", "Read,Glob,Grep,Bash",
+        "--allowedTools", ["Read", "Glob", "Grep", ...git].join(","),
+        "--permission-mode", "dontAsk",
+        "--json-schema", JSON.stringify(schema),
+        "--output-format", "json",
+      ];
+      // The key goes in the environment, never on a command line other users could list.
+      const env = {
+        PATH: `${dirname(claude)}:/usr/local/bin:/usr/bin:/bin`,
+        HOME: `${work}/home`,
+        CLAUDE_CONFIG_DIR: `${work}/config`,
+        TMPDIR: `${work}/tmp`,
+        ANTHROPIC_BASE_URL: options.baseUrl.replace(/\/v1\/?$/, ""),
+        ANTHROPIC_API_KEY: options.key,
+      };
+      const started = Date.now();
+      try {
+        const ran = await spawnText(options.bwrap, [...sandbox, "--", claude, ...args], { cwd: work, env, input: prompt, ...(signal ? { signal } : {}) });
+        let result: { is_error?: boolean; result?: string; structured_output?: unknown; usage?: Record<string, number> };
+        try {
+          result = JSON.parse(ran.stdout);
+        } catch {
+          throw new Error(`claude exited ${ran.code} without a JSON result: ${lastLines(ran.stderr || ran.stdout)}`);
+        }
+        if (ran.code !== 0 || result.is_error || result.structured_output === undefined) throw new Error(`claude exited ${ran.code}: ${lastLines(result.result ?? ran.stderr)}`);
+        const usage = result.usage ?? {};
+        const cached = usage.cache_read_input_tokens ?? 0;
+        return {
+          answer: result.structured_output,
+          ms: Date.now() - started,
+          usage: {
+            input_tokens: (usage.input_tokens ?? 0) + cached + (usage.cache_creation_input_tokens ?? 0),
+            cached_input_tokens: cached,
+            output_tokens: usage.output_tokens ?? 0,
+            reasoning_output_tokens: 0,
+          },
+        };
+      } finally {
+        await rm(work, { recursive: true, force: true });
+      }
+    },
+  };
+}
+
+/**
+ * Codex in trunkr's Codex sandbox (no network, a read-only filesystem, the user's home denied
+ * apart from the checkout and the session's folder), working in the checkout, which is the gate's
+ * own clone with its own .git, as in CI mode.
+ */
+export function codexJudge(options: Common & { codex: string; hostEnv: Record<string, string | undefined> }): Judge {
+  return {
+    model: options.model,
+    effort: options.effort,
+    tools: () =>
+      "This run has a shell and no other tools, and starts in the checkout. Read files with `cat`, `sed -n` or `git show`, search with `rg` or `git grep`, and see the change with `git diff` and `git log`; pipes are fine.",
+    async ask({ prompt, schema, checkout }, signal) {
+      const head = (await spawnText("git", ["rev-parse", "HEAD"], { cwd: checkout, env: { PATH: "/usr/bin:/bin", GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" }, input: "" })).stdout.trim();
+      const change: Change = {
+        repo: checkout,
+        checkout,
+        policyCommit: head,
+        base: head,
+        head,
+        mergeBase: head,
+        paths: [],
+        text: { body: "", origin: "unavailable" },
+        git: { GIT_DIR: `${checkout}/.git`, GIT_ATTR_SOURCE: head },
+      };
+      const work = await mkdtemp(`${options.workRoot}/codex-`);
+      const launch = {
+        codex: options.codex,
+        runDir: work,
+        runner: "ci" as const,
+        baseUrl: options.baseUrl,
+        model: options.model,
+        key: options.key,
+        secretPaths: await listSecretFiles(checkout),
+        hostEnv: options.hostEnv,
+      };
+      const started = Date.now();
+      const session = await openSession(launch, change);
+      try {
+        const result = await session.exec({ prompt, schema: strictSchema(schema), effort: options.effort }, signal ?? new AbortController().signal);
+        if (result.aborted) throw new Error("codex was stopped");
+        if (result.stoppedFor.length) throw new Error(`codex stopped: the session produced ${result.stoppedFor.join(", ")}`);
+        if (result.code !== 0) throw new Error(`codex exited ${result.code}${result.error ? `: ${result.error}` : ""}`);
+        if (result.lastMessage === null) throw new Error("codex left no final message");
+        const usage = result.usage.reduce(
+          (sum, turn) => ({
+            input_tokens: sum.input_tokens + turn.input_tokens,
+            cached_input_tokens: sum.cached_input_tokens + turn.cached_input_tokens,
+            output_tokens: sum.output_tokens + turn.output_tokens,
+            reasoning_output_tokens: sum.reasoning_output_tokens + turn.reasoning_output_tokens,
+          }),
+          { input_tokens: 0, cached_input_tokens: 0, output_tokens: 0, reasoning_output_tokens: 0 },
+        );
+        return { answer: JSON.parse(result.lastMessage) as unknown, ms: Date.now() - started, usage };
+      } finally {
+        await session.close();
+        await rm(work, { recursive: true, force: true });
+      }
+    },
+  };
+}

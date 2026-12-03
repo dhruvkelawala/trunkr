@@ -1,0 +1,82 @@
+// The bake-off's two judge hosts: the Claude CLI inside bubblewrap (a stand-in `claude` here),
+// and Codex in trunkr's own sandbox (real Codex, a stand-in Responses endpoint, a dummy key).
+import { describe, expect, test } from "bun:test";
+import { chmod, mkdir, writeFile } from "node:fs/promises";
+import { claudeJudge, codexJudge } from "../src/gonogo-judges.ts";
+import { codexPath, dummyKey, makeRepo, responsesEndpoint, tempDir } from "./support.ts";
+
+const schema = { type: "object", additionalProperties: false, required: ["verdict"], properties: { verdict: { type: "string" } } };
+
+/** A stand-in `claude` that reports what it can see and do as its structured output. */
+async function fakeClaude(dir: string): Promise<string> {
+  const path = `${dir}/bin/claude`;
+  await mkdir(`${dir}/bin`, { recursive: true });
+  await writeFile(
+    path,
+    `#!/bin/sh
+read -r checkout secret
+if touch "$checkout/written" 2>/dev/null; then wrote=yes; else wrote=no; fi
+if cat "$secret" >/dev/null 2>&1; then secret=seen; else secret=hidden; fi
+cwd_entries=$(ls -A | wc -l)
+env_names=$(env | cut -d= -f1 | grep -v -E '^(PWD|SHLVL|_|OLDPWD)$' | sort | tr '\\n' ' ')
+cat <<EOF
+{"is_error":false,"structured_output":{"file":"$(cat "$checkout/a.txt")","wrote":"$wrote","secret":"$secret","cwdEntries":$cwd_entries,"env":"$env_names","args":"$(echo "$@" | tr '"' "'" | tr '\\n' ' ')"},"usage":{"input_tokens":5,"cache_read_input_tokens":20,"cache_creation_input_tokens":3,"output_tokens":7}}
+EOF
+`,
+  );
+  await chmod(path, 0o755);
+  return path;
+}
+
+describe("the Claude judge", () => {
+  test("runs read-only in bubblewrap with Lakitu's tools, sees the checkout but not the hidden home, and gets only its own settings", async () => {
+    const home = await tempDir();
+    const checkout = `${home}/gate/checkout`;
+    await mkdir(checkout, { recursive: true });
+    await writeFile(`${checkout}/a.txt`, "the code");
+    await writeFile(`${home}/secret.txt`, "a token");
+    const claude = await fakeClaude(await tempDir());
+    const judge = claudeJudge({ claude, bwrap: "bwrap", baseUrl: "http://127.0.0.1:9/v1", key: dummyKey, model: "claude-opus-5-5", effort: "high", workRoot: `${home}/gate`, hide: [home] });
+
+    const { answer, usage } = await judge.ask({ prompt: `${checkout} ${home}/secret.txt`, schema, checkout });
+
+    const seen = answer as Record<string, string | number>;
+    expect(seen.file).toBe("the code");
+    expect(seen.wrote).toBe("no");
+    expect(seen.secret).toBe("hidden");
+    expect(seen.cwdEntries).toBe(0);
+    expect((seen.env as string).trim().split(" ")).toEqual(["ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL", "CLAUDE_CONFIG_DIR", "HOME", "PATH", "TMPDIR"]);
+    const args = seen.args as string;
+    expect(args).toContain("--model claude-opus-5-5 --effort high");
+    expect(args).toContain("--permission-mode dontAsk");
+    expect(args).toContain(`--allowedTools Read,Glob,Grep,Bash(git -C ${checkout} show:*),Bash(git -C ${checkout} diff:*),Bash(git -C ${checkout} log:*),Bash(git -C ${checkout} grep:*)`);
+    expect(args).toContain("--json-schema {'type':'object'");
+    expect(args).not.toContain(dummyKey);
+    expect(usage).toEqual({ input_tokens: 28, cached_input_tokens: 20, output_tokens: 7, reasoning_output_tokens: 0 });
+    expect(judge.tools(checkout)).toContain(`git -C ${checkout} <command>`);
+  }, 30_000);
+});
+
+describe("the Codex judge", () => {
+  test("answers to the schema from a session in trunkr's Codex sandbox, whose shell reads the checkout", async () => {
+    const repo = await makeRepo({ "src/app.ts": "export const counter = 41;\n" });
+    let shellOutput = "";
+    const endpoint = responsesEndpoint((request) => {
+      if (endpoint.requests.length === 1) return { shell: "cat src/app.ts" };
+      shellOutput = JSON.stringify(request.body.input);
+      return JSON.stringify({ verdict: "checked" });
+    });
+    try {
+      const judge = codexJudge({ codex: codexPath, baseUrl: endpoint.url, key: dummyKey, model: "gpt-6.2-astra", effort: "high", workRoot: await tempDir(), hostEnv: process.env });
+      const { answer, usage } = await judge.ask({ prompt: "judge this", schema, checkout: repo.dir });
+      expect(answer).toEqual({ verdict: "checked" });
+      expect(shellOutput).toContain("export const counter = 41;");
+      expect(endpoint.requests[0]?.body.model).toBe("gpt-6.2-astra");
+      expect(endpoint.requests[0]?.body.reasoning).toMatchObject({ effort: "high" });
+      expect(usage?.input_tokens).toBeGreaterThan(0);
+      expect(judge.tools(repo.dir)).toContain("shell");
+    } finally {
+      endpoint.stop();
+    }
+  }, 60_000);
+});
