@@ -6,9 +6,9 @@ import { mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from "node
 import { dirname } from "node:path";
 import type { Change } from "./change.ts";
 import type { PassUsage } from "./engine.ts";
-import { git } from "./git.ts";
+import { filesystemPolicy, gitBinDir, refuseCredentialConfig, type Runner } from "./sandbox-policy.ts";
 
-export type Runner = "ci" | "local";
+export type { Runner } from "./sandbox-policy.ts";
 
 export type LaunchOptions = {
   /** `bin/codex` of a codex-package install, with `codex-resources/bwrap` and `codex-path/rg` beside it. */
@@ -82,145 +82,11 @@ async function checkoutSkills(repo: string): Promise<string[]> {
   return found;
 }
 
-/** Sockets that reach Docker or tailscaled, wherever they exist on this machine. */
-const daemonPaths = ["/var/run/docker.sock", "/run/docker.sock", "/var/run/tailscale", "/run/tailscale", "/var/lib/tailscale"];
-
-type Access = "read" | "none";
-
-const real = (path: string) => realpath(path).catch(() => null);
-const within = (path: string, root: string) => path === root || path.startsWith(`${root}/`);
-
-/**
- * Denies `root` except the paths in `keep` inside it. Codex can't re-allow a path under a
- * denied one, so every entry beside the way down to a kept path is denied instead. Symlinks
- * are left alone: bubblewrap can't mount over one, and its target is denied where it lives.
- */
-async function denyAround(root: string, keep: string[], policy: Record<string, Access>): Promise<void> {
-  const inside = keep.filter((path) => within(path, root));
-  if (inside.length === 0) {
-    policy[root] = "none";
-    return;
-  }
-  if (inside.includes(root)) return;
-  for (const entry of await readdir(root, { withFileTypes: true })) {
-    if (!entry.isSymbolicLink()) await denyAround(`${root}/${entry.name}`, inside, policy);
-  }
-}
-
-/**
- * What the review's shell may read: everything, except the user's home, the runner's root and temp
- * whenever GitHub Actions names them, the user's real git directory (local), daemon sockets, the
- * checkout's secret paths and CODEX_HOME. The checkout, the run directory and Codex's own install
- * stay readable.
- */
-async function filesystemPolicy(options: LaunchOptions, change: Change, codexHome: string): Promise<Record<string, Access>> {
-  const env = options.hostEnv;
-  const parent = (path: string | undefined) => (path ? dirname(path) : undefined);
-  const deniedRoots = [
-    env.HOME,
-    env.XDG_RUNTIME_DIR,
-    ...daemonPaths,
-    // Denied in local mode too: `trunkr review` run inside a GitHub Actions job is local mode.
-    env.RUNNER_TEMP,
-    parent(env.RUNNER_TEMP),
-    parent(env.GITHUB_WORKSPACE),
-    env.RUNNER_TOOL_CACHE,
-  ];
-  const { checkout } = change;
-  const deniedPaths = [
-    codexHome,
-    ...(checkout === null ? [] : compactSecretPaths(options.secretPaths).map((path) => `${checkout}/${path}`)),
-    ...(checkout !== null && options.runner === "local" ? await userGitDirs(checkout) : []),
-  ];
-  const readable = [...(checkout === null ? [] : [checkout]), options.runDir, dirname(dirname(options.codex))];
-
-  const keep = (await Promise.all(readable.map(real))).filter((path) => path !== null);
-  const policy: Record<string, Access> = { "/": "read" };
-  const roots = [...new Set(await Promise.all(deniedRoots.filter((path) => path !== undefined).map(real)))].filter((root) => root !== null && root !== "/") as string[];
-  // A root inside another is already handled by the outer one's walk; denying it again makes bubblewrap
-  // mount inside a folder it has already replaced, which fails.
-  // An inner root under a kept path is never reached by the outer walk, which stops at kept paths, so it keeps its own.
-  const coveredByOuter = (root: string) => roots.some((other) => other !== root && within(root, other)) && !keep.some((path) => within(root, path));
-  for (const root of roots.filter((root) => !coveredByOuter(root))) {
-    await denyAround(root, keep, policy);
-  }
-  for (const path of await Promise.all(deniedPaths.map(real))) if (path) policy[path] = "none";
-  return policy;
-}
-
-/**
- * The secret paths to deny, with every folder that holds many of them denied whole instead of
- * file by file. The whole policy travels in one command-line argument, which Linux caps at 128 KiB,
- * so a folder of thousands of test certificates would otherwise stop Codex from starting.
- * The checkout's top level is never collapsed.
- */
-function compactSecretPaths(paths: readonly string[], perFolder = 8): string[] {
-  const byFolder = new Map<string, number>();
-  for (const path of paths) {
-    const folder = dirname(path);
-    if (folder !== ".") byFolder.set(folder, (byFolder.get(folder) ?? 0) + 1);
-  }
-  const crowded = [...byFolder].filter(([, count]) => count >= perFolder).map(([folder]) => folder);
-  const inCrowded = (path: string) => crowded.some((folder) => within(path, folder));
-  return [...crowded.filter((folder) => !crowded.some((other) => other !== folder && within(folder, other))), ...paths.filter((path) => !inCrowded(path))];
-}
-
-/** The user's real git directory and common directory, which local mode keeps from the model. */
-async function userGitDirs(repo: string): Promise<string[]> {
-  const out = await git(["rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir"], { cwd: repo });
-  return out.split("\n").filter(Boolean);
-}
-
-/**
- * The real git binary's directory first: on macOS /usr/bin/git is a shim that needs a writable
- * temp directory, which the read-only sandbox denies.
- */
-async function gitBinDir(): Promise<string[]> {
-  const execPath = (await git(["--exec-path"], { cwd: "/" }).catch(() => "")).trim();
-  const bin = execPath ? `${dirname(dirname(execPath))}/bin` : "";
-  return bin && (await Bun.file(`${bin}/git`).exists()) ? [bin] : [];
-}
-
-/** A URL whose user info can carry a credential; an ssh user name alone carries none. */
-function urlWithCredential(value: string): boolean {
-  const match = /^([a-z][a-z0-9+.-]*):\/\/([^/@]*)@/i.exec(value.trim());
-  if (!match) return false;
-  const [, scheme = "", userInfo = ""] = match;
-  return !(/^(ssh|git\+ssh|ssh\+git)$/i.test(scheme) && !userInfo.includes(":"));
-}
-
-const credentialKey = (key: string) =>
-  /^http\.(.+\.)?extraheader$/.test(key) || key.startsWith("credential.") || key === "include.path" || key.startsWith("includeif.");
-
-/**
- * The sandbox can read the reviewed repository's git config, because git can't run without
- * it. So trunkr refuses to start Codex when that config could hold a credential, parsing it
- * with `git config --list` rather than searching its text.
- */
-async function refuseCredentialConfig(change: Change): Promise<void> {
-  const gitDir = change.git.GIT_DIR;
-  const cwd = change.checkout ?? gitDir;
-  const commonDir = (await git(["rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd, env: { GIT_DIR: gitDir } })).trim();
-  for (const file of new Set([`${commonDir}/config`, `${commonDir}/config.worktree`, `${gitDir}/config.worktree`])) {
-    if (!(await Bun.file(file).exists())) continue;
-    const entries = (await git(["config", "--list", "--null", "--file", file], { cwd })).split("\0").filter(Boolean);
-    for (const entry of entries) {
-      const newline = entry.indexOf("\n");
-      const key = newline === -1 ? entry : entry.slice(0, newline);
-      const value = newline === -1 ? "" : entry.slice(newline + 1);
-      const subsection = key.slice(key.indexOf(".") + 1);
-      if (credentialKey(key) || urlWithCredential(value) || urlWithCredential(subsection)) {
-        throw new Error(`refusing to start Codex: the checkout's git config holds ${key.replace(/\/\/[^/@]*@/, "//***@")}`);
-      }
-    }
-  }
-}
-
 /** Linux caps one command-line argument at 128 KiB; leave room for the rest. */
 const maxArgumentBytes = 120 * 1024;
 
 export async function openSession(options: LaunchOptions, change: Change): Promise<Session> {
-  await refuseCredentialConfig(change);
+  await refuseCredentialConfig(change, "Codex");
   const codex = await realpath(options.codex);
   const launch = { ...options, codex };
   const dir = await mkdtemp(`${options.runDir}/codex-`);
@@ -232,7 +98,7 @@ export async function openSession(options: LaunchOptions, change: Change): Promi
   const workDir = change.checkout ?? `${dir}/work`;
   if (change.checkout === null) await mkdir(workDir, { recursive: true });
 
-  const filesystem = await filesystemPolicy(launch, change, codexHome);
+  const filesystem = await filesystemPolicy({ ...launch, change, install: dirname(dirname(codex)), engineHome: codexHome });
   // `inherit="core"` drops every GIT_* variable, so git's own setup is passed through `set`.
   const gitEnv = {
     GIT_NO_LAZY_FETCH: "1",
