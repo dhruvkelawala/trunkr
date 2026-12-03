@@ -313,7 +313,7 @@ async function runGate(dir: string, cohorts: Cohort[], jobs: number): Promise<vo
   if (!key) throw new Error("TRUNKR_MODEL_KEY is not set");
   // Without it, the replay would find whatever `codex` is on PATH, and every run would fail preflight.
   if (!process.env.TRUNKR_CODEX) throw new Error("set TRUNKR_CODEX to the codex that ci/install-codex.sh installed");
-  engineInputs(process.env, null);
+  engineInputs(process.env, process.env.TRUNKR_TRY_PI === "1" ? await piVersion(piPath(process.env)) : null);
   const manifest = await frozenManifest(dir);
   const secrets = [key, await githubToken()].filter((secret): secret is string => !!secret);
   const tasks: { snapshot: GateSnapshot; run: 1 | 2 }[] = [];
@@ -637,9 +637,10 @@ if (command === "corpus") {
   for (const snapshot of manifest.snapshots.filter(({ id }) => ids.includes(id))) perRepo[snapshot.repo] = (perRepo[snapshot.repo] ?? 0) + 1;
   print({ sampled: ids.length, perRepo, seed: Number(seed), manifestSha256: sha256(manifestText) });
 } else if (command === "inputs") {
-  // The inputs a replay started now would record: hashes and Codex's version only.
+  // The inputs a replay started now would record: hashes, versions and the engine, with the manifest's model.
   if (!process.env.TRUNKR_CODEX) usage("set TRUNKR_CODEX");
-  print(await runInputs(process.env));
+  const manifest = await frozenManifest(dir);
+  print(await runInputs({ ...process.env, TRUNKR_MODEL: manifest.settings.model }));
 } else if (command === "run") {
   const jobs = values(rest, "--jobs")[0] ?? "2";
   if (!/^[1-9][0-9]*$/.test(jobs)) usage("--jobs must be a positive whole number");

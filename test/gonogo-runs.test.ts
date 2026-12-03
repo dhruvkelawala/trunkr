@@ -69,9 +69,13 @@ describe("the engine a replay records", () => {
     expect(engineInputs(settings, null)).toEqual({ name: "codex" });
   });
 
-  test("is Pi with TRUNKR_TRY_PI=1, with Pi's version and the verify model, which defaults to the review model", () => {
+  test("is Pi with TRUNKR_TRY_PI=1, with its version and the verify model, which defaults to the review model", () => {
     expect(engineInputs({ ...settings, TRUNKR_TRY_PI: "1", TRUNKR_VERIFY_MODEL: "claude-y" }, "1.7.0")).toEqual({ name: "pi", pi: "1.7.0", verifyModel: "claude-y" });
-    expect(engineInputs({ ...settings, TRUNKR_TRY_PI: "1" }, null)).toEqual({ name: "pi", pi: "not found", verifyModel: "gpt-x" });
+    expect(engineInputs({ ...settings, TRUNKR_TRY_PI: "1" }, "1.7.0")).toEqual({ name: "pi", pi: "1.7.0", verifyModel: "gpt-x" });
+  });
+
+  test("refuses Pi when it isn't installed, so an arm doesn't run every replay into a failed preflight", () => {
+    expect(() => engineInputs({ ...settings, TRUNKR_TRY_PI: "1" }, null)).toThrow("Pi was not found");
   });
 
   test("refuses a verify model the Codex engine would ignore", () => {

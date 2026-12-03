@@ -119,12 +119,15 @@ async function run(source: ChangeSource, config: PipelineConfig, engine: Engine,
   let change: Change | null = null;
   let earlier: FindingsState | null = null;
   const timings: PassTiming[] = [];
+  // Passes still running; when the run stops, each is timed up to the stop.
+  const inFlight = new Set<{ pass: PassTiming["pass"]; started: number }>();
   const timed = async <T>(pass: PassTiming["pass"], call: () => Promise<T>): Promise<T> => {
-    const started = clock.now();
+    const entry = { pass, started: clock.now() };
+    inFlight.add(entry);
     try {
       return await call();
     } finally {
-      timings.push({ pass, ms: clock.now() - started });
+      if (inFlight.delete(entry)) timings.push({ pass, ms: clock.now() - entry.started });
     }
   };
   const body = async (): Promise<Outcome> => {
@@ -176,7 +179,9 @@ async function run(source: ChangeSource, config: PipelineConfig, engine: Engine,
   } finally {
     work.abort();
   }
-  outcome.timings = [...timings];
+  const stoppedAt = clock.now();
+  outcome.timings = [...timings, ...[...inFlight].map(({ pass, started }) => ({ pass, ms: stoppedAt - started }))];
+  inFlight.clear();
   try {
     await source.dispose();
   } catch (error) {

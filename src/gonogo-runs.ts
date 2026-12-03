@@ -65,7 +65,8 @@ export function engineInputs(env: Record<string, string | undefined>, piVersion:
     if (env.TRUNKR_VERIFY_MODEL) throw new Error("TRUNKR_VERIFY_MODEL is set, but only the Pi engine (TRUNKR_TRY_PI=1) honours it");
     return { name: "codex" };
   }
-  return { name: "pi", pi: piVersion ?? "not found", verifyModel: env.TRUNKR_VERIFY_MODEL || env.TRUNKR_MODEL || null };
+  if (piVersion === null) throw new Error("TRUNKR_TRY_PI=1 is set, but Pi was not found (install it with ci/install-pi.sh, or set TRUNKR_PI)");
+  return { name: "pi", pi: piVersion, verifyModel: env.TRUNKR_VERIFY_MODEL || env.TRUNKR_MODEL || null };
 }
 
 /** Whether every run recorded the same inputs. A run that recorded none, or no runs at all, is not proof. */

@@ -130,4 +130,27 @@ describe("Pipeline.run", () => {
       { pass: "verify", ms: 12_500 },
     ]);
   });
+
+  test("times a pass the deadline stopped, up to the stop", async () => {
+    const repo = await makeRepo();
+    await repo.write("src/app.ts", "export const a = 5;\n");
+    let now = 0;
+    let fireDeadline = () => {};
+    const deadline = new Promise<void>((resolve) => (fireDeadline = resolve));
+    const clock = { now: () => now, sleep: () => deadline };
+    const engine = fakeEngine({
+      review: () => {
+        now += 3_300_000;
+        fireDeadline();
+        return new Promise<string>(() => {});
+      },
+    });
+    const sink = recordingSink();
+
+    await Pipeline.run(localTree({ repo: repo.dir, runDir: await tempDir() }), config(), engine, sink, clock);
+
+    const outcome = sink.delivered[0]?.outcome;
+    expect(outcome?.reason).toContain("deadline");
+    expect(outcome?.timings).toEqual([{ pass: "review", ms: 3_300_000 }]);
+  });
 });
