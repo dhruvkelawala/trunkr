@@ -524,6 +524,7 @@ trunkr is an open-source (Apache-2.0), advisory-only AI code reviewer. It treats
     - noise rate = findings labelled not real ÷ all findings, per tool, pooled over both runs for trunkr. A tool with zero findings has noise rate 0, and the report gives the counts.
     - "Acted on" (the line changed later) is reported as context only and plays no part in the pass rule.
   - **Pass:** caught ≥ 0.80, extra ≥ 1, and trunkr's noise rate ≤ Codex's. If fewer than 10 Codex findings in the deciding cohort are labelled real, the gate reports "inconclusive" with all the numbers above, and Dhruv decides go or no-go from those numbers. There is no automatic default either way. About 10 PRs that Codex didn't review are replayed and reported separately, outside the pass rule.
+  - **Result (2026-12-03): inconclusive, and Dhruv decided GO.** Only 1 Codex finding in the deciding cohort was labelled real. From the reported numbers (on #10), Dhruv decided go.
 - **Selector gate (M1).**
   - **Corpus:** frozen snapshots (SHAs) of the last 100 PRs of visaroy and lore and of while-you-were-out's recent push ranges.
   - **OCR setup:** a pinned OCR release binary with `OCR_HOME` set to a fresh, empty directory at an absolute path (an empty string falls back to `~/.opencodereview`) and a controlled checkout with no `.opencodereview`. It is given the same `rule.json` that trunkr's packs produce at each snapshot's policy commit, runs `ocr delegate preview` (range mode, no token ceiling) and `ocr delegate rule`, and both commands and their inputs are recorded in the manifest.
@@ -544,7 +545,7 @@ trunkr is an open-source (Apache-2.0), advisory-only AI code reviewer. It treats
 - Blocking merges, approving, or requesting changes.
 - A hosted service, shared App, or any server that holds users' keys.
 - Chat Completions-only endpoints. That would need trunkr's own tool loop and sandbox, and is deferred.
-- Engines other than Codex in v1, except the Pi engine on trial behind `TRUNKR_TRY_PI=1` (#23), which becomes the default only if the bake-off says so.
+- Engines other than Codex in v1, except the Pi engine on trial behind `TRUNKR_TRY_PI=1` (#23), which becomes the default only after Dhruv has seen the bake-off's numbers.
 - Pushing code or opening fix PRs. trunkr only reads and reports.
 - Jira or other ticket follow-ups.
 - Fuzzing. Swift mutation testing on Boat (Boat has no macOS runners).
@@ -576,6 +577,11 @@ trunkr is an open-source (Apache-2.0), advisory-only AI code reviewer. It treats
   - Rule matching: case-sensitive, as an approved selector deviation.
   - Replay: an exact `--base` that already contains the head stops with "nothing to review" and runs no review, as an inferred one does.
   - Repo: private `dhruvkelawala/trunkr`. Making it public still needs his OK.
+- **Decisions settled** (Dhruv, 2026-12-03):
+  - Go/no-go gate: inconclusive (1 real Codex finding in the deciding cohort). Go, decided from the reported numbers.
+  - Labels: two model labellers in place of his blind labels (see "Model labellers").
+  - Pi engine (#23): the scripted adversarial tests, which send every attack through the real Pi and the real bubblewrap, are the proof that a session can't read the key, reach the network or read denied paths. No live-model attack run is required: both providers' safety filters refuse one.
+  - Pi engine bake-off: judged by Opus 5.5 high and Astra high, starting from Lakitu's calibrated bench. Pi becomes the default only after Dhruv has seen the numbers.
 - **Facts this spec relies on**, each checked on 2026-12-01/02:
   - The PR object in a saved `PullRequestReviewEvent` shows the PR as it was later, not at the review: its head differs from the review's `commit_id` in 14 of the 15 saved Codex review events, and its base reached `main` only after the review in 5 of them. An unbroken chain of saved push events gives the review-time tip of `main` for 5 of the 15. Checked on 2026-12-02.
   - Codex CLI accepts only `wire_api = "responses"` (openai/codex#41816, discussion #7782).
