@@ -59,6 +59,7 @@ declare function btoa(binary: string): string;
 
 declare const process: {
   env: Record<string, string | undefined>;
+  execPath: string;
   argv: string[];
   cwd(): string;
   exit(code: number): never;
@@ -69,6 +70,8 @@ declare const process: {
 
 declare module "node:fs" {
   export const constants: { O_RDONLY: number; O_NOFOLLOW: number };
+  export function readFileSync(path: string, encoding: "utf8"): string;
+  export function writeFileSync(path: string, data: string, options?: { flag: "wx" }): void;
 }
 
 declare module "node:fs/promises" {
@@ -117,9 +120,12 @@ declare module "node:path" {
 declare module "node:child_process" {
   interface Readable {
     on(event: "data", listener: (chunk: string) => void): void;
+    setEncoding(encoding: "utf8"): void;
   }
   interface Writable {
-    end(data: string): void;
+    readonly writableEnded: boolean;
+    write(data: string): boolean;
+    end(data?: string): void;
     on(event: "error", listener: (error: Error) => void): void;
   }
   interface ChildProcess {

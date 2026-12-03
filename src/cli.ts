@@ -1,10 +1,11 @@
 import { mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { resolve } from "node:path";
+import { dirname, resolve } from "node:path";
 import { displayName } from "./brand.ts";
 import type { ChangeSource } from "./change.ts";
 import { codexEngine } from "./codex-engine.ts";
 import { refusingEngine, savedReportEngine, type Engine } from "./engine.ts";
+import { piEngine } from "./pi-engine.ts";
 import { githubForge } from "./forge.ts";
 import { localTree } from "./local-tree.ts";
 import { Pipeline, systemClock } from "./pipeline.ts";
@@ -64,17 +65,20 @@ function parse(args: string[]): Command | null {
 
 const engineSettings = ["TRUNKR_MODEL_URL", "TRUNKR_MODEL", "TRUNKR_MODEL_KEY"] as const;
 
-/** The Codex engine when the model settings are given, and a refusal naming what is missing otherwise. */
+/**
+ * The engine the model settings name, or a refusal naming what is missing. Codex by default;
+ * the Pi engine while it is unfinished, only with TRUNKR_TRY_PI=1.
+ */
 async function engineFor(repo: string | null, runDir: string, env: Record<string, string | undefined>): Promise<Engine> {
   const missing = engineSettings.filter((name) => !env[name]);
   if (missing.length === engineSettings.length) {
     return refusingEngine(`no engine is configured: set ${engineSettings.join(", ")}, or pass --saved-report <dir>`);
   }
   if (missing.length > 0) return refusingEngine(`${missing.join(" and ")} ${missing.length === 1 ? "is" : "are"} not set`);
-  return codexEngine({
-    codex: env.TRUNKR_CODEX || Bun.which("codex") || "codex",
+  const codex = env.TRUNKR_CODEX || Bun.which("codex") || "codex";
+  const shared = {
     runDir,
-    runner: "local",
+    runner: "local" as const,
     baseUrl: env.TRUNKR_MODEL_URL as string,
     model: env.TRUNKR_MODEL as string,
     key: env.TRUNKR_MODEL_KEY as string,
@@ -83,6 +87,15 @@ async function engineFor(repo: string | null, runDir: string, env: Record<string
     hostEnv: env,
     effort: env.TRUNKR_EFFORT || "xhigh",
     verifyEffort: env.TRUNKR_VERIFY_EFFORT || "medium",
+  };
+  if (env.TRUNKR_TRY_PI !== "1") return codexEngine({ codex, ...shared });
+  const cache = env.XDG_CACHE_HOME || `${env.HOME}/.cache`;
+  return piEngine({
+    pi: env.TRUNKR_PI || `${cache}/trunkr/tools/pi/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js`,
+    // Codex's package bundles a bubblewrap, so a machine set up for Codex can run Pi's sandbox too.
+    bwrap: env.TRUNKR_BWRAP || Bun.which("bwrap") || `${dirname(dirname(codex))}/codex-resources/bwrap`,
+    verifyModel: env.TRUNKR_VERIFY_MODEL || null,
+    ...shared,
   });
 }
 

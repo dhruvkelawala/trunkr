@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { bwrapPath, modelEndpoint, piPath, piTimeout } from "./pi-support.ts";
 import { dummyKey, makeRepo, responsesEndpoint, run, tempDir, testEnv, trunkrHome } from "./support.ts";
 
 async function reviewWith(env: Record<string, string>) {
@@ -47,4 +48,22 @@ describe("trunkr review's engine settings", () => {
       endpoint.stop();
     }
   });
+
+  test("runs the Pi engine only with TRUNKR_TRY_PI=1, and keeps the key out of what it writes", async () => {
+    const endpoint = modelEndpoint(() => Response.json({ error: { message: `no quota left for ${dummyKey}` } }, { status: 429 }));
+    try {
+      const settings = { TRUNKR_MODEL_URL: endpoint.url, TRUNKR_MODEL: "gpt-6.2-sol", TRUNKR_MODEL_KEY: dummyKey, TRUNKR_PI: piPath, TRUNKR_BWRAP: bwrapPath };
+      const codex = await reviewWith({ ...settings, TRUNKR_CODEX: process.env.TRUNKR_CODEX ?? "" });
+      const pi = await reviewWith({ ...settings, TRUNKR_TRY_PI: "1" });
+
+      expect(codex.report.engine).toBe("codex");
+      expect(pi.code).toBe(0);
+      expect(pi.report.engine).toBe("pi");
+      expect(pi.stderr).toContain("engine preflight refused: gpt-6.2-sol: pi failed in the preflight pass: ");
+      expect(pi.stderr).toContain("[redacted]");
+      expect(pi.stdout + pi.stderr + pi.files).not.toContain(dummyKey);
+    } finally {
+      endpoint.stop();
+    }
+  }, piTimeout);
 });

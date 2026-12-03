@@ -122,7 +122,7 @@ export class InvalidOutput extends Error {
   override name = "InvalidOutput";
 }
 
-function check(value: unknown, schema: Schema, at: string): void {
+function check(value: unknown, schema: Schema, at: string, strict = false): void {
   const fail = (what: string) => {
     throw new InvalidOutput(`${at} ${what}`);
   };
@@ -136,17 +136,64 @@ function check(value: unknown, schema: Schema, at: string): void {
       return;
     case "array":
       if (!Array.isArray(value)) fail("is not an array");
-      (value as unknown[]).forEach((item, index) => check(item, schema.items, `${at}[${index}]`));
+      (value as unknown[]).forEach((item, index) => check(item, schema.items, `${at}[${index}]`, strict));
       return;
     case "object": {
       if (typeof value !== "object" || value === null || Array.isArray(value)) fail("is not an object");
       const record = value as Record<string, unknown>;
       for (const name of schema.required ?? []) if (!(name in record)) fail(`is missing ${name}`);
+      if (strict) for (const name of Object.keys(record)) if (!(name in schema.properties)) fail(`has ${name}, which the schema doesn't name`);
       for (const [name, property] of Object.entries(schema.properties)) {
-        if (record[name] !== undefined && record[name] !== null) check(record[name], property, `${at}.${name}`);
+        if (record[name] !== undefined && record[name] !== null) check(record[name], property, `${at}.${name}`, strict);
       }
     }
   }
+}
+
+/**
+ * Why `value` breaks `schema` read strictly, or null when it conforms: a null property counts
+ * as absent, and a property the schema doesn't name is an error.
+ */
+export function strictError(value: unknown, schema: object): string | null {
+  try {
+    check(withoutNulls(value), schema as Schema, "output", true);
+    return null;
+  } catch (error) {
+    if (error instanceof InvalidOutput) return error.message;
+    throw error;
+  }
+}
+
+type JsonSchema = {
+  readonly type?: unknown;
+  readonly enum?: readonly unknown[];
+  readonly items?: object;
+  readonly properties?: Readonly<Record<string, object>>;
+  readonly required?: readonly string[];
+};
+
+/**
+ * The schema as OpenAI's strict structured output needs it: every property required and no
+ * extra properties. Optional properties become nullable instead.
+ */
+export function strictSchema(input: object): Record<string, unknown> {
+  const schema = input as JsonSchema;
+  const copy: Record<string, unknown> = { ...schema };
+  if (schema.properties) {
+    const required = new Set(schema.required ?? []);
+    copy.properties = Object.fromEntries(
+      Object.entries(schema.properties).map(([name, property]) => {
+        const strict = strictSchema(property);
+        if (required.has(name)) return [name, strict];
+        const values = strict.enum as unknown[] | undefined;
+        return [name, { ...strict, type: [strict.type, "null"], ...(values ? { enum: [...values, null] } : {}) }];
+      }),
+    );
+    copy.required = Object.keys(schema.properties);
+    copy.additionalProperties = false;
+  }
+  if (schema.items) copy.items = strictSchema(schema.items);
+  return copy;
 }
 
 function withoutNulls(value: unknown): unknown {

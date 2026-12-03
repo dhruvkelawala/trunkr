@@ -6,7 +6,7 @@ import { dirname } from "node:path";
 import type { Change } from "./change.ts";
 import { openSession, type LaunchOptions } from "./codex-launch.ts";
 import type { Engine, PassUsage, Preflight } from "./engine.ts";
-import { parseReport, reportSchema } from "./report.ts";
+import { parseReport, reportSchema, strictSchema } from "./report.ts";
 
 export type CodexEngineOptions = LaunchOptions & {
   effort: string;
@@ -24,38 +24,6 @@ const hostNote = (what: string) =>
     "This run has a shell and no other tools. Read files with `cat`, `sed -n` or `git show`, and search with `rg` or `git grep`; pipes are fine.",
     `Do not modify any file. Your final message is the structured ${what}.`,
   ].join("\n");
-
-type JsonSchema = {
-  readonly type?: unknown;
-  readonly enum?: readonly unknown[];
-  readonly items?: object;
-  readonly properties?: Readonly<Record<string, object>>;
-  readonly required?: readonly string[];
-};
-
-/**
- * The schema as OpenAI's strict structured output needs it: every property required and no
- * extra properties. Optional properties become nullable instead.
- */
-function strictSchema(input: object): Record<string, unknown> {
-  const schema = input as JsonSchema;
-  const copy: Record<string, unknown> = { ...schema };
-  if (schema.properties) {
-    const required = new Set(schema.required ?? []);
-    copy.properties = Object.fromEntries(
-      Object.entries(schema.properties).map(([name, property]) => {
-        const strict = strictSchema(property);
-        if (required.has(name)) return [name, strict];
-        const values = strict.enum as unknown[] | undefined;
-        return [name, { ...strict, type: [strict.type, "null"], ...(values ? { enum: [...values, null] } : {}) }];
-      }),
-    );
-    copy.required = Object.keys(schema.properties);
-    copy.additionalProperties = false;
-  }
-  if (schema.items) copy.items = strictSchema(schema.items);
-  return copy;
-}
 
 /** Why `codex` is not a codex-package install, whose bundled bwrap and rg the sandbox needs. */
 async function packageProblem(codex: string): Promise<string | null> {
