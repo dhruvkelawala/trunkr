@@ -24,14 +24,14 @@ The endpoint key reaches Codex only through `env_key`, and the shell's environme
 
 - your home, and your real `.git` (local review)
 - the runner's work root and temp directory except the run directory, and the tool cache, whenever GitHub Actions names them, local review included
-- Docker and tailscaled sockets, and `XDG_RUNTIME_DIR`
+- Docker and tailscaled sockets, `XDG_RUNTIME_DIR`, and the machine's `/tmp`, `/var/tmp`, `/run` and `TMPDIR`, where other programs keep their sockets
 - the checkout's secret paths (`.env` files, keys and certificates, credential files), including ones inside ignored folders, and every untracked nested repository and submodule working tree whole
 - for a replay, which has no checkout, any checkout at all: its shell starts in an empty folder of the run
 - Codex's own `CODEX_HOME`
 
 **The Pi engine** (on trial, only with `TRUNKR_TRY_PI=1`) runs code under review only inside its own sandbox instead. Pi has no sandbox of its own, and its process holds the endpoint key in its environment. trunkr starts it with no built-in tools, extensions, skills or context files, and with no `.env` or `bunfig.toml` from the checkout, and gives it six tools of its own:
 
-- `bash`, `grep` and `find` run in bubblewrap with no network, a read-only filesystem, their own `/proc` (so Pi's environment and memory aren't visible) and only the environment variables trunkr names. They can't read what the Codex shell can't (the list below), Pi's own folder, or the machine's `/tmp`, `/var/tmp` and `/run`, where other programs keep their sockets. `bash` first passes a restricted shell parser that allows only read-only commands with checked arguments.
+- `bash`, `grep` and `find` run in bubblewrap with no network, a read-only filesystem, their own `/proc` (so Pi's environment and memory aren't visible) and only the environment variables trunkr names. They can't read what the Codex shell can't (the list above) or Pi's own folder. `bash` first passes a restricted shell parser that allows only read-only commands with checked arguments.
 - `read` and `ls` run in Pi's process, so they take only paths whose real path is in the checkout and not hidden, checked when the call is accepted and again just before the read. Shortcuts (`@`, `~`, `file://`) and invisible or non-ASCII spaces in a path are refused.
 - `submit_output` takes the review's output, checked against the strict schema. Any other tool call is refused, and one that runs anyway stops the session.
 

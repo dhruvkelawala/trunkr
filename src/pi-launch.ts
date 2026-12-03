@@ -89,8 +89,7 @@ export function modelsConfig(model: string, baseUrl: string): object {
 
 /**
  * The sandbox a session's commands run in, for a session in `dir`: the Codex engine's denied
- * paths, plus Pi's own folder (`dir`/pi) and the machine's shared temp and runtime folders,
- * which hold other programs' sockets; and an environment of only the variables named here, with
+ * paths, plus Pi's own folder (`dir`/pi); and an environment of only the variables named here, with
  * an empty HOME (`dir`/home).
  */
 export async function piSandbox(options: PiLaunchOptions, change: Change | null, dir: string): Promise<Sandbox> {
@@ -105,7 +104,6 @@ export async function piSandbox(options: PiLaunchOptions, change: Change | null,
     hostEnv: options.hostEnv,
     readable: gitBin,
     engineHome: `${dir}/pi`,
-    extraRoots: ["/tmp", "/var/tmp", "/run", "/var/run", ...(options.hostEnv.TMPDIR ? [options.hostEnv.TMPDIR] : [])],
   });
   return {
     bwrap: options.bwrap,

@@ -46,15 +46,17 @@ export type PolicyInput = {
   readable: string[];
   /** The engine's own state, such as CODEX_HOME or Pi's agent directory, which is denied. */
   engineHome: string;
-  /** Folders the engine denies beyond the shared ones, except what it keeps readable inside them. */
-  extraRoots?: string[];
 };
 
 /**
  * What the review's shell may read, as real paths: everything, except the user's home, the runner's
  * root and temp whenever GitHub Actions names them, the user's real git directory (local), daemon
- * sockets, the checkout's secret paths and the engine's own state. The checkout, the run directory
- * and the engine's install stay readable.
+ * sockets, the machine's temp and runtime folders, the checkout's secret paths and the engine's own
+ * state. The checkout, the run directory and the engine's install stay readable.
+ *
+ * The temp and runtime folders hold other programs' sockets, and a read-only folder still lets a
+ * socket in it be connected to. A kept path inside one makes the policy list every entry beside it,
+ * so the run directory stays out of them (cli.ts).
  */
 export async function filesystemPolicy(input: PolicyInput): Promise<Record<string, Access>> {
   const env = input.hostEnv;
@@ -68,7 +70,11 @@ export async function filesystemPolicy(input: PolicyInput): Promise<Record<strin
     parent(env.RUNNER_TEMP),
     parent(env.GITHUB_WORKSPACE),
     env.RUNNER_TOOL_CACHE,
-    ...(input.extraRoots ?? []),
+    "/tmp",
+    "/var/tmp",
+    "/run",
+    "/var/run",
+    env.TMPDIR,
   ];
   const { checkout } = input;
   const deniedPaths = [

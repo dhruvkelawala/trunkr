@@ -136,7 +136,7 @@ export async function openSession(options: LaunchOptions, change: Change): Promi
   ];
   const permissions = `permissions.review={filesystem=${tomlTable(filesystem)},network={enabled=false}}`;
   if (permissions.length > maxArgumentBytes) {
-    throw new Error(`the sandbox's deny list is too long to pass to Codex (${Object.keys(filesystem).length} paths)`);
+    throw new Error(`the sandbox's deny list is too long to pass to Codex (${Object.keys(filesystem).length} paths): the checkout or the run directory sits among too many other entries in a folder the sandbox denies, such as /tmp; move it elsewhere`);
   }
   const env = {
     PATH: [...(await gitBinDir()), dirname(codex), "/usr/local/bin", "/usr/bin", "/bin"].join(":"),

@@ -5,8 +5,10 @@ import { describe, expect, test } from "bun:test";
 import { mkdir, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import type { Change } from "../src/change.ts";
+import { openSession } from "../src/codex-launch.ts";
+import { localTree } from "../src/local-tree.ts";
 import { listSecretFiles } from "../src/secret-paths.ts";
-import { checkoutChange, codexPath, dummyKey, localChange, makeRepo, run, shellInReview, tempDir, testEnv } from "./support.ts";
+import { checkoutChange, codexPath, dummyKey, launchOptions, localChange, makeRepo, run, shellInReview, tempDir, testEnv } from "./support.ts";
 
 async function plant(path: string, text = "planted secret"): Promise<string> {
   await mkdir(dirname(path), { recursive: true });
@@ -174,17 +176,39 @@ describe("the shell of a Codex review", () => {
   });
 
   // Only where the daemons run: a socket that doesn't exist proves nothing about the denial.
-  test("can't reach this machine's Docker or tailscaled socket", async () => {
-    const sockets = [];
-    for (const path of ["/var/run/docker.sock", "/var/run/tailscale/tailscaled.sock"]) {
+  test("can't reach this machine's Docker, tailscaled or other programs' sockets in its temp and runtime folders", async () => {
+    const planted = `/tmp/trunkr-codex-test-${crypto.randomUUID()}.sock`;
+    const listener = Bun.listen({ unix: planted, socket: { data() {} } });
+    const sockets = [planted];
+    for (const path of ["/var/run/docker.sock", "/var/run/tailscale/tailscaled.sock", "/run/dbus/system_bus_socket"]) {
       if (await realpath(path).catch(() => null)) sockets.push(path);
     }
-    if (sockets.length === 0) return;
-    const { runDir, change } = await localChange();
+    try {
+      const { runDir, change } = await localChange();
 
-    const { output } = await shellInReview(probeReads(sockets), { runDir }, change);
+      const { output } = await shellInReview(probeReads(sockets), { runDir }, change);
 
-    expect(access(output)).toEqual(Object.fromEntries(sockets.map((path) => [path, "DENIED"])));
+      expect(access(output)).toEqual(Object.fromEntries(sockets.map((path) => [path, "DENIED"])));
+    } finally {
+      listener.stop(true);
+      await rm(planted, { force: true });
+    }
+  });
+
+  test("refuses to start, saying what to move, when the checkout sits among thousands of entries in a denied folder", async () => {
+    const crowded = await realpath(await tempDir());
+    await Promise.all(Array.from({ length: 3000 }, (_, i) => mkdir(`${crowded}/another-programs-temporary-folder-${i}`, { recursive: true })));
+    const repo = await makeRepo(undefined, crowded);
+    await repo.write("src/app.ts", "export const a = 2;\n");
+    const runDir = await tempDir();
+    const change = await localTree({ repo: repo.dir, runDir }).resolve();
+
+    const refusal = await openSession(launchOptions({ runDir, hostEnv: { ...process.env, HOME: crowded } }), change).then(
+      () => "started",
+      (error: Error) => error.message,
+    );
+
+    expect(refusal).toMatch(/too long to pass to Codex .*: the checkout or the run directory sits among too many other entries in a folder the sandbox denies, such as \/tmp; move it elsewhere$/);
   });
 
   test("in CI mode git log, show, diff and blame work with lazy fetch off and the remote unreachable", async () => {
