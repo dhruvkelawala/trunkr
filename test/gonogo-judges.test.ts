@@ -3,7 +3,7 @@
 import { describe, expect, test } from "bun:test";
 import { chmod, mkdir, writeFile } from "node:fs/promises";
 import { claudeJudge, codexJudge } from "../src/gonogo-judges.ts";
-import { codexPath, dummyKey, makeRepo, responsesEndpoint, tempDir } from "./support.ts";
+import { codexPath, dummyKey, makeRepo, responsesEndpoint, run, tempDir } from "./support.ts";
 
 const schema = { type: "object", additionalProperties: false, required: ["verdict"], properties: { verdict: { type: "string" } } };
 
@@ -17,10 +17,11 @@ async function fakeClaude(dir: string): Promise<string> {
 read -r checkout secret
 if touch "$checkout/written" 2>/dev/null; then wrote=yes; else wrote=no; fi
 if cat "$secret" >/dev/null 2>&1; then secret=seen; else secret=hidden; fi
+if grep -q TOKEN "$checkout/.env" 2>/dev/null; then dotenv=seen; else dotenv=hidden; fi
 cwd_entries=$(ls -A | wc -l)
 env_names=$(env | cut -d= -f1 | grep -v -E '^(PWD|SHLVL|_|OLDPWD)$' | sort | tr '\\n' ' ')
 cat <<EOF
-{"is_error":false,"structured_output":{"file":"$(cat "$checkout/a.txt")","wrote":"$wrote","secret":"$secret","cwdEntries":$cwd_entries,"env":"$env_names","args":"$(echo "$@" | tr '"' "'" | tr '\\n' ' ')"},"usage":{"input_tokens":5,"cache_read_input_tokens":20,"cache_creation_input_tokens":3,"output_tokens":7}}
+{"is_error":false,"structured_output":{"file":"$(cat "$checkout/a.txt")","wrote":"$wrote","secret":"$secret","dotenv":"$dotenv","cwdEntries":$cwd_entries,"env":"$env_names","args":"$(echo "$@" | tr '"' "'" | tr '\\n' ' ')"},"usage":{"input_tokens":5,"cache_read_input_tokens":20,"cache_creation_input_tokens":3,"output_tokens":7}}
 EOF
 `,
   );
@@ -29,11 +30,13 @@ EOF
 }
 
 describe("the Claude judge", () => {
-  test("runs read-only in bubblewrap with Lakitu's tools, sees the checkout but not the hidden home, and gets only its own settings", async () => {
+  test("runs read-only in bubblewrap with Lakitu's read-only tools, sees the checkout but not its secret files or the hidden home, and gets only its own settings", async () => {
     const home = await tempDir();
     const checkout = `${home}/gate/checkout`;
     await mkdir(checkout, { recursive: true });
     await writeFile(`${checkout}/a.txt`, "the code");
+    await writeFile(`${checkout}/.env`, "TOKEN=1\n");
+    await run(["git", "init", "-q", checkout], { cwd: home });
     await writeFile(`${home}/secret.txt`, "a token");
     const claude = await fakeClaude(await tempDir());
     const judge = claudeJudge({ claude, bwrap: "bwrap", baseUrl: "http://127.0.0.1:9/v1", key: dummyKey, model: "claude-opus-5-5", effort: "high", workRoot: `${home}/gate`, hide: [home] });
@@ -44,12 +47,13 @@ describe("the Claude judge", () => {
     expect(seen.file).toBe("the code");
     expect(seen.wrote).toBe("no");
     expect(seen.secret).toBe("hidden");
+    expect(seen.dotenv).toBe("hidden");
     expect(seen.cwdEntries).toBe(0);
     expect((seen.env as string).trim().split(" ")).toEqual(["ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL", "CLAUDE_CONFIG_DIR", "HOME", "PATH", "TMPDIR"]);
     const args = seen.args as string;
     expect(args).toContain("--model claude-opus-5-5 --effort high");
     expect(args).toContain("--permission-mode dontAsk");
-    expect(args).toContain(`--allowedTools Read,Glob,Grep,Bash(git -C ${checkout} show:*),Bash(git -C ${checkout} diff:*),Bash(git -C ${checkout} log:*),Bash(git -C ${checkout} grep:*)`);
+    expect(args).toContain(`--allowedTools Read,Glob,Grep,Bash(git -C ${checkout} show:*),Bash(git -C ${checkout} diff:*),Bash(git -C ${checkout} log:*) `);
     expect(args).toContain("--json-schema {'type':'object'");
     expect(args).not.toContain(dummyKey);
     expect(usage).toEqual({ input_tokens: 28, cached_input_tokens: 20, output_tokens: 7, reasoning_output_tokens: 0 });

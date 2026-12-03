@@ -364,19 +364,28 @@ export function readRubric(session: RubricSession, answer: unknown): Rated[] {
 const mean = (values: number[]) => (values.length ? +(values.reduce((sum, value) => sum + value, 0) / values.length).toFixed(2) : null);
 
 /**
- * Each arm's rubric score: its runs averaged at each snapshot, then the judges, then the snapshots
- * that every judge rated. `perJudge` gives each judge's own mean over those snapshots.
+ * Each arm's rubric score: its two runs averaged at each snapshot, a failed run as 0 (as the gate
+ * counts a failed run as one with no findings), then the judges, then the snapshots. Every arm is
+ * averaged over the same snapshots: those every judge rated. `perJudge` gives each judge's own mean.
  */
-export function rubricByArm(judges: { snapshot: string; rated: Rated[] }[][]) {
-  const arms = [...new Set(judges.flat().flatMap(({ rated }) => rated.map(({ arm }) => arm)))].sort();
+export function rubricByArm(judges: { snapshot: string; rated: Rated[] }[][], arms: ArmRuns[]) {
+  const ratedBy = judges.map((judge) => new Map(judge.map((entry) => [entry.snapshot, entry.rated])));
+  const snapshots = [...(ratedBy[0]?.keys() ?? [])].filter((snapshot) => ratedBy.every((judge) => judge.has(snapshot)));
   const out: Record<string, { snapshots: number; perJudge: (number | null)[]; mean: number | null }> = {};
   for (const arm of arms) {
-    const at = (judge: { snapshot: string; rated: Rated[] }[], snapshot: string) => mean(judge.find((entry) => entry.snapshot === snapshot)?.rated.filter((rated) => rated.arm === arm).map(({ score }) => score) ?? []);
-    const snapshots = [...new Set(judges.flat().map(({ snapshot }) => snapshot))].filter((snapshot) => judges.every((judge) => at(judge, snapshot) !== null));
-    out[arm] = {
+    const at = (judge: Map<string, Rated[]>, snapshot: string) =>
+      mean(
+        ([1, 2] as const).map((run) => {
+          if (arm.failed.some((failed) => failed.snapshot === snapshot && failed.run === run)) return 0;
+          const rated = judge.get(snapshot)?.find((entry) => entry.arm === arm.arm && entry.run === run);
+          if (!rated) throw new Error(`no rating of arm ${arm.arm}'s run ${run} at ${snapshot}`);
+          return rated.score;
+        }),
+      ) as number;
+    out[arm.arm] = {
       snapshots: snapshots.length,
-      perJudge: judges.map((judge) => mean(snapshots.map((snapshot) => at(judge, snapshot) as number))),
-      mean: mean(snapshots.map((snapshot) => mean(judges.map((judge) => at(judge, snapshot) as number)) as number)),
+      perJudge: ratedBy.map((judge) => mean(snapshots.map((snapshot) => at(judge, snapshot)))),
+      mean: mean(snapshots.map((snapshot) => mean(ratedBy.map((judge) => at(judge, snapshot))) as number)),
     };
   }
   return out;

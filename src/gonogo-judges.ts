@@ -1,9 +1,11 @@
 // The bake-off's judges (#23), as Lakitu runs them (argentlabs/ready-reviewer bench/claude-judge.mjs
 // and bench/rubric-cases.mjs): the Claude CLI with read-only tools on the snapshot's checkout, and
 // Codex in trunkr's own Codex sandbox. Here the Claude CLI also runs inside bubblewrap with a
-// read-only filesystem and the user's home hidden, and gets only its own settings and the key.
+// read-only filesystem, the user's home and runtime folder and the checkout's secret files hidden,
+// and only its own settings and the key. `git grep` is left out of its git commands, because
+// `git grep -O` runs a program; the Grep tool searches instead.
 import { spawn } from "node:child_process";
-import { mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
 import { dirname } from "node:path";
 import type { Change } from "./change.ts";
 import { openSession } from "./codex-launch.ts";
@@ -46,12 +48,13 @@ function spawnText(command: string, args: string[], options: { cwd: string; env:
 
 /**
  * The Claude CLI with Lakitu's flags: an empty working folder, no user settings, hooks or MCP, and
- * Read, Glob, Grep and four read-only git commands on the checkout. `hide` (default: the user's
- * home) is covered by an empty folder, apart from the checkout, the session's folder and the CLI.
+ * Read, Glob, Grep and three read-only git commands on the checkout. `hide` (default: the user's
+ * home and runtime folder) is covered by an empty folder, apart from the checkout, the session's
+ * folder and the CLI.
  */
 export function claudeJudge(options: Common & { claude: string; bwrap: string; hide?: string[] }): Judge {
   const tools = (checkout: string) =>
-    `Use Read, Glob and Grep on ${checkout}, and git show, git diff, git log and git grep as single plain commands of the form \`git -C ${checkout} <command> ...\`.`;
+    `Use Read, Glob and Grep on ${checkout}, and git show, git diff and git log as single plain commands of the form \`git -C ${checkout} <command> ...\`.`;
   return {
     model: options.model,
     effort: options.effort,
@@ -60,17 +63,29 @@ export function claudeJudge(options: Common & { claude: string; bwrap: string; h
       const claude = await realpath(options.claude);
       const work = await mkdtemp(`${options.workRoot}/claude-`);
       for (const folder of ["home", "config", "cwd", "tmp"]) await mkdir(`${work}/${folder}`, { recursive: true });
-      const hidden = await Promise.all((options.hide ?? [process.env.HOME as string]).map((path) => realpath(path)));
-      const shown = [dirname(claude), await realpath(checkout)];
+      const hide = options.hide ?? [process.env.HOME, process.env.XDG_RUNTIME_DIR].filter((path): path is string => !!path);
+      const hidden = (await Promise.all(hide.map((path) => realpath(path).catch(() => null)))).filter((path): path is string => path !== null);
+      const real = await realpath(checkout);
+      const shown = [dirname(claude), real];
+      // Each secret file is covered by an empty file, and each secret folder by an empty folder. A symlink
+      // can't be mounted over; its target is hidden where it lives (in the checkout, or in the hidden home).
+      const secrets = await Promise.all(
+        (await listSecretFiles(real)).map(async (path) => {
+          const entry = await lstat(`${real}/${path}`).catch(() => null);
+          if (!entry || entry.isSymbolicLink()) return [];
+          return entry.isDirectory() ? ["--tmpfs", `${real}/${path}`] : ["--ro-bind", "/dev/null", `${real}/${path}`];
+        }),
+      );
       const sandbox = [
         "--die-with-parent", "--new-session", "--unshare-pid",
         "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp",
         ...hidden.flatMap((path) => ["--tmpfs", path]),
         ...shown.flatMap((path) => ["--ro-bind", path, path]),
+        ...secrets.flat(),
         "--bind", work, work,
         "--chdir", `${work}/cwd`,
       ];
-      const git = ["show", "diff", "log", "grep"].map((command) => `Bash(git -C ${checkout} ${command}:*)`);
+      const git = ["show", "diff", "log"].map((command) => `Bash(git -C ${checkout} ${command}:*)`);
       const args = [
         "--print",
         "--model", options.model, "--effort", options.effort,

@@ -217,7 +217,7 @@ describe("the rubric", () => {
     expect(() => readRubric(s2Session, missing)).toThrow("no rating");
   });
 
-  test("averages an arm's runs at each snapshot, then the judges, then the snapshots", () => {
+  test("averages an arm's runs at each snapshot, a failed run as 0, then the judges, then the snapshots", () => {
     const opus = [
       { snapshot: "s1", rated: readRubric(s1Session, rate(s1Session, { A1: 8, A2: 6, C1: 5, C2: 5 })) },
       { snapshot: "s2", rated: readRubric(s2Session, rate(s2Session, { A1: 10, C1: 3, C2: 3 })) },
@@ -226,10 +226,13 @@ describe("the rubric", () => {
       { snapshot: "s1", rated: readRubric(s1Session, rate(s1Session, { A1: 6, A2: 4, C1: 7, C2: 7 })) },
       { snapshot: "s2", rated: readRubric(s2Session, rate(s2Session, { A1: 8, C1: 5, C2: 5 })) },
     ];
-    expect(rubricByArm([opus, astra])).toEqual({
-      A: { snapshots: 2, perJudge: [8.5, 6.5], mean: 7.5 },
+    // Arm A's run 2 failed at s2, so it scores 0 there rather than leaving run 1 to stand alone.
+    expect(rubricByArm([opus, astra], [armA, armC])).toEqual({
+      A: { snapshots: 2, perJudge: [6, 4.5], mean: 5.25 },
       C: { snapshots: 2, perJudge: [4, 6], mean: 5 },
     });
+    // A snapshot one judge hasn't rated counts for no arm, so every arm is averaged over the same snapshots.
+    expect(rubricByArm([opus, astra.slice(0, 1)], [armA, armC]).C).toEqual({ snapshots: 1, perJudge: [5, 7], mean: 6 });
   });
 });
 

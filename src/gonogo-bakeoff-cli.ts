@@ -8,7 +8,7 @@
 //
 // `judge` reads the model key from TRUNKR_MODEL_KEY and reaches the judges only through the
 // manifest's local endpoint. Re-running resumes: a session with a saved answer isn't asked again.
-import { lstat, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import {
   agreement,
   armAnswers,
@@ -120,14 +120,22 @@ function basesOf(loaded: Awaited<ReturnType<typeof load>>) {
   return { bases, disagreed };
 }
 
-/** A checkout of the snapshot's head with its base, in the judging folder, with no remote and its own objects. */
-async function checkoutFor(dir: string, snapshot: GateSnapshot, base: string | null): Promise<string> {
-  const store = `${dir}/judging/stores/${snapshot.repo.replace("/", "__")}.git`;
-  if (!(await exists(store))) {
+const storeOf = (dir: string, repo: string) => `${dir}/judging/stores/${repo.replace("/", "__")}.git`;
+
+/** Each repo's bare store of fetched commits, made before any worker runs so none race to make it. */
+async function makeStores(dir: string, repos: string[]): Promise<void> {
+  for (const repo of new Set(repos)) {
+    const store = storeOf(dir, repo);
+    if (await exists(store)) continue;
     await mkdir(`${dir}/judging/stores`, { recursive: true });
     await git(["init", "-q", "--bare", store], { cwd: dir });
     await git(["config", "uploadpack.allowAnySHA1InWant", "true"], { cwd: dir, env: { GIT_DIR: store } });
   }
+}
+
+/** A checkout of the snapshot's head with its base, in the judging folder, with no remote and its own objects. */
+async function checkoutFor(dir: string, snapshot: GateSnapshot, base: string | null): Promise<string> {
+  const store = storeOf(dir, snapshot.repo);
   const shas = [snapshot.head, ...(base ? [base] : [])];
   const auth = ["-c", "credential.helper=", "-c", "credential.helper=!gh auth git-credential"];
   for (const sha of shas) {
@@ -153,19 +161,36 @@ const judgeFor = (name: JudgeName, url: string, key: string, workRoot: string): 
 
 type Saved<T> = { model: string; effort: string; sessionSha256: string; ms: number; usage: JudgeUsage | null; attempts: number; answer: unknown; read: T };
 
-/** Asks until the answer reads, up to three times, and saves it; false when none read. A saved answer to the same session is kept. */
-async function ask<T>(judge: Judge, path: string, session: object, prompt: string, schema: object, checkout: string, read: (answer: unknown) => T): Promise<boolean> {
+/** How long one judge session may take before it is stopped and tried again. */
+const sessionLimitMs = 45 * 60_000;
+
+/**
+ * Asks until the answer reads, up to three times, and saves it; false when none read. A saved
+ * answer to the same session is kept, and then `place` (which makes the checkout and prompt) never runs.
+ */
+async function ask<T>(
+  judge: Judge,
+  path: string,
+  session: object,
+  place: () => Promise<{ prompt: string; checkout: string }>,
+  schema: object,
+  read: (answer: unknown) => T,
+): Promise<boolean> {
   const sessionSha256 = sha256(JSON.stringify(session));
   if (await exists(path)) {
     const saved = await json<Saved<T>>(path);
     if (saved.sessionSha256 === sessionSha256) return true;
   }
+  const { prompt, checkout } = await place();
   let last = "";
   for (let attempt = 1; attempt <= 3; attempt += 1) {
     try {
-      const { answer, ms, usage } = await judge.ask({ prompt, schema, checkout });
+      const limit = new AbortController();
+      const timer = setTimeout(() => limit.abort(), sessionLimitMs);
+      const { answer, ms, usage } = await judge.ask({ prompt, schema, checkout }, limit.signal).finally(() => clearTimeout(timer));
       const saved: Saved<T> = { model: judge.model, effort: judge.effort, sessionSha256, ms, usage, attempts: attempt, answer, read: read(answer) };
       await save(path, saved);
+      await rm(`${path}.failed`, { force: true });
       return true;
     } catch (error) {
       last = error instanceof Error ? error.message : String(error);
@@ -192,9 +217,10 @@ async function judgeAll(dir: string, names: JudgeName[], jobs: number): Promise<
   const rubrics = new Map(rubricSessions({ snapshots: loaded.manifest.snapshots, replayed: ids, arms: armList, seed }).map((session) => [session.snapshot, session]));
   const { bases } = basesOf(loaded);
   for (const name of names) for (const step of ["label", "rubric"]) await mkdir(`${dir}/judging/${name}/${step}`, { recursive: true });
+  await makeStores(dir, loaded.replayed.map(({ repo }) => repo));
   const judges = names.map((name) => ({ name, judge: judgeFor(name, url, key, `${dir}/judging/work`) }));
 
-  const tally = { snapshots: 0, sessions: 0, failed: 0 };
+  const tally = { snapshots: 0, sessions: 0, failed: 0, snapshotsFailed: 0 };
   let next = 0;
   const worker = async () => {
     while (next < loaded.replayed.length) {
@@ -202,26 +228,36 @@ async function judgeAll(dir: string, names: JudgeName[], jobs: number): Promise<
       const label = labels.get(snapshot.id) as ReturnType<typeof labelSessions>[number];
       const rubric = rubrics.get(snapshot.id) as ReturnType<typeof rubricSessions>[number];
       const base = bases.get(snapshot.id) ?? null;
-      // Made once, when the first session needs it, and shared by both judges.
+      // Made once, when the first session without a saved answer needs it, and shared by both judges.
       let checkout: Promise<string> | null = null;
-      const place = () => (checkout ??= checkoutFor(dir, snapshot, base));
-      await Promise.all(
-        judges.map(async ({ name, judge }) => {
-          const where = async () => ({ checkout: await place(), base, tools: judge.tools(await place()) });
-          if (label.findings.length) {
-            const workplace = await where();
-            const ok = await ask(judge, `${dir}/judging/${name}/label/${snapshot.id}.json`, label, labelPrompt(label, workplace), labelSchema, workplace.checkout, (answer) => readLabels(label, answer));
-            tally.sessions += 1;
-            if (!ok) tally.failed += 1;
-          }
-          const workplace = await where();
-          const prompt = rubricPrompt(rubric, { ...workplace, title: snapshot.text.title, body: snapshot.text.body });
-          const ok = await ask(judge, `${dir}/judging/${name}/rubric/${snapshot.id}.json`, rubric, prompt, rubricSchema(rubric), workplace.checkout, (answer) => readRubric(rubric, answer));
-          tally.sessions += 1;
-          if (!ok) tally.failed += 1;
-        }),
-      );
-      if (checkout) await rm(await checkout, { recursive: true, force: true });
+      const made = () => (checkout ??= checkoutFor(dir, snapshot, base));
+      try {
+        await Promise.all(
+          judges.map(async ({ name, judge }) => {
+            const where = async () => ({ checkout: await made(), base, tools: judge.tools(await made()) });
+            const asked = async (step: string, session: object, prompt: (workplace: Awaited<ReturnType<typeof where>>) => string, schema: object, read: (answer: unknown) => unknown) => {
+              const place = async () => {
+                const workplace = await where();
+                return { prompt: prompt(workplace), checkout: workplace.checkout };
+              };
+              const ok = await ask(judge, `${dir}/judging/${name}/${step}/${snapshot.id}.json`, session, place, schema, read);
+              tally.sessions += 1;
+              if (!ok) tally.failed += 1;
+            };
+            if (label.findings.length) await asked("label", label, (workplace) => labelPrompt(label, workplace), labelSchema, (answer) => readLabels(label, answer));
+            // With every run failed there is no review to rate; every arm scores 0 there.
+            if (rubric.reviews.length) {
+              const prompt = (workplace: Awaited<ReturnType<typeof where>>) => rubricPrompt(rubric, { ...workplace, title: snapshot.text.title, body: snapshot.text.body });
+              await asked("rubric", rubric, prompt, rubricSchema(rubric), (answer) => readRubric(rubric, answer));
+            }
+          }),
+        );
+      } catch (error) {
+        tally.snapshotsFailed += 1;
+        await writeFile(`${dir}/judging/${snapshot.id}.failed`, `${error instanceof Error ? error.message : String(error)}\n`);
+      } finally {
+        if (checkout) await rm(await (checkout as Promise<string>).catch(() => `${dir}/judging/checkouts/${snapshot.id}`), { recursive: true, force: true });
+      }
       tally.snapshots += 1;
       process.stderr.write(`\r${tally.snapshots}/${loaded.replayed.length} snapshots judged`);
     }
@@ -268,6 +304,10 @@ async function scoreAll(dir: string): Promise<void> {
     }
     const ratings: { snapshot: string; rated: Rated[] }[] = [];
     for (const session of rubrics) {
+      if (!session.reviews.length) {
+        ratings.push({ snapshot: session.snapshot, rated: [] });
+        continue;
+      }
       const saved = await savedOf<Rated[]>(`${dir}/judging/${name}/rubric/${session.snapshot}.json`);
       if (!saved || saved.sessionSha256 !== sha256(JSON.stringify(session))) missing[`${name} rubric`] = (missing[`${name} rubric`] ?? 0) + 1;
       else {
@@ -287,7 +327,7 @@ async function scoreAll(dir: string): Promise<void> {
     const result = score({ snapshots, replayed: ids, trunkr: arm.trunkr, failed: arm.failed, answers: armAnswers(snapshots, ids, arm, judges) });
     return { cohorts: result.cohorts, pooled: pooled(result.cohorts) };
   };
-  const rubric = rubricByArm(rated);
+  const rubric = rubricByArm(rated, armList);
   const report = {
     scoredAt: new Date().toISOString(),
     manifestSha256: loaded.sha,
@@ -316,12 +356,13 @@ async function scoreAll(dir: string): Promise<void> {
       }),
     ),
     notes: [
-      "Every arm replayed the same frozen go/no-go snapshots (deciding 40, inferred sample 40, not reviewed 10) twice, from one trunkr commit, in the same windows. Arm C is a fresh run of the native Codex engine, not #10's runs.",
+      "Every arm replayed the frozen go/no-go snapshots counted in `snapshots` twice; `replays.commits` gives the trunkr commit of each arm's runs. Arm C is a fresh run of the native Codex engine, not #10's runs.",
       "Judges: Opus 5.5 (high) through the Claude CLI and Astra (gpt-6.2-astra, high) in trunkr's Codex sandbox, each in the snapshot's checkout with read-only tools, blind to arm and tool, with every arm's findings and Codex's shuffled together.",
       "`both`: a same-defect answer needs both judges and a label they split on is unsure; `opus` and `astra` are each judge alone. Unsure counts as not real in noise.",
       "Caught counts Codex code review's real findings at the same snapshot; `pooled` adds the deciding and inferred cohorts.",
-      "The rubric is Lakitu's 0-10 weighted score of each run's review, averaged over the arm's two runs, then the judges, then the snapshots. No list of later-fixed defects exists for this corpus, so the judges rated coverage against the defects they confirmed themselves.",
+      "The rubric is Lakitu's 0-10 weighted score of each run's review, a failed run as 0, averaged over the arm's two runs, then the judges, then the snapshots every judge rated. No list of later-fixed defects exists for this corpus, so the judges rated coverage against the defects they confirmed themselves.",
       "Arm A's verify model, Opus 5.5, is also a judge; each judge's numbers are given alone.",
+      "Label agreement is counted per finding, each arm's and Codex's, not per group.",
     ],
   };
   await save(`${dir}/report.json`, report);
@@ -334,13 +375,16 @@ function usage(message: string): never {
   process.exit(2);
 }
 
-const [command, dir, ...rest] = process.argv.slice(2);
+const [command, given, ...rest] = process.argv.slice(2);
 if (command !== "judge" && command !== "score") usage(`unknown command ${command ?? ""}`);
-if (!dir?.startsWith("/")) usage("the bake-off directory must be an absolute path");
+if (!given?.startsWith("/")) usage("the bake-off directory must be an absolute path");
+const dir = await realpath(given).catch(() => usage(`${given} doesn't exist`));
+// The judges' sandboxes hide the home, so data there (the runs, the seed) stays out of their sight.
+if (!dir.startsWith(`${await realpath(process.env.HOME as string)}/`)) usage("keep the bake-off directory under your home, which the judges can't see");
 const insideRepo = await git(["rev-parse", "--is-inside-work-tree"], { cwd: dir }).then(() => true, () => false);
 if (insideRepo) usage(`${dir} is inside a git work tree; keep the bake-off's data outside every repository`);
 if (command === "judge") {
-  const names = values(rest, "--judge");
+  const names = [...new Set(values(rest, "--judge"))];
   if (names.some((name) => !(name in judgeSpecs))) usage("--judge is opus or astra");
   const jobs = values(rest, "--jobs")[0] ?? "3";
   if (!/^[1-9][0-9]*$/.test(jobs)) usage("--jobs must be a positive whole number");
