@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { readdir } from "node:fs/promises";
+import { mkdir, readdir } from "node:fs/promises";
 import { bwrapPath, modelEndpoint, piPath, piTimeout } from "./pi-support.ts";
 import { dummyKey, makeRepo, responsesEndpoint, run, tempDir, testEnv, trunkrHome } from "./support.ts";
 
@@ -92,11 +92,28 @@ describe("trunkr review's run directory", () => {
     });
   }
 
+  test("removes run folders left by killed runs once they are hours old, and keeps recent ones", async () => {
+    const repo = await makeRepo();
+    const home = await tempDir();
+    const runs = `${home}/.cache/trunkr/runs`;
+    await mkdir(`${runs}/trunkr-killed/git`, { recursive: true });
+    await mkdir(`${runs}/trunkr-running`, { recursive: true });
+    await run(["touch", "-d", "3 hours ago", `${runs}/trunkr-killed`], { cwd: home });
+
+    const { code } = await run([`${trunkrHome}/bin/trunkr`, "review"], { cwd: repo.dir, env: { ...testEnv, HOME: home } });
+
+    expect(code).toBe(0);
+    expect(await readdir(runs)).toEqual(["trunkr-running"]);
+  });
+
   test("falls back to TMPDIR when HOME can't be written", async () => {
     const repo = await makeRepo();
     const sharedTemp = await tempDir();
+    // A file, not a folder, so no folder can be made inside it even as root.
+    const home = `${await tempDir()}/home-is-a-file`;
+    await Bun.write(home, "");
 
-    const { code, stdout } = await run([`${trunkrHome}/bin/trunkr`, "review"], { cwd: repo.dir, env: { ...testEnv, HOME: "/nonexistent-trunkr-home", TMPDIR: sharedTemp } });
+    const { code, stdout } = await run([`${trunkrHome}/bin/trunkr`, "review"], { cwd: repo.dir, env: { ...testEnv, HOME: home, TMPDIR: sharedTemp } });
 
     expect(code).toBe(0);
     const report = /^Report: (.*)$/m.exec(stdout)?.[1] ?? "";

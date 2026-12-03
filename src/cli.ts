@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readdir, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, resolve } from "node:path";
 import { displayName } from "./brand.ts";
@@ -103,13 +103,31 @@ async function engineFor(repo: string | null, runDir: string, env: Record<string
  * or in TMPDIR when there is no cache folder to write to. Run directories stay out of the machine's
  * shared temp folder: the review's sandbox denies it whole, because other programs keep their
  * sockets there, and Codex can't keep a path readable inside a denied folder without listing every
- * entry beside it. Reports go in a folder of their own, so old ones never add to that list.
+ * entry beside it. Reports go in a folder of their own, so old ones never add to that list, and run
+ * folders that killed runs left behind are removed once they are well past the deadline.
  */
 async function newCacheFolder(env: Record<string, string | undefined>, kind: "runs" | "reports"): Promise<string> {
   const cache = env.XDG_CACHE_HOME?.startsWith("/") ? env.XDG_CACHE_HOME : env.HOME ? `${env.HOME}/.cache` : null;
-  const folder = cache === null ? null : `${cache}/${displayName}/${kind}`;
-  const usable = folder !== null && (await mkdir(folder, { recursive: true }).then(() => true, () => false));
-  return mkdtemp(`${usable ? folder : tmpdir()}/${displayName}-`);
+  if (cache !== null) {
+    const folder = `${cache}/${displayName}/${kind}`;
+    try {
+      await mkdir(folder, { recursive: true });
+      if (kind === "runs") await removeAbandonedRuns(folder);
+      return await mkdtemp(`${folder}/${displayName}-`);
+    } catch {
+      // Falls through to TMPDIR.
+    }
+  }
+  return mkdtemp(`${tmpdir()}/${displayName}-`);
+}
+
+/** Run folders older than three deadlines, which no live run can still be using. */
+async function removeAbandonedRuns(folder: string): Promise<void> {
+  for (const name of await readdir(folder)) {
+    const path = `${folder}/${name}`;
+    const info = await lstat(path).catch(() => null);
+    if (info?.isDirectory() && Date.now() - info.mtimeMs > 3 * deadlineMs) await rm(path, { recursive: true, force: true });
+  }
 }
 
 async function sameDirectory(a: string, b: string): Promise<boolean> {

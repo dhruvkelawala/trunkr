@@ -284,6 +284,8 @@ async function replayOnce(dir: string, manifest: Manifest, snapshot: GateSnapsho
     TMPDIR: `${out}/tmp`,
     // trunkr's run folder goes in the cache; keep it here, so a killed replay's copy of the PR's history is removed with tmp.
     XDG_CACHE_HOME: `${out}/tmp`,
+    // Pi's default install is found through the cache folder, so name it before the cache moves.
+    TRUNKR_PI: piPath(process.env),
     TRUNKR_MODEL_KEY: key,
     TRUNKR_MODEL: manifest.settings.model,
     TRUNKR_MODEL_URL: manifest.settings.url,
