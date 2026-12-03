@@ -35,7 +35,7 @@ When a check needs real data, it runs on omatron and reports counts, statuses an
 
 ## Working here
 
-- Run the checks through `bun run test` and `bun run typecheck`. Tests use real git in temporary repos; `test/temp-root.ts` gives each test process one temporary root and removes it, so create temporary directories with `tempDir()` from `test/support.ts` or under `tmpdir()`.
+- Run the checks through `bun run test` and `bun run typecheck`. Tests use real git in temporary repos; `test/temp-root.ts` gives each test process one temporary root, and `bun run test` (`scripts/test.sh`) removes them all when the run ends, so create temporary directories with `tempDir()` from `test/support.ts` or under `tmpdir()`.
 - To prove a CLI feature works, drive it with the `verify-trunkr` skill (`.agents/skills/verify-trunkr/`).
 - Each ticket's run record and deferred follow-ups live in `~/.agent/issue-to-pr/trunkr/<issue>.md` on omatron. File a deferred follow-up as an issue rather than fixing it silently.
 - Commit messages say what changed and why. They carry no AI co-author trailer and no "Generated with" line.

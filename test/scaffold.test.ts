@@ -34,7 +34,7 @@ describe("toolchain", () => {
     expect(pkg.dependencies).toBe(undefined);
     expect(pkg.optionalDependencies).toBe(undefined);
     expect(pkg.peerDependencies).toBe(undefined);
-    expect(pkg.scripts?.test).toBe("bun test --parallel");
+    expect(pkg.scripts?.test).toBe("sh scripts/test.sh");
     expect(pkg.scripts?.typecheck).toMatch(/tsc --noEmit/);
   });
 });
