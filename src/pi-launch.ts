@@ -3,12 +3,13 @@
 // with no built-in tools, no discovered resources and trunkr's extension, which owns every tool.
 import { spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import type { Change } from "./change.ts";
 import type { PassUsage } from "./engine.ts";
 import { reviewTools, type ExtensionConfig } from "./pi/extension.ts";
-import { gitBinDir, refuseCredentialConfig, type Runner } from "./sandbox-policy.ts";
+import type { Sandbox } from "./pi/sandbox.ts";
+import { filesystemPolicy, gitBinDir, refuseCredentialConfig, type Runner } from "./sandbox-policy.ts";
 
 export type PiLaunchOptions = {
   /** Pi's `dist/bundle/cli.js`, as ci/install-pi.sh installs it. It runs under Bun. */
@@ -86,6 +87,47 @@ export function modelsConfig(model: string, baseUrl: string): object {
   return { providers: { trunkr: { ...api, apiKey: `$${keyEnv}`, models: [entry] } } };
 }
 
+/**
+ * The sandbox a session's commands run in, for a session in `dir`: the Codex engine's denied
+ * paths, plus Pi's own folder (`dir`/pi) and the machine's shared temp and runtime folders,
+ * which hold other programs' sockets; and an environment of only the variables named here, with
+ * an empty HOME (`dir`/home).
+ */
+export async function piSandbox(options: PiLaunchOptions, change: Change | null, dir: string): Promise<Sandbox> {
+  const gitBin = await gitBinDir();
+  const home = `${dir}/home`;
+  await mkdir(home, { recursive: true });
+  const policy = await filesystemPolicy({
+    checkout: change?.checkout ?? null,
+    runner: options.runner,
+    runDir: options.runDir,
+    secretPaths: options.secretPaths,
+    hostEnv: options.hostEnv,
+    readable: gitBin,
+    engineHome: `${dir}/pi`,
+    extraRoots: ["/tmp", "/var/tmp", "/run", "/var/run", ...(options.hostEnv.TMPDIR ? [options.hostEnv.TMPDIR] : [])],
+  });
+  return {
+    bwrap: options.bwrap,
+    denied: Object.entries(policy).flatMap(([path, access]) => (access === "none" ? [path] : [])),
+    env: {
+      PATH: [...gitBin, "/usr/local/bin", "/usr/bin", "/bin"].join(":"),
+      HOME: home,
+      LANG: "C.UTF-8",
+      LC_ALL: "C.UTF-8",
+      TERM: "dumb",
+      TZ: "UTC",
+      PAGER: "cat",
+      GIT_PAGER: "cat",
+      GIT_NO_LAZY_FETCH: "1",
+      GIT_CONFIG_GLOBAL: "/dev/null",
+      GIT_CONFIG_NOSYSTEM: "1",
+      GIT_TERMINAL_PROMPT: "0",
+      ...(change?.git ?? {}),
+    },
+  };
+}
+
 type Event = {
   type?: string;
   id?: string;
@@ -111,11 +153,12 @@ export async function runPi(
   if (input.change) await refuseCredentialConfig(input.change, "Pi");
   const dir = await mkdtemp(`${options.runDir}/pi-`);
   try {
-    const agent = `${dir}/agent`;
-    const home = `${dir}/home`;
+    // Everything of Pi's own (its config, home and temp files) is under one folder the session's tools can't read.
+    const own = `${dir}/pi`;
+    const agent = `${own}/agent`;
     // A change with no checkout (a replay) runs in an empty folder of the run, never in a path named after its repo.
     const workDir = input.change?.checkout ?? `${dir}/work`;
-    for (const path of [agent, home, `${dir}/tmp`, workDir]) await mkdir(path, { recursive: true });
+    for (const path of [agent, `${own}/home`, `${own}/tmp`, workDir]) await mkdir(path, { recursive: true });
     const nonce = crypto.randomUUID();
     const config: ExtensionConfig = {
       schema: input.schema,
@@ -123,6 +166,12 @@ export async function runPi(
       readyFile: `${agent}/ready`,
       nonce,
       reminders: 2,
+      cwd: await realpath(workDir),
+      sandbox: await piSandbox(options, input.change, dir),
+      outputBytes: 50 * 1024,
+      outputLines: 2000,
+      commandSeconds: 60,
+      maxCommandSeconds: 300,
     };
     await writeFile(`${agent}/models.json`, JSON.stringify(modelsConfig(input.model, options.baseUrl)));
     await writeFile(`${agent}/config.json`, JSON.stringify(config));
@@ -130,8 +179,8 @@ export async function runPi(
     const bun = process.execPath;
     const env = {
       PATH: [dirname(bun), ...(await gitBinDir()), "/usr/local/bin", "/usr/bin", "/bin"].join(":"),
-      HOME: home,
-      TMPDIR: `${dir}/tmp`,
+      HOME: `${own}/home`,
+      TMPDIR: `${own}/tmp`,
       PI_CODING_AGENT_DIR: agent,
       PI_OFFLINE: "1",
       TRUNKR_PI_CONFIG: `${agent}/config.json`,

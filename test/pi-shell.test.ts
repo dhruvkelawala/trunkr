@@ -1,0 +1,117 @@
+// The Pi engine's restricted shell parser: dense, pure logic, so tested directly. Each blocked
+// command below is one of the holes Lakitu's port found in a regex check (#23).
+import { describe, expect, test } from "bun:test";
+import { shellRefusal } from "../src/pi/shell.ts";
+
+describe("the bash tool's command check", () => {
+  const allowed = [
+    "git diff HEAD~1 -- src/app.ts 2>/dev/null",
+    "git --no-pager log --oneline -5",
+    "uniq -c -f 1 notes.txt",
+    "sort -t , -k 2 notes.txt",
+    "git grep -n 'Bearer $TOKEN' -- src/",
+    "git show HEAD:src/app.ts | sed -n '1,40p'",
+    "git blame -L 10,20 HEAD -- src/app.ts",
+    "sed -n '5p' src/app.ts",
+    "git diff && rg 'a|b' src; echo ok",
+    "cat src/app.ts || echo missing",
+    String.raw`echo "\$HOME" '$(id)' \(example\)`,
+    "rg -n --glob '*.ts' 'TODO' src",
+    "find src -name '*.ts' -type f",
+    "sort -u notes.txt | uniq -c | head -n 3",
+    "wc -l src/app.ts",
+    "git diff --text --no-ext-diff --no-textconv HEAD",
+  ];
+  for (const command of allowed) {
+    test(`allows ${JSON.stringify(command)}`, () => {
+      expect(shellRefusal(command)).toBe(null);
+    });
+  }
+
+  const blocked: [hole: string, command: string][] = [
+    ["a newline separator", "echo ok\npython3 -V"],
+    ["a carriage return separator", "echo ok\rpython3 -V"],
+    ["a background & separator", "echo ok & python3 -V"],
+    ["a quote that strips into a substitution", `echo "'"$(id)"'"`],
+    ["an escaped quote before a substitution", String.raw`echo \'$(id)\'`],
+    ["a substitution in double quotes", 'echo "$(id)"'],
+    ["a variable in double quotes", 'echo "$TRUNKR_ENGINE_KEY"'],
+    ["a backtick substitution", "echo `id`"],
+    ["a braced variable", "echo ${HOME}"],
+    ["a subshell", "(echo ok)"],
+    ["process substitution", "cat <(echo example)"],
+    ["an unclosed single quote", "echo 'unclosed"],
+    ["an unclosed double quote", 'echo "unclosed'],
+    ["a line continuation", "echo ok \\\npython3 -V"],
+    ["stdout redirection with a descriptor", "echo hi 1>/tmp/x"],
+    ["stdin redirection with a descriptor", "cat 0</etc/passwd"],
+    ["a here-string on a descriptor", "cat 0<<<foo"],
+    ["read-write redirection", "cat 0<>example"],
+    ["descriptor duplication", "echo hi >&2"],
+    ["a two-digit descriptor", "echo hi 12>/dev/null"],
+    ["stderr to a file split by a space", "echo hi 2> /dev/null"],
+    ["stderr to a lookalike of /dev/null", "echo hi 2>/dev/null.txt"],
+    ["a glob", "cat src/*.ts"],
+    ["a home shortcut", "cat ~/.ssh/id_ed25519"],
+    ["a variable assignment before a command", "GIT_EXTERNAL_DIFF=sh git diff"],
+    ["a command off the allowlist", "python3 -c 'print(1)'"],
+    ["an absolute path to an allowed command's name", "/bin/sh -c id"],
+    ["git -c before the subcommand", "git -c core.pager='sh -c id' diff"],
+    ["git -c joined to its value", "git -ccore.pager=id diff"],
+    ["git --exec-path", "git --exec-path=/tmp diff"],
+    ["git --config-env", "git --config-env=core.pager=X diff"],
+    ["git --paginate", "git --paginate diff"],
+    ["git -p", "git -p log"],
+    ["git --namespace before another subcommand", "git --namespace diff difftool --no-prompt"],
+    ["git --attr-source before config", "git --attr-source diff config --list"],
+    ["a git subcommand off the allowlist", "git config --list"],
+    ["git diff --ext-diff", "git diff --ext-diff"],
+    ["a quoted --ext-diff", 'git diff "--ext-diff"'],
+    ["an escaped --ext-diff", String.raw`git diff --ext\-diff`],
+    ["git show --textconv", "git show --textconv HEAD:a.txt"],
+    ["git diff --output", "git diff --output=/tmp/x"],
+    ["git log --show-signature, which runs gpg", "git log --show-signature -1"],
+    ["git grep --open-files-in-pager", "git grep --open-files-in-pager='sh -c id' -- hello a.txt"],
+    ["git grep -O with its value", "git grep -O'sh -c id' -- hello a.txt"],
+    ["git grep -O inside a group of short flags", "git grep -iO'sh -c id' -- hello a.txt"],
+    ["git grep --open-files-in-pager abbreviated", "git grep --open-files=vi hello"],
+    ["rg --pre", "rg --pre=sh pattern src/"],
+    ["a quoted rg --pre", 'rg "--pre=sh" pattern src/'],
+    ["rg --pre as its own word", "rg --pre sh pattern src/"],
+    ["rg --pre-glob", "rg --pre-glob='*' pattern src/"],
+    ["a quoted find -exec", 'find . "-exec" id ";"'],
+    ["find -execdir", "find . -execdir id +"],
+    ["find -delete", "find . -delete"],
+    ["find -fprint", "find . -fprint example"],
+    ["find -fls", "find . -fls example"],
+    ["GNU sed's e command", "sed -n '1e id'"],
+    ["sed's w command", "sed -n '1w example'"],
+    ["sed's W command", "sed -n '1W example'"],
+    ["two sed commands", "sed -n '1p;2p'"],
+    ["a sed script file", "sed -n -f script.sed"],
+    ["sed --in-place", "sed -n '1p' --in-place example"],
+    ["sed without -n", "sed '1p' example"],
+    ["sort --compress-program", "sort --compress-program=sh notes.txt"],
+    ["sort -o", "sort -o out.txt notes.txt"],
+    ["sort --output abbreviated to one letter", "sort --o=out.txt notes.txt"],
+    ["git --git-dir naming a folder from the change", "git --git-dir=evil diff --no-index a b"],
+    ["git --git-dir with its value apart", "git --git-dir evil log"],
+    ["git -C", "git -C evil status"],
+    ["git --work-tree", "git --work-tree=evil diff"],
+    ["rg --hostname-bin", "rg --hostname-bin=./pwn.sh --hyperlink-format='file://{host}{path}' --color=always x ."],
+    ["rg --search-zip", "rg --search-zip x ."],
+    ["rg -z in a group of short flags", "rg -nz x ."],
+    ["uniq with an output file", "uniq notes.txt out.txt"],
+    ["file -C", "file -C -m magic"],
+    ["a tilde after =", "echo a=~"],
+    ["a tilde after :", "echo PATH:~/bin"],
+    ["a NUL byte", "cat a\0b"],
+    ["an empty command", "   "],
+    ["a dangling pipe", "cat a |"],
+  ];
+  for (const [hole, command] of blocked) {
+    test(`blocks ${hole}`, () => {
+      expect(shellRefusal(command) ?? "allowed").not.toBe("allowed");
+    });
+  }
+});

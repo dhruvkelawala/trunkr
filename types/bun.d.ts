@@ -11,6 +11,7 @@ declare module "bun:test" {
     toBeGreaterThan(expected: number): void;
     toMatchObject(expected: object): void;
     toBeLessThan(expected: number): void;
+    toBeLessThanOrEqual(expected: number): void;
     toThrow(expected?: string | RegExp): void;
   }
   export function describe(name: string, body: () => void): void;
@@ -48,7 +49,7 @@ declare const Bun: {
       stderr: "pipe";
       signal?: AbortSignal;
     },
-  ): { stdout: ReadableStream; stderr: ReadableStream; exited: Promise<number>; kill(): void };
+  ): { stdout: ReadableStream; stderr: ReadableStream; exited: Promise<number>; kill(signal?: string): void };
   serve(options: {
     port: number;
     fetch(request: Request): Promise<Response> | Response;

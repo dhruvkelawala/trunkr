@@ -60,6 +60,7 @@ declare function btoa(binary: string): string;
 declare const process: {
   env: Record<string, string | undefined>;
   execPath: string;
+  pid: number;
   argv: string[];
   cwd(): string;
   exit(code: number): never;
@@ -71,6 +72,7 @@ declare const process: {
 declare module "node:fs" {
   export const constants: { O_RDONLY: number; O_NOFOLLOW: number };
   export function readFileSync(path: string, encoding: "utf8"): string;
+  export function lstatSync(path: string): { isSymbolicLink(): boolean; isDirectory(): boolean; isFile(): boolean };
   export function writeFileSync(path: string, data: string, options?: { flag: "wx" }): void;
 }
 

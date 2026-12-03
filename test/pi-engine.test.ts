@@ -72,7 +72,7 @@ describe("the Pi engine", () => {
       expect(request?.body.model).toBe("gpt-6.2-sol");
       expect(request?.body.reasoning?.effort).toBe("high");
       const tools = request?.body.tools as { name: string; strict?: boolean }[];
-      expect(tools.map((tool) => tool.name).sort()).toEqual(["submit_output"]);
+      expect(tools.map((tool) => tool.name).sort()).toEqual(["bash", "submit_output"]);
       expect(tools.find((tool) => tool.name === "submit_output")?.strict).toBe(true);
       expect(JSON.stringify(request?.body)).not.toMatch(/AGENTS-DOC-MARKER|CLAUDE-DOC-MARKER|PI-SYSTEM-MARKER|REPO-EXTENSION-MARKER|SKILL-MARKER|HOST-CONFIG-MARKER/);
     } finally {

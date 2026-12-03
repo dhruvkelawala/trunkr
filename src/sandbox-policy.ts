@@ -34,17 +34,20 @@ async function denyAround(root: string, keep: string[], policy: Record<string, A
 }
 
 export type PolicyInput = {
-  change: Change;
+  /** The working tree the engine reads, or null when the change has none. */
+  checkout: string | null;
   runner: Runner;
   runDir: string;
   /** Paths, relative to the checkout, the sandbox must not read. */
   secretPaths: readonly string[];
   /** The environment trunkr runs in, for HOME and the runner's directories. */
   hostEnv: Record<string, string | undefined>;
-  /** The engine's own install, which stays readable. */
-  install: string;
+  /** The engine's own install and anything else its commands need, which stay readable. */
+  readable: string[];
   /** The engine's own state, such as CODEX_HOME or Pi's agent directory, which is denied. */
   engineHome: string;
+  /** Folders the engine denies beyond the shared ones, except what it keeps readable inside them. */
+  extraRoots?: string[];
 };
 
 /**
@@ -65,14 +68,15 @@ export async function filesystemPolicy(input: PolicyInput): Promise<Record<strin
     parent(env.RUNNER_TEMP),
     parent(env.GITHUB_WORKSPACE),
     env.RUNNER_TOOL_CACHE,
+    ...(input.extraRoots ?? []),
   ];
-  const { checkout } = input.change;
+  const { checkout } = input;
   const deniedPaths = [
     input.engineHome,
     ...(checkout === null ? [] : compactSecretPaths(input.secretPaths).map((path) => `${checkout}/${path}`)),
     ...(checkout !== null && input.runner === "local" ? await userGitDirs(checkout) : []),
   ];
-  const readable = [...(checkout === null ? [] : [checkout]), input.runDir, input.install];
+  const readable = [...(checkout === null ? [] : [checkout]), input.runDir, ...input.readable];
 
   const keep = (await Promise.all(readable.map(real))).filter((path) => path !== null);
   const policy: Record<string, Access> = { "/": "read" };

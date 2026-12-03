@@ -98,7 +98,7 @@ export async function openSession(options: LaunchOptions, change: Change): Promi
   const workDir = change.checkout ?? `${dir}/work`;
   if (change.checkout === null) await mkdir(workDir, { recursive: true });
 
-  const filesystem = await filesystemPolicy({ ...launch, change, install: dirname(dirname(codex)), engineHome: codexHome });
+  const filesystem = await filesystemPolicy({ ...launch, checkout: change.checkout, readable: [dirname(dirname(codex))], engineHome: codexHome });
   // `inherit="core"` drops every GIT_* variable, so git's own setup is passed through `set`.
   const gitEnv = {
     GIT_NO_LAZY_FETCH: "1",

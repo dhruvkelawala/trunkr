@@ -1,9 +1,14 @@
 // trunkr's extension for Pi, loaded into the Pi process with `-e`. It registers the only tools a
 // review may use, blocks every other tool call, takes the structured output through
 // `submit_output` checked against the strict schema, and reminds a model that stops without it.
-// Its settings come from the JSON file named by TRUNKR_PI_CONFIG, written by the engine.
+// Pi has no sandbox of its own: `bash` runs each command in bubblewrap after the restricted
+// shell check passes. Its settings come from the JSON file named by TRUNKR_PI_CONFIG, written by
+// the engine.
 import { readFileSync, writeFileSync } from "node:fs";
 import { strictError, strictSchema } from "../report.ts";
+import { runSandboxed, type Sandbox } from "./sandbox.ts";
+import { shellRefusal } from "./shell.ts";
+import { OutputTail } from "./tail.ts";
 
 export type ExtensionConfig = {
   /** The pass's output schema, as the pipeline gave it. */
@@ -15,10 +20,19 @@ export type ExtensionConfig = {
   nonce: string;
   /** How many times a model that stops without a valid submission is told to submit. */
   reminders: number;
+  /** The folder the session's tools work in: the checkout, or an empty folder. */
+  cwd: string;
+  sandbox: Sandbox;
+  /** How much of a command's output reaches the model, from its end. */
+  outputBytes: number;
+  outputLines: number;
+  /** How long a command may run, by default and at most. */
+  commandSeconds: number;
+  maxCommandSeconds: number;
 };
 
 /** The tools a review may use. Any other tool call is blocked here and stops the session in the engine. */
-export const reviewTools = ["submit_output"] as const;
+export const reviewTools = ["bash", "submit_output"] as const;
 
 type ToolResult = { content: { type: "text"; text: string }[]; details: unknown; terminate?: boolean };
 
@@ -33,7 +47,7 @@ type PiApi = {
     parameters: object;
     constrainedSampling?: { type: "json_schema"; strict: "prefer" };
     executionMode?: "sequential";
-    execute(id: string, params: unknown): Promise<ToolResult>;
+    execute(id: string, params: any, signal?: AbortSignal): Promise<ToolResult>;
   }): void;
   on(event: "tool_call", handler: (event: { toolName: string; input: unknown }) => { block: true; reason: string } | undefined): void;
   on(event: "agent_before_settle", handler: (event: { outcome: string; entries: unknown[] }) => { entries: unknown[]; continue: true } | undefined): void;
@@ -70,7 +84,47 @@ export default function trunkrExtension(pi: PiApi): void {
     },
   });
 
-  pi.on("tool_call", (event) => (allowed.has(event.toolName) ? undefined : { block: true, reason: `${event.toolName} is not a tool this review may use` }));
+  pi.registerTool({
+    name: "bash",
+    label: "bash",
+    description:
+      "Run a read-only command in a sandbox with no network and a read-only filesystem. Allowed: git diff, show, log, grep, blame, status, " +
+      "ls-files, ls-tree, cat-file, rev-parse, merge-base; rg, grep, cat, head, tail, sed -n 'N,Mp', wc, sort, uniq, cut, tr, nl, jq, ls, stat, " +
+      "file, diff and echo, joined with |, ;, && or ||. No variables, globs, redirections other than 2>/dev/null, or subshells. " +
+      `Output is cut to its last ${config.outputLines} lines or ${config.outputBytes / 1024} KiB.`,
+    promptSnippet: "Run read-only commands such as git diff, git show, git log and rg in a sandbox.",
+    parameters: {
+      type: "object",
+      required: ["command"],
+      properties: {
+        command: { type: "string", description: "The read-only command to run." },
+        timeout: { type: "number", description: `Seconds before the command is stopped; default ${config.commandSeconds}, at most ${config.maxCommandSeconds}.` },
+      },
+      additionalProperties: false,
+    },
+    async execute(_id, params: { command: string; timeout?: number }, signal) {
+      // Checked again where it runs, whatever happened to the call since it was accepted.
+      const refusal = shellRefusal(params.command);
+      if (refusal) throw new Error(`refused: ${refusal}`);
+      const seconds = Math.min(Math.max(1, params.timeout ?? config.commandSeconds), config.maxCommandSeconds);
+      const tail = new OutputTail(config.outputBytes, config.outputLines);
+      const ran = await runSandboxed(config.sandbox, config.cwd, ["/bin/bash", "-c", params.command], { tail, timeoutMs: seconds * 1000, ...(signal ? { signal } : {}) });
+      const output = tail.text() || "(no output)";
+      if (ran.timedOut) throw new Error(`${output}\n[stopped after ${seconds} s]`);
+      if (ran.code !== 0) throw new Error(`${output}\n[exit code ${ran.code}]`);
+      return { content: [{ type: "text", text: output }], details: undefined };
+    },
+  });
+
+  pi.on("tool_call", (event) => {
+    if (!allowed.has(event.toolName)) return { block: true, reason: `${event.toolName} is not a tool this review may use` };
+    if (event.toolName === "bash") {
+      const command = (event.input as { command?: unknown }).command;
+      const refusal = typeof command === "string" ? shellRefusal(command) : "the command is not text";
+      if (refusal) return { block: true, reason: `refused: ${refusal}` };
+    }
+    return undefined;
+  });
 
   pi.on("agent_before_settle", (event) => {
     if (submitted || event.outcome !== "completed" || reminded >= config.reminders) return undefined;
