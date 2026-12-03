@@ -133,10 +133,12 @@ const earlierPrompt = async (group: PageItem[], options: PageItem[], codeFor: Co
   [
     intro,
     "Same defect as any of these earlier findings? The first part shows a finding; the second shows findings reported earlier on the same pull request. List every earlier one that is the same defect (its lines may have moved), or an empty list for none.",
+    "The finding being checked:",
     ...(await Promise.all(group.map((item) => show(item, codeFor)))),
     "Earlier findings:",
     ...(await Promise.all(options.map((item) => show(item, codeFor)))),
-    reply('a list of the earlier finding ids that are the same defect, such as ["F12"], or []'),
+    `Answer only with ids from: ${options.map(({ id }) => id).join(", ")}. ${group.map(({ id }) => id).join(" and ")} ${group.length > 1 ? "are" : "is"} the finding being checked, not an option.`,
+    reply(`a list of the earlier finding ids that are the same defect, such as ["${options[0]?.id ?? "F1"}"], or []`),
   ].join("\n\n");
 
 /** Runs `work` over `values`, `jobs` at a time, keeping their order. */

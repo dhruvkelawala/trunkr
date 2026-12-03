@@ -94,6 +94,9 @@ describe("labelTwice", () => {
       expect(labelPrompts.some((prompt) => prompt.includes("[F1]") && prompt.includes("[F2]"))).toBe(true);
     }
     expect(result.agreement.pairs).toEqual({ agreed: 1, asked: 2 });
+    // The earlier-finding question names the ids it may be answered with, which aren't the finding's own.
+    const earlierPrompt = one.prompts.find((prompt) => prompt.includes("Earlier findings")) as string;
+    expect(earlierPrompt).toContain("Answer only with ids from: F3, F5. F4 is the finding being checked, not an option.");
     expect(result.each[0].pairs).toEqual({ Q1: "yes", Q2: "yes" });
   });
 
