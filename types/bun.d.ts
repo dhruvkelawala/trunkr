@@ -47,9 +47,9 @@ declare const Bun: {
       stdin: "ignore" | Blob;
       stdout: "pipe";
       stderr: "pipe";
-      signal?: AbortSignal;
+      detached?: boolean;
     },
-  ): { stdout: ReadableStream; stderr: ReadableStream; exited: Promise<number>; kill(signal?: string): void };
+  ): { pid: number; stdout: ReadableStream; stderr: ReadableStream; exited: Promise<number>; kill(signal?: string): void };
   serve(options: {
     port: number;
     fetch(request: Request): Promise<Response> | Response;

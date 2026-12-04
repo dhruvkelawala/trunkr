@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { readdir } from "node:fs/promises";
+import { chmod, readdir, writeFile } from "node:fs/promises";
 import type { Change } from "../src/change.ts";
 import { githubForge, type Forge } from "../src/forge.ts";
 import { git } from "../src/git.ts";
@@ -7,7 +7,7 @@ import { Pipeline } from "../src/pipeline.ts";
 import { replay } from "../src/replay.ts";
 import { terminalSink } from "../src/terminal-sink.ts";
 import { fakeForge, fakeGitHub, pastPullRequest } from "./fake-forge.ts";
-import { config, fakeClock, fakeEngine, recordingSink, report, tempDir } from "./support.ts";
+import { config, fakeClock, fakeEngine, recordingSink, report, run, tempDir, testEnv } from "./support.ts";
 
 describe("replay", () => {
   test("records where repo, PR, head, base and text came from, in report.json and summary.md", async () => {
@@ -280,6 +280,66 @@ describe("replay", () => {
       pending.resolve(new Response("", { status: 503 }));
       server.stop(true);
     }
+  });
+
+  test("aborting a fetch stops git and a remote helper that ignores SIGTERM", async () => {
+    const remote = await pastPullRequest();
+    const dir = await tempDir();
+    const helper = `${dir}/git-remote-standin`;
+    await writeFile(helper, `#!/bin/sh
+trap '' TERM
+sleep 8 &
+printf '%s\\n' "$PPID" "$$" "$!" > "$0.pids.tmp"
+mv "$0.pids.tmp" "$0.pids"
+wait
+`);
+    await chmod(helper, 0o755);
+
+    const forge = fakeForge({
+      remote: "standin::repo",
+      pull: remote.pull,
+      env: { PATH: `${dir}:${testEnv.PATH}` },
+    });
+    const source = replay({ forge, repo: "octo/app", pr: 7, head: remote.head, runDir: await tempDir() });
+    const controller = new AbortController();
+    const resolving = source.resolve(controller.signal).catch((error: unknown) => error);
+    const pidsPath = `${helper}.pids`;
+    let running: string[] = [];
+    try {
+      for (let attempt = 0; attempt < 200 && !(await Bun.file(pidsPath).exists()); attempt++) await Bun.sleep(10);
+      const pids = (await Bun.file(pidsPath).text()).trim().split("\n");
+      expect(pids.length).toBe(3);
+      controller.abort();
+      expect(String(await resolving)).toContain("git fetch was stopped");
+
+      for (let attempt = 0; attempt < 50; attempt++) {
+        const { code, stdout, stderr } = await run(["ps", "-o", "pid=,stat=", "-p", pids.join(",")], { cwd: dir, allowFailure: true });
+        expect([0, 1]).toContain(code);
+        expect(stderr).toBe("");
+        running = stdout.trim().split("\n").flatMap((line) => {
+          const [pid, state] = line.trim().split(/\s+/);
+          return pid && state && !state.startsWith("Z") ? [pid] : [];
+        });
+        if (running.length === 0) break;
+        await Bun.sleep(10);
+      }
+      expect(running).toEqual([]);
+    } finally {
+      if (running.length > 0) await run(["kill", "-KILL", ...running], { cwd: dir, allowFailure: true });
+      controller.abort();
+      await resolving;
+      await source.dispose();
+    }
+  });
+
+  test("an already-aborted Git command stops before launch", async () => {
+    const controller = new AbortController();
+    controller.abort();
+    const cwd = `${await tempDir()}/missing`;
+
+    const result = await git(["init"], { cwd, signal: controller.signal }).catch((error: unknown) => error);
+
+    expect(String(result)).toBe("GitError: git init was stopped");
   });
 
   test("replaying a merged PR's current head uses its historical cutoff, and a base that already holds the head stops the replay", async () => {
