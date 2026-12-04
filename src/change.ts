@@ -9,8 +9,10 @@ export type ChangedPath = {
 
 export type Provenance = "exact" | "inferred" | "unavailable";
 
+export type SourcedValue<T> = { value: NonNullable<T>; provenance: "exact" | "inferred"; how: string };
+
 /** A value and where it came from. `how` names the source, or why the value is unavailable. */
-export type Sourced<T> = { value: T | null; provenance: Provenance; how: string };
+export type Sourced<T> = SourcedValue<T> | { value: null; provenance: "unavailable"; how: string };
 
 /** A replayed PR as it was at `at`: each input with its provenance. */
 export type Snapshot = {

@@ -1,5 +1,5 @@
 import { mkdir, rm } from "node:fs/promises";
-import { StopReview, type Change, type ChangeSource, type Snapshot, type Sourced } from "./change.ts";
+import { StopReview, type Change, type ChangeSource, type Snapshot, type Sourced, type SourcedValue } from "./change.ts";
 import type { Edit, Forge, PullRequest, PullRequestHistory, Rename } from "./forge.ts";
 import { changedPaths, git } from "./git.ts";
 
@@ -46,12 +46,12 @@ function titleAt(pr: PullRequest, history: PullRequestHistory, at: string, opene
 function bodyAt(pr: PullRequest, edits: Edit[], at: string, opened: boolean): Sourced<string> {
   if (!opened) return { value: null, provenance: "unavailable", how: `the PR was opened at ${pr.createdAt}, after the replay time` };
   if (!edits.length) return { value: pr.body, provenance: "exact", how: "never edited" };
-  if (edits.some((edit) => edit.deleted || edit.text === null)) {
+  const sorted = [...edits].sort((a, b) => time(a.at) - time(b.at));
+  const version = sorted.findLast((edit) => time(edit.at) <= time(at)) ?? sorted[0];
+  if (version?.text == null || edits.some((edit) => edit.deleted || edit.text === null)) {
     return { value: null, provenance: "unavailable", how: "the description's edit history has deleted entries" };
   }
-  const sorted = [...edits].sort((a, b) => time(a.at) - time(b.at));
-  const version = sorted.filter((edit) => time(edit.at) <= time(at)).at(-1) ?? sorted[0];
-  return { value: version?.text ?? null, provenance: "exact", how: "description edit history" };
+  return { value: version.text, provenance: "exact", how: "description edit history" };
 }
 
 /** The PR's title and description as they were at `at`, each with where it came from. */
@@ -108,7 +108,7 @@ export function replay(options: ReplayOptions): ChangeSource {
     }
   }
 
-  async function inferBase(pull: PullRequest, history: PullRequestHistory, head: string, at: string): Promise<Sourced<string>> {
+  async function inferBase(pull: PullRequest, history: PullRequestHistory, head: string, at: string): Promise<SourcedValue<string>> {
     const ref = valueAt(history.baseChanges, at, pull.baseRefName);
     let why = `${ref} no longer exists`;
     try {
@@ -149,7 +149,7 @@ export function replay(options: ReplayOptions): ChangeSource {
     await initBare(historyDir);
     const head = await fetchHead(options.head ?? pull.headRefOid);
 
-    let at: Sourced<string>;
+    let at: SourcedValue<string>;
     if (options.at !== undefined) {
       at = { value: new Date(options.at).toISOString(), provenance: "exact", how: "--at" };
     } else {
@@ -160,9 +160,9 @@ export function replay(options: ReplayOptions): ChangeSource {
         how: "the later of the head's commit time and the PR's creation",
       };
     }
-    const when = at.value as string;
+    const when = at.value;
 
-    let base: Sourced<string>;
+    let base: SourcedValue<string>;
     if (options.base !== undefined) {
       try {
         await fetchHistory([`+${options.base}:refs/trunkr/base`]);
@@ -173,7 +173,7 @@ export function replay(options: ReplayOptions): ChangeSource {
     } else {
       base = await inferBase(pull, history, head, when);
     }
-    const baseSha = base.value as string;
+    const baseSha = base.value;
     // A base that already holds the head (a merged PR replayed too late, or such a --base) would review nothing.
     if (await inHistory(["merge-base", "--is-ancestor", head, baseSha]).then(() => true, () => false)) {
       throw new StopReview(
