@@ -59,17 +59,16 @@ describe("the GitHub forge client", () => {
     for (const request of github.requests.filter(({ method }) => method === "POST")) expect(request.query).toMatch(/^\s*query\b/);
   });
 
-  test("an API error names the status and never the token", async () => {
-    const github = fakeGitHub({ status: 502 });
+  test("surfaces a GraphQL rate limit returned with HTTP 200", async () => {
+    const github = fakeGitHub({ graphqlError: "API rate limit exceeded" });
     const forge = githubForge({ token, fetch: github.fetch });
 
-    const error = await forge.getPullRequest("octo/app", 7).then(
+    const error = await forge.pullRequestHistory("octo/app", 7).then(
       () => null,
       (caught: Error) => caught.message,
     );
 
-    expect(error).toContain("502");
-    expect(error).not.toContain(token);
+    expect(error).toBe("GitHub GraphQL error: API rate limit exceeded");
   });
 
   test("refuses a repo name that isn't owner/name", async () => {
@@ -85,32 +84,31 @@ describe("the GitHub forge client", () => {
     expect(github.requests).toEqual([]);
   });
 
-  test("fetches commits from github.com with the token only in the environment", () => {
+  test("supplies GitHub Basic auth only through host-scoped git config in the environment", () => {
     const remote = githubForge({ token }).gitRemote("octo/app");
 
-    expect(remote.url).toBe("https://github.com/octo/app.git");
-    expect(remote.url).not.toContain(token);
-    expect(remote.env).toEqual({
-      GIT_CONFIG_COUNT: "1",
-      GIT_CONFIG_KEY_0: "http.https://github.com/.extraheader",
-      GIT_CONFIG_VALUE_0: `AUTHORIZATION: basic ${btoa(`x-access-token:${token}`)}`,
+    expect(remote).toEqual({
+      url: "https://github.com/octo/app.git",
+      env: {
+        GIT_CONFIG_COUNT: "1",
+        GIT_CONFIG_KEY_0: "http.https://github.com/.extraheader",
+        GIT_CONFIG_VALUE_0: "AUTHORIZATION: basic eC1hY2Nlc3MtdG9rZW46Z2hwX3Rlc3QwMTIzNDU2Nzg5YWJjZGVm",
+      },
     });
+  });
+
+  test("omits git auth config when no token is supplied", () => {
     expect(githubForge({}).gitRemote("octo/app").env).toEqual({});
   });
 
   test("on GitHub Enterprise Server, GraphQL goes to /api/graphql beside the /api/v3 REST base", async () => {
-    const github = fakeGitHub({ edits: [[]], timeline: [[]] });
-    const urls: string[] = [];
-    const recording = ((url: string, init?: object) => {
-      urls.push(url);
-      return github.fetch(url.replace("/api/graphql", "/graphql"), init);
-    }) as unknown as typeof fetch;
-    const forge = githubForge({ token, fetch: recording, apiUrl: "https://ghe.example/api/v3" });
+    const github = fakeGitHub({ graphqlPath: "/api/graphql" });
+    const forge = githubForge({ token, fetch: github.fetch, apiUrl: "https://ghe.example/api/v3" });
 
-    const history = await forge.pullRequestHistory("octo/app", 7).catch(() => null);
+    const history = await forge.pullRequestHistory("octo/app", 7).catch((error: Error) => error.message);
 
     expect(history).toEqual({ edits: [], renames: [], baseChanges: [] });
-    expect(urls).toEqual(["https://ghe.example/api/graphql", "https://ghe.example/api/graphql"]);
+    expect(new Set(github.requests.map(({ url }) => url))).toEqual(new Set(["https://ghe.example/api/graphql"]));
   });
 });
 

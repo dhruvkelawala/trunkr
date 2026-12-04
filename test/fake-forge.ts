@@ -1,8 +1,8 @@
 import { mkdir } from "node:fs/promises";
-import type { Forge, GitRemote, PullRequest, PullRequestHistory } from "../src/forge.ts";
+import type { Forge, PullRequest, PullRequestHistory } from "../src/forge.ts";
 import { run, tempDir, testEnv } from "./support.ts";
 
-type Request = { method: string; path: string; authorization: string | null; query: string | null };
+type Request = { method: string; url: string; path: string; authorization: string | null; query: string | null };
 
 /**
  * A fake api.github.com for the real client: one pull request over REST, and its edit and
@@ -11,6 +11,8 @@ type Request = { method: string; path: string; authorization: string | null; que
 export function fakeGitHub(script: {
   status?: number;
   pull?: object;
+  graphqlPath?: string;
+  graphqlError?: string;
   edits?: object[][];
   timeline?: object[][];
 }): { fetch: typeof fetch; requests: Request[] } {
@@ -24,11 +26,12 @@ export function fakeGitHub(script: {
     const { pathname } = new URL(url);
     const method = init.method ?? "GET";
     const body = init.body ? (JSON.parse(init.body) as { query: string; variables: { cursor: string | null } }) : null;
-    requests.push({ method, path: pathname, authorization: init.headers?.Authorization ?? null, query: body?.query ?? null });
+    requests.push({ method, url, path: pathname, authorization: init.headers?.Authorization ?? null, query: body?.query ?? null });
     const json = (status: number, data: unknown) => new Response(JSON.stringify(data), { status });
     if (script.status) return json(script.status, { message: "upstream failed" });
     if (method === "GET" && /^\/repos\/[^/]+\/[^/]+\/pulls\/\d+$/.test(pathname)) return json(200, script.pull);
-    if (method === "POST" && pathname === "/graphql" && body) {
+    if (method === "POST" && pathname === (script.graphqlPath ?? "/graphql") && body) {
+      if (script.graphqlError) return json(200, { errors: [{ message: script.graphqlError }] });
       const cursor = body.variables.cursor ?? null;
       const pullRequest = body.query.includes("userContentEdits")
         ? { userContentEdits: page(script.edits, cursor) }
@@ -40,36 +43,23 @@ export function fakeGitHub(script: {
   return { fetch: fake as unknown as typeof fetch, requests };
 }
 
-export type FakeForge = Forge & { calls: string[] };
-
 /** An in-memory forge. `remote` is a local git repository standing in for github.com. */
 export function fakeForge(script: {
   remote: string;
   pull: PullRequest;
   history?: Partial<PullRequestHistory>;
   env?: Record<string, string>;
-  fail?: { getPullRequest?: Error; pullRequestHistory?: Error };
-  /** getPullRequest never answers, and only gives up when its signal aborts. */
-  hang?: boolean;
-}): FakeForge {
-  const calls: string[] = [];
+  historyError?: Error;
+}): Forge {
   return {
-    calls,
-    async getPullRequest(repo, number, signal) {
-      calls.push(`getPullRequest ${repo}#${number}`);
-      if (script.hang) {
-        await new Promise((_, reject) => signal?.addEventListener("abort", () => reject(new Error("aborted")), { once: true }));
-      }
-      if (script.fail?.getPullRequest) throw script.fail.getPullRequest;
+    async getPullRequest() {
       return { ...script.pull };
     },
-    async pullRequestHistory(repo, number) {
-      calls.push(`pullRequestHistory ${repo}#${number}`);
-      if (script.fail?.pullRequestHistory) throw script.fail.pullRequestHistory;
+    async pullRequestHistory() {
+      if (script.historyError) throw script.historyError;
       return { edits: [], renames: [], baseChanges: [], ...script.history };
     },
-    gitRemote(repo): GitRemote {
-      calls.push(`gitRemote ${repo}`);
+    gitRemote() {
       return { url: script.remote, env: { ...script.env } };
     },
   };

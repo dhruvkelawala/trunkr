@@ -1,12 +1,12 @@
 import { describe, expect, test } from "bun:test";
 import { readdir } from "node:fs/promises";
 import type { Change } from "../src/change.ts";
-import { githubForge } from "../src/forge.ts";
+import { githubForge, type Forge } from "../src/forge.ts";
 import { git } from "../src/git.ts";
 import { Pipeline } from "../src/pipeline.ts";
 import { replay } from "../src/replay.ts";
 import { terminalSink } from "../src/terminal-sink.ts";
-import { fakeForge, pastPullRequest } from "./fake-forge.ts";
+import { fakeForge, fakeGitHub, pastPullRequest } from "./fake-forge.ts";
 import { config, fakeClock, fakeEngine, recordingSink, report, tempDir } from "./support.ts";
 
 describe("replay", () => {
@@ -121,7 +121,7 @@ describe("replay", () => {
       remote: remote.dir,
       pull: remote.pull,
       env,
-      fail: { pullRequestHistory: new Error(`401 for ${token}, header ${btoa(`x-access-token:${token}`)}`) },
+      historyError: new Error(`401 for ${token}, header ${btoa(`x-access-token:${token}`)}`),
     });
     const failed = await Pipeline.run(
       replay({ forge: failing, repo: "octo/app", pr: 7, head: remote.head, runDir: await tempDir() }),
@@ -203,58 +203,82 @@ describe("replay", () => {
     });
   });
 
-  test("a forge failure, a rate limit or a head GitHub can't serve fails soft and leaves no git directory behind", async () => {
-    const remote = await pastPullRequest();
-    const cases = [
-      { fail: { getPullRequest: new Error("GitHub GET /repos/octo/app/pulls/7 failed (502)") }, head: remote.head, expect: "(502)" },
-      { fail: { pullRequestHistory: new Error("GitHub GraphQL error: API rate limit exceeded") }, head: remote.head, expect: "rate limit" },
-      { fail: {}, head: "a".repeat(40), expect: `head ${"a".repeat(40)} could not be fetched` },
-    ];
-    for (const scenario of cases) {
-      const runDir = await tempDir();
-      const result = await Pipeline.run(
-        replay({ forge: fakeForge({ remote: remote.dir, pull: remote.pull, history: remote.history, fail: scenario.fail }), repo: "octo/app", pr: 7, head: scenario.head, runDir }),
-        config(),
-        fakeEngine({}),
-        recordingSink(),
-        fakeClock(),
-      );
+  test("a GitHub REST 502 becomes a failed replay record and a warning with the API status", async () => {
+    const github = fakeGitHub({ status: 502 });
+    const forge = githubForge({ token: "test-replay-token", fetch: github.fetch });
+    const sink = recordingSink();
+    const result = await Pipeline.run(
+      replay({ forge, repo: "octo/app", pr: 7, runDir: await tempDir() }),
+      config(),
+      fakeEngine({}),
+      sink,
+      fakeClock(),
+    );
 
-      expect(result.exitCode).toBe(0);
-      expect(result.status).toBe("failed");
-      expect(result.warning).toContain(scenario.expect);
-      expect(await readdir(runDir)).toEqual([]);
+    const warning = "review failed: GitHub GET /repos/octo/app/pulls/7 failed (502)";
+    expect(result).toEqual({ exitCode: 0, status: "failed", warning, findings: 0 });
+    expect(sink.delivered.map(({ outcome }) => outcome.status)).toEqual(["failed"]);
+  });
+
+  test("an unavailable head fails soft and removes the scratch git directory", async () => {
+    const remote = await pastPullRequest();
+    const forge = fakeForge({ remote: remote.dir, pull: remote.pull });
+    const runDir = await tempDir();
+    const result = await Pipeline.run(
+      replay({ forge, repo: "octo/app", pr: 7, head: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", runDir }),
+      config(),
+      fakeEngine({}),
+      recordingSink(),
+      fakeClock(),
+    );
+
+    expect(result.exitCode).toBe(0);
+    expect(result.status).toBe("failed");
+    expect(result.warning).toContain("head aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa could not be fetched from octo/app:");
+    expect(await readdir(runDir)).toEqual([]);
+  });
+
+  test("a replay deadline aborts an in-flight GitHub read and writes a failed record", async () => {
+    const deadline = Promise.withResolvers<void>();
+    const pending = Promise.withResolvers<Response>();
+    const forge = githubForge({
+      fetch: (_url, init) => {
+        init?.signal?.addEventListener("abort", () => pending.reject(new Error("GitHub read aborted")), { once: true });
+        deadline.resolve();
+        return pending.promise;
+      },
+    });
+
+    try {
+      await expectExpiredReplay(forge, deadline.promise);
+    } finally {
+      pending.resolve(new Response("", { status: 503 }));
     }
   });
 
-  test("a deadline during a hung GitHub read or git fetch still ends the run with a failed record", async () => {
+  test("a replay deadline reports failure and cleans up during a stalled git fetch", async () => {
     const remote = await pastPullRequest();
-    const deadlineSoon = { now: () => 0, sleep: () => Bun.sleep(300) };
-    const hungFetch = {
-      GIT_CONFIG_COUNT: "1",
-      GIT_CONFIG_KEY_0: "protocol.ext.allow",
-      GIT_CONFIG_VALUE_0: "always",
-    };
-    const forges = [
-      fakeForge({ remote: remote.dir, pull: remote.pull, hang: true }),
-      fakeForge({ remote: "ext::sleep 3", pull: remote.pull, history: remote.history, env: hungFetch }),
-    ];
-    for (const forge of forges) {
-      const runDir = await tempDir();
-      const sink = recordingSink();
-      const ended = Pipeline.run(
-        replay({ forge, repo: "octo/app", pr: 7, head: remote.head, runDir }),
-        config({ deadlineMs: 300 }),
-        fakeEngine({}),
-        sink,
-        deadlineSoon,
-      );
+    const deadline = Promise.withResolvers<void>();
+    const pending = Promise.withResolvers<Response>();
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch() {
+        deadline.resolve();
+        return pending.promise;
+      },
+    });
+    const forge = fakeForge({
+      remote: `http://127.0.0.1:${server.port}/octo/app.git`,
+      pull: remote.pull,
+      env: { no_proxy: "127.0.0.1" },
+    });
 
-      const result = await Promise.race([ended, Bun.sleep(2_000).then(() => "still running")]);
-
-      expect(result).toEqual({ exitCode: 0, status: "failed", warning: "review failed: the review passed its 0-minute deadline", findings: 0 });
-      expect(sink.delivered.length).toBe(1);
-      expect(await readdir(runDir)).toEqual([]);
+    try {
+      await expectExpiredReplay(forge, deadline.promise);
+    } finally {
+      pending.resolve(new Response("", { status: 503 }));
+      server.stop(true);
     }
   });
 
@@ -310,4 +334,31 @@ describe("replay", () => {
     expect(await readdir(runDir)).toEqual([]);
   });
 });
+
+async function expectExpiredReplay(forge: Forge, deadline: Promise<void>): Promise<void> {
+  const runDir = await tempDir();
+  const sink = recordingSink();
+  const ended = Pipeline.run(
+    replay({ forge, repo: "octo/app", pr: 7, runDir }),
+    config(),
+    fakeEngine({}),
+    sink,
+    { now: () => 0, sleep: () => deadline },
+  );
+
+  const cutoff = Promise.withResolvers<string>();
+  const timer = setTimeout(() => cutoff.resolve("still running"), 2_000);
+  try {
+    expect(await Promise.race([ended, cutoff.promise])).toEqual({
+      exitCode: 0,
+      status: "failed",
+      warning: "review failed: the review passed its 55-minute deadline",
+      findings: 0,
+    });
+  } finally {
+    clearTimeout(timer);
+  }
+  expect(sink.delivered.map(({ outcome }) => outcome.status)).toEqual(["failed"]);
+  expect(await readdir(runDir)).toEqual([]);
+}
 
