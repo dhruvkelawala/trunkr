@@ -17,29 +17,28 @@ It reviews `origin/main..HEAD` plus your staged, unstaged and untracked work, fr
 
 ### The model
 
-trunkr runs Codex against any endpoint that serves the OpenAI Responses API. Install the pinned Codex package, then point trunkr at the endpoint:
-
-```sh
-ci/install-codex.sh ~/.local/share/trunkr     # prints the path of bin/codex
-export TRUNKR_CODEX=~/.local/share/trunkr/codex/bin/codex
-export TRUNKR_MODEL_URL=http://127.0.0.1:8317/v1 TRUNKR_MODEL=<model> TRUNKR_MODEL_KEY=<key>
-trunkr review
-```
-
-`TRUNKR_EFFORT` and `TRUNKR_VERIFY_EFFORT` set the review and verify effort (default `xhigh` and `medium`). Before the review, trunkr sends one request with the real report schema, so a wrong URL, key or API shape fails fast. Codex needs the package layout, because its Linux sandbox uses the bundled `bwrap`. A Codex from `npm` or a version manager's shim won't do, so set `TRUNKR_CODEX` to the installed `bin/codex`.
-
-### The Pi engine (on trial)
-
-A second engine runs [Pi](https://pi.dev) under Bun, with no Node, against the same endpoint: GPT models through the Responses API and Claude models through Anthropic Messages. It is off unless you set `TRUNKR_TRY_PI=1`, and Codex stays the default until #23's bake-off decides. It needs Linux and bubblewrap.
+trunkr's engine is [Pi](https://pi.dev), run under Bun with no Node. It reaches one endpoint: GPT models through the OpenAI Responses API and Claude models through Anthropic Messages at the endpoint's root. The review pass uses `TRUNKR_MODEL`, and the verify pass uses `TRUNKR_VERIFY_MODEL`, which defaults to `claude-opus-5-5`: #23's bake-off chose a Codex review with an Opus 5.5 verify. Pi needs Linux and bubblewrap. Install the pinned Pi, then point trunkr at the endpoint:
 
 ```sh
 ci/install-pi.sh ~/.cache/trunkr/tools            # prints the path of Pi's cli.js
-export TRUNKR_TRY_PI=1 TRUNKR_PI=<that path>
-export TRUNKR_VERIFY_MODEL=claude-opus-5-5        # optional: a different model for the verify pass
+export TRUNKR_PI=<that path>                      # not needed for the default ~/.cache/trunkr/tools
+export TRUNKR_MODEL_URL=http://127.0.0.1:8317/v1 TRUNKR_MODEL=<model> TRUNKR_MODEL_KEY=<key>
+export TRUNKR_VERIFY_MODEL=<model>                # if your endpoint has no Claude model
 trunkr review
 ```
 
-For bubblewrap, trunkr uses `TRUNKR_BWRAP`, then `bwrap` on `PATH`, then the one bundled with Codex. Pi has no sandbox of its own, so trunkr gives it its own tools and runs every command in bubblewrap; [SECURITY.md](SECURITY.md) says what they can reach.
+`TRUNKR_EFFORT` and `TRUNKR_VERIFY_EFFORT` set the review and verify effort (default `xhigh` and `medium`). Before the review, trunkr sends one request per model with the real report schema, so a wrong URL, key, model or API shape fails fast. For bubblewrap, trunkr uses `TRUNKR_BWRAP`, then `bwrap` on `PATH`, then the one bundled with Codex. Pi has no sandbox of its own, so trunkr gives it its own tools and runs every command in bubblewrap; [SECURITY.md](SECURITY.md) says what they can reach.
+
+### The Codex engine
+
+`TRUNKR_ENGINE=codex` runs Codex CLI instead, for both passes on `TRUNKR_MODEL`, against an endpoint that serves the Responses API. It needs the pinned Codex package, because its Linux sandbox uses the bundled `bwrap`. A Codex from `npm` or a version manager's shim won't do, so set `TRUNKR_CODEX` to the installed `bin/codex`:
+
+```sh
+ci/install-codex.sh ~/.local/share/trunkr     # prints the path of bin/codex
+export TRUNKR_ENGINE=codex TRUNKR_CODEX=~/.local/share/trunkr/codex/bin/codex
+unset TRUNKR_VERIFY_MODEL                     # Codex refuses one: it runs both passes on TRUNKR_MODEL
+trunkr review
+```
 
 ## Replay
 

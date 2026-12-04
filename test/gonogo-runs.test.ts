@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { engineInputs, linesChanged, runFindings, sameInputs } from "../src/gonogo-runs.ts";
+import { engineInputs, linesChanged, mixedEngine, runFindings, sameInputs, type EngineInputs } from "../src/gonogo-runs.ts";
 import { finding } from "./support.ts";
 
 describe("a replay run's findings", () => {
@@ -65,20 +65,33 @@ describe("whether every run had the same trunkr inputs", () => {
 describe("the engine a replay records", () => {
   const settings = { TRUNKR_MODEL: "gpt-x" };
 
-  test("is Codex by default", () => {
-    expect(engineInputs(settings, null)).toEqual({ name: "codex" });
+  test("is Pi by default, with its version and the verify model, which defaults to Opus 5.5", () => {
+    expect(engineInputs(settings, "1.7.0")).toEqual({ name: "pi", pi: "1.7.0", verifyModel: "claude-opus-5-5" });
+    expect(engineInputs({ ...settings, TRUNKR_VERIFY_MODEL: "gpt-x" }, "1.7.0")).toEqual({ name: "pi", pi: "1.7.0", verifyModel: "gpt-x" });
   });
 
-  test("is Pi with TRUNKR_TRY_PI=1, with its version and the verify model, which defaults to the review model", () => {
-    expect(engineInputs({ ...settings, TRUNKR_TRY_PI: "1", TRUNKR_VERIFY_MODEL: "claude-y" }, "1.7.0")).toEqual({ name: "pi", pi: "1.7.0", verifyModel: "claude-y" });
-    expect(engineInputs({ ...settings, TRUNKR_TRY_PI: "1" }, "1.7.0")).toEqual({ name: "pi", pi: "1.7.0", verifyModel: "gpt-x" });
+  test("is Codex with TRUNKR_ENGINE=codex", () => {
+    expect(engineInputs({ ...settings, TRUNKR_ENGINE: "codex" }, null)).toEqual({ name: "codex" });
   });
 
   test("refuses Pi when it isn't installed, so an arm doesn't run every replay into a failed preflight", () => {
-    expect(() => engineInputs({ ...settings, TRUNKR_TRY_PI: "1" }, null)).toThrow("Pi was not found");
+    expect(() => engineInputs(settings, null)).toThrow("Pi was not found");
   });
 
-  test("refuses a verify model the Codex engine would ignore", () => {
-    expect(() => engineInputs({ ...settings, TRUNKR_VERIFY_MODEL: "claude-y" }, null)).toThrow("only the Pi engine");
+  test("can't resume a gate whose finished runs used another engine, counting an unrecorded one as Codex", () => {
+    const pi = { name: "pi", pi: "1.7.0", verifyModel: "claude-opus-5-5" } as const;
+    const ran = (engine?: EngineInputs) => ({ inputs: { prompts: {}, source: "s", codex: "c", ...(engine ? { engine } : {}) } });
+
+    expect(mixedEngine([ran(pi), ran(pi)], pi)).toBe(null);
+    expect(mixedEngine([], pi)).toBe(null);
+    expect(mixedEngine([ran()], { name: "codex" })).toBe(null);
+    expect(mixedEngine([ran(pi), ran({ name: "codex" })], pi)).toContain('used {"name":"codex"}');
+    expect(mixedEngine([ran()], pi)).toContain('used {"name":"codex"}');
+    expect(mixedEngine([ran({ ...pi, verifyModel: "gpt-x" })], pi)).toContain("TRUNKR_VERIFY_MODEL");
+  });
+
+  test("refuses what trunkr review would refuse", () => {
+    expect(() => engineInputs({ ...settings, TRUNKR_ENGINE: "codex", TRUNKR_VERIFY_MODEL: "claude-y" }, null)).toThrow("only the Pi engine");
+    expect(() => engineInputs({ ...settings, TRUNKR_ENGINE: "claude" }, "1.7.0")).toThrow('TRUNKR_ENGINE is "claude"');
   });
 });

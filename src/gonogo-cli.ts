@@ -9,7 +9,7 @@
 //   bun src/gonogo-cli.ts score <dir> <answers.json>
 //
 // `run` needs TRUNKR_MODEL_KEY; the model, endpoint and efforts come from the frozen manifest.
-// TRUNKR_TRY_PI=1 (and TRUNKR_VERIFY_MODEL) run the Pi engine; each run records the engine it ran.
+// TRUNKR_ENGINE and TRUNKR_VERIFY_MODEL pick the engine as trunkr review does; each run records the engine it ran.
 // `label` needs TRUNKR_LABEL_URL (a local endpoint) and TRUNKR_LABEL_KEY.
 import { appendFile, lstat, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
@@ -32,7 +32,7 @@ import {
 } from "./gonogo-corpus.ts";
 import { excerpt, labelTwice, locate, type Labeller } from "./gonogo-label.ts";
 import { buildPacket, renderPage, toAnswers, type PacketModel, type PageAnswers, type PageItem } from "./gonogo-packet.ts";
-import { engineInputs, linesChanged, runFindings, sameInputs, type RunInputs } from "./gonogo-runs.ts";
+import { engineInputs, linesChanged, mixedEngine, runFindings, sameInputs, type RunInputs } from "./gonogo-runs.ts";
 import { score, shareGroups, candidatePairs, verdict, type TrunkrFinding } from "./gonogo-score.ts";
 import { piPath, piVersion } from "./pi-engine.ts";
 import { prTextAt } from "./replay.ts";
@@ -267,7 +267,7 @@ async function runInputs(env: Record<string, string | undefined>): Promise<RunIn
   for (const path of paths) lines.push(`${sha256(await readFile(`${home}/${path}`))}  ${path}`);
   const codex = Bun.spawn([process.env.TRUNKR_CODEX as string, "--version"], { cwd: home, env: hostEnv(), stdin: "ignore", stdout: "pipe", stderr: "pipe" });
   const [version] = await Promise.all([new Response(codex.stdout).text(), codex.exited]);
-  const engine = engineInputs(env, env.TRUNKR_TRY_PI === "1" ? await piVersion(piPath(env)) : null);
+  const engine = engineInputs(env, await piVersion(piPath(env)));
   return { prompts: await promptHashes(), source: sha256(lines.join("\n")), codex: version.trim(), engine };
 }
 
@@ -317,13 +317,23 @@ async function runGate(dir: string, cohorts: Cohort[], jobs: number): Promise<vo
   if (!key) throw new Error("TRUNKR_MODEL_KEY is not set");
   // Without it, the replay would find whatever `codex` is on PATH, and every run would fail preflight.
   if (!process.env.TRUNKR_CODEX) throw new Error("set TRUNKR_CODEX to the codex that ci/install-codex.sh installed");
-  engineInputs(process.env, process.env.TRUNKR_TRY_PI === "1" ? await piVersion(piPath(process.env)) : null);
+  const engine = engineInputs(process.env, await piVersion(piPath(process.env)));
   const manifest = await frozenManifest(dir);
   const secrets = [key, await githubToken()].filter((secret): secret is string => !!secret);
   const tasks: { snapshot: GateSnapshot; run: 1 | 2 }[] = [];
-  for (const snapshot of toReplay(manifest, cohorts)) {
-    for (const run of [1, 2] as const) if (!(await exists(`${runDir(dir, snapshot, run)}/done.json`))) tasks.push({ snapshot, run });
+  const ranBefore: { inputs?: RunInputs }[] = [];
+  const every: Cohort[] = manifest.inferredSample ? ["deciding", "inferred", "not-reviewed"] : ["deciding", "not-reviewed"];
+  for (const snapshot of toReplay(manifest, every)) {
+    const wanted = cohorts.includes(snapshot.cohort);
+    for (const run of [1, 2] as const) {
+      const done = `${runDir(dir, snapshot, run)}/done.json`;
+      if (await exists(done)) ranBefore.push(await json(done));
+      else if (wanted) tasks.push({ snapshot, run });
+    }
   }
+  // A verdict pools both runs of each snapshot, so a resumed gate must replay with the engine it started with.
+  const mixed = mixedEngine(ranBefore, engine);
+  if (mixed) throw new Error(`can't resume this gate: ${mixed}`);
   let next = 0;
   let finished = 0;
   const statuses: Record<string, number> = {};

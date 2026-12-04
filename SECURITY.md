@@ -16,9 +16,9 @@ Anyone who can push to a repository that runs trunkr is trusted, including codin
 
 ### Forks and bots never reach a job that holds secrets
 
-### Code under review runs only inside the Codex sandbox
+### Code under review runs only inside the engine's sandbox
 
-The model's shell runs in Codex's sandbox (bubblewrap on Linux) with no network and a read-only filesystem. Codex gets a fresh `HOME` and `CODEX_HOME`, all its settings come from command-line overrides, and project docs, skills, plugins and every tool but the shell are off. A session stops at the first event that isn't a message, a reasoning step, a shell command or one of Codex's own error notices.
+With the Codex engine (`TRUNKR_ENGINE=codex`), the model's shell runs in Codex's sandbox (bubblewrap on Linux) with no network and a read-only filesystem. Codex gets a fresh `HOME` and `CODEX_HOME`, all its settings come from command-line overrides, and project docs, skills, plugins and every tool but the shell are off. A session stops at the first event that isn't a message, a reasoning step, a shell command or one of Codex's own error notices.
 
 The endpoint key reaches Codex only through `env_key`, and the shell's environment never holds it. The shell can't read:
 
@@ -29,7 +29,7 @@ The endpoint key reaches Codex only through `env_key`, and the shell's environme
 - for a replay, which has no checkout, any checkout at all: its shell starts in an empty folder of the run
 - Codex's own `CODEX_HOME`
 
-**The Pi engine** (on trial, only with `TRUNKR_TRY_PI=1`) runs code under review only inside its own sandbox instead. Pi has no sandbox of its own, and its process holds the endpoint key in its environment. trunkr starts it with no built-in tools, extensions, skills or context files, and with no `.env` or `bunfig.toml` from the checkout, and gives it six tools of its own:
+**The Pi engine**, the default (the Codex engine needs `TRUNKR_ENGINE=codex`), runs code under review only inside its own sandbox instead. Pi has no sandbox of its own, and its process holds the endpoint key in its environment. trunkr starts it with no built-in tools, extensions, skills or context files, and with no `.env` or `bunfig.toml` from the checkout, and gives it six tools of its own:
 
 - `bash`, `grep` and `find` run in bubblewrap with no network, a read-only filesystem, their own `/proc` (so Pi's environment and memory aren't visible) and only the environment variables trunkr names. They can't read what the Codex shell can't (the list above) or Pi's own folder. `bash` first passes a restricted shell parser that allows only read-only commands with checked arguments.
 - `read` and `ls` run in Pi's process, so they take only paths whose real path is in the checkout and not hidden, checked when the call is accepted and again just before the read. Shortcuts (`@`, `~`, `file://`) and invisible or non-ASCII spaces in a path are refused.

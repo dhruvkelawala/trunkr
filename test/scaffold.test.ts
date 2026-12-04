@@ -50,7 +50,7 @@ describe("project docs", () => {
       "## Trust model",
       "### Who is trusted",
       "### Forks and bots never reach a job that holds secrets",
-      "### Code under review runs only inside the Codex sandbox",
+      "### Code under review runs only inside the engine's sandbox",
       "### Review policy comes from the policy commit",
       "## What each job can reach",
       "## What trunkr does not protect",

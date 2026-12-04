@@ -1,5 +1,6 @@
 // Reading the go/no-go gate's replay runs: a run's findings, and whether a finding's lines changed later.
 import type { Finding } from "./report.ts";
+import { engineChoice } from "./engine.ts";
 import type { TrunkrFinding } from "./gonogo-score.ts";
 
 type RunReport = { status: string; findings: (Finding & { key?: string })[] };
@@ -51,7 +52,7 @@ export function linesChanged(diff: string, start: number, end: number): boolean 
 }
 
 /** The engine a replay ran, as cli.ts picks it. Runs from before engines were recorded have none. */
-export type EngineInputs = { name: "codex" } | { name: "pi"; pi: string; verifyModel: string | null };
+export type EngineInputs = { name: "codex" } | { name: "pi"; pi: string; verifyModel: string };
 
 /**
  * What decides a replay's review besides its snapshot: prompt hashes, a hash over trunkr's source,
@@ -59,14 +60,28 @@ export type EngineInputs = { name: "codex" } | { name: "pi"; pi: string; verifyM
  */
 export type RunInputs = { prompts: Record<string, string>; source: string; codex: string; engine?: EngineInputs };
 
-/** The engine a replay with settings `env` runs: Pi only with TRUNKR_TRY_PI=1, as cli.ts decides. */
+/**
+ * The engine a replay with settings `env` runs, as cli.ts picks it, or a throw where trunkr would
+ * refuse, so an arm doesn't run every replay into a failed preflight. `piVersion` is null when Pi
+ * isn't installed.
+ */
 export function engineInputs(env: Record<string, string | undefined>, piVersion: string | null): EngineInputs {
-  if (env.TRUNKR_TRY_PI !== "1") {
-    if (env.TRUNKR_VERIFY_MODEL) throw new Error("TRUNKR_VERIFY_MODEL is set, but only the Pi engine (TRUNKR_TRY_PI=1) honours it");
-    return { name: "codex" };
-  }
-  if (piVersion === null) throw new Error("TRUNKR_TRY_PI=1 is set, but Pi was not found (install it with ci/install-pi.sh, or set TRUNKR_PI)");
-  return { name: "pi", pi: piVersion, verifyModel: env.TRUNKR_VERIFY_MODEL || env.TRUNKR_MODEL || null };
+  const choice = engineChoice(env);
+  if (choice.name === "refused") throw new Error(choice.reason);
+  if (choice.name === "codex") return choice;
+  if (piVersion === null) throw new Error("the Pi engine is chosen, but Pi was not found (install it with ci/install-pi.sh, set TRUNKR_PI, or set TRUNKR_ENGINE=codex)");
+  return { name: "pi", pi: piVersion, verifyModel: choice.verifyModel };
+}
+
+/**
+ * Why resuming a gate with `current` would mix engines in one verdict, or null when every finished
+ * run recorded the same engine. A run that recorded none ran before Pi existed, so it ran Codex.
+ */
+export function mixedEngine(finished: { inputs?: RunInputs }[], current: EngineInputs): string | null {
+  const wanted = JSON.stringify(current);
+  const other = finished.map(({ inputs }) => inputs?.engine ?? { name: "codex" }).find((engine) => JSON.stringify(engine) !== wanted);
+  if (!other) return null;
+  return `finished runs here used ${JSON.stringify(other)}, and these settings pick ${wanted}; set TRUNKR_ENGINE and TRUNKR_VERIFY_MODEL to match, or use a new gate folder`;
 }
 
 /** Whether every run recorded the same inputs. A run that recorded none, or no runs at all, is not proof. */

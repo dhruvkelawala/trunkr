@@ -20,7 +20,7 @@ Status: revision 5, 2026-12-02. The council ran four rounds (the usual three plu
 - **sink**: where results go. That is the PR summary plus an inline review, a check run plus the open-findings issue, or the terminal plus report files.
 - **summary**: one comment per pull request, edited in place. It carries hidden JSON state.
 - **open-findings issue**: one issue per repo, edited in place. It is push mode's equivalent of the summary.
-- **engine**: the model runner. In v1 this is Codex CLI. A Pi engine is on trial behind `TRUNKR_TRY_PI=1` (#23).
+- **engine**: the model runner. In v1 this is Pi, with Codex CLI selectable through `TRUNKR_ENGINE=codex` (#23).
 - **forge**: the hosting API. In v1 this is GitHub.
 
 ## Problem Statement
@@ -48,7 +48,7 @@ trunkr is an open-source (Apache-2.0), advisory-only AI code reviewer. It treats
 - Its first users are visaroy and lore (PR mode) and while-you-were-out (push mode and local mode), on Boat `boat-small` runners.
 - **Trust model, stated plainly.** Anyone who can push to the repo is trusted, and that includes the coding agents that push for Dhruv. GitHub runs the caller workflow as it exists in the pushed commit or the PR's merge commit, and repository writers can read repository secrets. So trunkr does not claim to protect its credentials from writers. What trunkr does guarantee:
   1. Forks never reach a job that holds secrets. Neither do events whose author or sender is a bot.
-  2. Code under review (PR code, pushed code, evidence artifacts, the checkout's runtime config) never runs in a job that holds secrets, except inside the Codex sandbox. The sandbox has no network, writes nothing, can't read any credential file, and runs without the endpoint key in its environment or process tree. The model's shell can run commands only there, and trunkr's own processes never load or run anything from the checkout.
+  2. Code under review (PR code, pushed code, evidence artifacts, the checkout's runtime config) never runs in a job that holds secrets, except inside the engine's sandbox (bubblewrap under trunkr's Pi tools, or Codex's own). The sandbox has no network, writes nothing, can't read any credential file, and runs without the endpoint key in its environment or process tree. The model's shell can run commands only there, and trunkr's own processes never load or run anything from the checkout.
   3. When the caller workflow calls trunkr's pinned reusable workflow, review rules, context and selection policy come from the policy commit. So an accidental or agent-made change can't quietly weaken its own review, and every change to the caller workflow, `.trunkr/`, `.gitignore` or agent docs is flagged in the summary. A caller that removes or rewrites its own call to trunkr is outside what trunkr can see. That is part of trusting writers.
   
   A mode that protects credentials from writers, using a protected control repo, is a follow-up.
@@ -101,7 +101,7 @@ trunkr is an open-source (Apache-2.0), advisory-only AI code reviewer. It treats
 31. As a developer, I want local review to print findings in the terminal and write report files, so that I or my agent can act on them.
 32. As a developer, I want to run local review as an agent step before merging a branch, or from a `pre-push` hook that starts it in the background and doesn't hold up the push, so that trunk-based work is reviewed before or as it reaches `main` without blocking me.
 33. As a developer, I want local review to work against my own endpoint (CLIProxyAPI on `127.0.0.1`) with no CI, so that it's fast and private.
-34. As another user, I want a single compiled `trunkr` binary (M3) with its prompts, rules and schemas embedded, so that I can run local review without installing Bun. It still needs `codex` on the PATH.
+34. As another user, I want a single compiled `trunkr` binary (M3) with its prompts, rules and schemas embedded, so that I can run local review without installing Bun. It still needs Pi (or, with `TRUNKR_ENGINE=codex`, `codex`) installed.
 
 ### Replay and evaluation
 
@@ -271,7 +271,7 @@ trunkr is an open-source (Apache-2.0), advisory-only AI code reviewer. It treats
   - a program from the checkout, if run, sees no key, no network and no credential file
   
   SECURITY.md notes that secrets already committed to history reachable from the reviewed commits stay readable through git. In local mode nothing else in the user's object store is reachable.
-- **The Pi engine** (#23) runs each pass as one Pi session in RPC mode under Bun. It is selected only with `TRUNKR_TRY_PI=1`; Codex stays the default until the bake-off. Pi comes from `TRUNKR_PI` (default: the tools directory), bubblewrap from `TRUNKR_BWRAP`, `bwrap` on `PATH` or the one bundled with Codex, and the verify model from `TRUNKR_VERIFY_MODEL` (default `TRUNKR_MODEL`). GPT models go through the Responses API with strict function calling; Claude models go through Anthropic Messages at the endpoint's root, with `supportsStrictTools: false`, because the report schema exceeds Anthropic's grammar size limit. Pi has no sandbox of its own, and its process holds the key, so:
+- **The Pi engine** (#23) runs each pass as one Pi session in RPC mode under Bun. It is the default engine since the bake-off; `TRUNKR_ENGINE=codex` selects the Codex engine, and any other value is refused. Pi comes from `TRUNKR_PI` (default: the tools directory), bubblewrap from `TRUNKR_BWRAP`, `bwrap` on `PATH` or the one bundled with Codex, and the verify model from `TRUNKR_VERIFY_MODEL` (default `claude-opus-5-5`, the bake-off's choice). The Codex engine uses `TRUNKR_MODEL` for both passes, so it refuses a `TRUNKR_VERIFY_MODEL` rather than ignore it. GPT models go through the Responses API with strict function calling; Claude models go through Anthropic Messages at the endpoint's root, with `supportsStrictTools: false`, because the report schema exceeds Anthropic's grammar size limit. Pi has no sandbox of its own, and its process holds the key, so:
   - Pi starts as `bun --no-env-file --config=/dev/null cli.js`, because it runs in the checkout, with `--no-builtin-tools`, no extensions, MCP, skills, prompt templates, themes or context files, `--no-approve` and `--offline`, a fresh `HOME`, and the key only in its environment through `models.json`'s `$TRUNKR_ENGINE_KEY`.
   - trunkr's extension (`src/pi/extension.ts`) registers the only tools: `read`, `ls`, `grep`, `find`, `bash` and `submit_output`, and blocks every other call. A startup handshake proves it loaded. A tool that isn't trunkr's and still runs kills the session.
   - `read` and `ls` run in Pi's process. A path is refused when written as a shortcut (`@`, `~`, a URL) or with an invisible or non-ASCII space; otherwise its real path must be in the checkout and outside every hidden path. The check runs when Pi accepts a call and again just before the read. `read` takes only regular files, opens them with `O_NOFOLLOW`, and returns at most 2000 lines or 50 KiB per call.
@@ -369,7 +369,7 @@ trunkr is an open-source (Apache-2.0), advisory-only AI code reviewer. It treats
   - Secrets: `TRUNKR_MODEL_KEY` (a per-repo CLIProxyAPI client-profile key) and `TRUNKR_APP_PRIVATE_KEY`.
 
 ### M2 setup and prerequisites (split between Dhruv and the agent)
-1. **Boat canary, the first M2 task.** A workflow on `boat-small` installs the pinned Codex package and runs Lakitu's `check-sandbox` probe after the userns sysctl. It runs git reads inside the sandbox on a private repo with a full clone, and then one real Responses review against the endpoint. If the sandbox can't start on Boat, the fallback is `ubuntu-latest` for the review job. This is unverified so far: Boat's docs show a full VM and sudo examples, but nothing about this sysctl.
+1. **Boat canary, the first M2 task.** A workflow on `boat-small` installs the pinned Codex package (whose `bwrap` Pi's tools also use) and Pi, and runs Lakitu's `check-sandbox` probe after the userns sysctl. It runs git reads inside the sandbox on a private repo with a full clone, and then one real review with the default engine against the endpoint, whose preflight checks both the review model and the Opus 5.5 verify model. If the sandbox can't start on Boat, the fallback is `ubuntu-latest` for the review job. This is unverified so far: Boat's docs show a full VM and sudo examples, but nothing about this sysctl.
 2. **Private workflow sharing.** On the private trunkr repo, set `actions/permissions/access` to `user`, so Dhruv's other private repos can call its workflows. Personal repos default to `none`.
 2a. **Retention.** Raise Actions retention to 400 days on each enrolled repo, so the check runs holding push records outlive long pauses.
 2b. **Enrolment.** After 2a, once everything above works, run `trunkr enroll` on while-you-were-out. It sets `TRUNKR_PUSH_ENROLLED` and dispatches `review-push` with `enroll: true`.
@@ -378,7 +378,7 @@ trunkr is an open-source (Apache-2.0), advisory-only AI code reviewer. It treats
    - one federated identity per repo and workflow (PR mode, push mode), with the claim rules above
 4. **The agent does these, showing each change first and verifying it after:**
    - `tailscale serve` on port 8445 to CLIProxyAPI's `127.0.0.1:8317`
-   - one CLIProxyAPI client profile and key per repo, with Codex only
+   - one CLIProxyAPI client profile and key per repo, with the review model (Codex) and the verify model (Claude Opus 5.5) only
    - the repo secrets and variables, through `gh`
 
 ### Licensing
@@ -513,6 +513,7 @@ trunkr is an open-source (Apache-2.0), advisory-only AI code reviewer. It treats
     - Findings from the two runs with the same finding key, or the same file and category within ±15 lines, are only **candidates** for being shared. The labellers confirm "same defect" for each, and each confirmed group is labelled once and counted once per snapshot in the pooled noise rate.
   - **Labels.** Every distinct finding from both tools is labelled real, not real or unsure, with the tool hidden and the order shuffled. Findings the two runs share are labelled once. "Unsure" counts as not real in the pass rule and is reported separately.
   - **Model labellers (decided by Dhruv on 2026-12-03).** Dhruv does not label. Two models from families other than the tools being compared answer the packet's questions instead: same defect, real / not real / unsure, and same as an earlier finding. Neither trunkr's review nor Codex code review grades itself, so no GPT or Codex-family model labels. The labellers are Claude Opus 5.5 and Gemini 4 Neon, each at high effort.
+    - That held for the gate's run, when trunkr ran the Codex engine. With Pi as the default, trunkr's verify pass is Opus 5.5, so a new gate run with the default engine would have Opus label findings it had already filtered. Choosing labellers for such a run is Dhruv's decision; until then, run the gate with `TRUNKR_ENGINE=codex`, or report each labeller alone as the bake-off did.
     - They see only what the packet shows Dhruv: each finding under its opaque id, in the packet's shuffled order, with the code around its lines at the PR's head. They are not told which tool wrote it. They are reached only through the local CLIProxyAPI endpoint, and their prompts, replies and answers stay in `~/.trunkr-gate/`.
     - The steps run in the page's order. The pair answers are combined before labelling, so both labellers label the same groups.
     - "Same defect" (a pair, or an earlier finding) counts only when both say yes. A label they disagree on counts as "unsure". The report gives their agreement rate for each step beside the result.
@@ -522,6 +523,7 @@ trunkr is an open-source (Apache-2.0), advisory-only AI code reviewer. It treats
   - **Blind check.** Per snapshot, each judge sees every arm's findings and Codex code review's, shuffled under opaque ids, plus Codex's findings on other commits of the PR that a match or an earlier question could name. It groups the findings by defect, labels each group real, not real or unsure, and names the findings on other commits that are the same defect. Those answers fill the gate's questions for each arm, and the gate's own scoring runs on them: a same-defect answer needs both judges, and a label they split on is unsure. The report gives the judges' agreement per step and each judge's numbers alone, since Opus is also arm A's verify model.
   - **Rubric.** Each judge rates every run's review 0 to 10 on Lakitu's five weighted measures. There is no list of later-fixed defects for this corpus, so coverage is against the defects the judge confirms. An arm's score averages its two runs (a failed run scores 0), then the judges, then the snapshots every judge rated.
   - **Default.** Pi becomes the default engine unless it is clearly worse than the native Codex engine on caught or noise. The bake-off reports the numbers; the switch is a separate change Dhruv approves.
+  - **Result (2026-12-04).** All three arms ran from one commit, with 5 failed or stopped runs of 540 counted as runs with no findings. Caught (both judges): A 0.54, B 0.43, C 0.46. Noise: A 0.20, B 0.23, C 0.24, almost all from Opus, since Astra labels nearly every finding real. Rubric: A 7.60, B 7.85, C 7.64. Wall time per run: A 348 s, B 380 s, C 411 s. Neither Pi arm is clearly worse, and each judge alone ranks the arms the same on caught. There were only 14 real Codex findings, so the gaps are 1 to 2 findings per run. Dhruv chose arm A as the default.
   - **Metrics** (deciding cohort, same snapshots for both tools):
     - caught = real Codex findings matched by trunkr ÷ real Codex findings, as the mean over the two runs
     - extra = real trunkr findings with no Codex match on that PR, as the mean over the two runs
@@ -549,7 +551,7 @@ trunkr is an open-source (Apache-2.0), advisory-only AI code reviewer. It treats
 - Blocking merges, approving, or requesting changes.
 - A hosted service, shared App, or any server that holds users' keys.
 - Chat Completions-only endpoints. That would need trunkr's own tool loop and sandbox, and is deferred.
-- Engines other than Codex in v1, except the Pi engine on trial behind `TRUNKR_TRY_PI=1` (#23), which becomes the default only after Dhruv has seen the bake-off's numbers.
+- Engines other than Pi and Codex in v1.
 - Pushing code or opening fix PRs. trunkr only reads and reports.
 - Jira or other ticket follow-ups.
 - Fuzzing. Swift mutation testing on Boat (Boat has no macOS runners).
@@ -586,6 +588,8 @@ trunkr is an open-source (Apache-2.0), advisory-only AI code reviewer. It treats
   - Labels: two model labellers in place of his blind labels (see "Model labellers").
   - Pi engine (#23): the scripted adversarial tests, which send every attack through the real Pi and the real bubblewrap, are the proof that a session can't read the key, reach the network or read denied paths. No live-model attack run is required: both providers' safety filters refuse one.
   - Pi engine bake-off: judged by Opus 5.5 high and Astra high, starting from Lakitu's calibrated bench. Pi becomes the default only after Dhruv has seen the numbers.
+- **Decisions settled** (Dhruv, 2026-12-04):
+  - Default engine: Pi with a Codex review and an Opus 5.5 verify (the bake-off's arm A), after he saw its numbers. Codex stays selectable.
 - **Facts this spec relies on**, each checked on 2026-12-01/02:
   - The PR object in a saved `PullRequestReviewEvent` shows the PR as it was later, not at the review: its head differs from the review's `commit_id` in 14 of the 15 saved Codex review events, and its base reached `main` only after the review in 5 of them. An unbroken chain of saved push events gives the review-time tip of `main` for 5 of the 15. Checked on 2026-12-02.
   - Codex CLI accepts only `wire_api = "responses"` (openai/codex#41816, discussion #7782).

@@ -4,7 +4,7 @@ import { dirname, resolve } from "node:path";
 import { displayName } from "./brand.ts";
 import type { ChangeSource } from "./change.ts";
 import { codexEngine } from "./codex-engine.ts";
-import { refusingEngine, savedReportEngine, type Engine } from "./engine.ts";
+import { engineChoice, refusingEngine, savedReportEngine, type Engine } from "./engine.ts";
 import { piEngine, piPath } from "./pi-engine.ts";
 import { githubForge } from "./forge.ts";
 import { localTree } from "./local-tree.ts";
@@ -22,10 +22,11 @@ replay reviews a past pull request as it was at --at (default: when --head was
 committed), reading GitHub with GITHUB_TOKEN and posting nothing. Both print the
 findings, write report.json and summary.md, and exit 0 once the review starts.
 
-The model is reached through TRUNKR_MODEL_URL (a Responses API endpoint),
-TRUNKR_MODEL and TRUNKR_MODEL_KEY, with Codex from TRUNKR_CODEX or PATH
-(installed by ci/install-codex.sh). TRUNKR_EFFORT and TRUNKR_VERIFY_EFFORT
-default to xhigh and medium.
+The model is reached through TRUNKR_MODEL_URL, TRUNKR_MODEL and TRUNKR_MODEL_KEY.
+The engine is Pi (installed by ci/install-pi.sh, or TRUNKR_PI), whose verify pass
+uses TRUNKR_VERIFY_MODEL (default claude-opus-5-5); TRUNKR_ENGINE=codex runs
+Codex from TRUNKR_CODEX or PATH (installed by ci/install-codex.sh) instead.
+TRUNKR_EFFORT and TRUNKR_VERIFY_EFFORT default to xhigh and medium.
 `;
 
 const deadlineMs = 55 * 60_000;
@@ -65,16 +66,15 @@ function parse(args: string[]): Command | null {
 
 const engineSettings = ["TRUNKR_MODEL_URL", "TRUNKR_MODEL", "TRUNKR_MODEL_KEY"] as const;
 
-/**
- * The engine the model settings name, or a refusal naming what is missing. Codex by default;
- * the Pi engine while it is unfinished, only with TRUNKR_TRY_PI=1.
- */
+/** The engine the model settings and TRUNKR_ENGINE name, or a refusal saying what is wrong with them. */
 async function engineFor(repo: string | null, runDir: string, env: Record<string, string | undefined>): Promise<Engine> {
   const missing = engineSettings.filter((name) => !env[name]);
   if (missing.length === engineSettings.length) {
     return refusingEngine(`no engine is configured: set ${engineSettings.join(", ")}, or pass --saved-report <dir>`);
   }
   if (missing.length > 0) return refusingEngine(`${missing.join(" and ")} ${missing.length === 1 ? "is" : "are"} not set`);
+  const choice = engineChoice(env);
+  if (choice.name === "refused") return refusingEngine(choice.reason);
   const codex = env.TRUNKR_CODEX || Bun.which("codex") || "codex";
   const shared = {
     runDir,
@@ -88,12 +88,12 @@ async function engineFor(repo: string | null, runDir: string, env: Record<string
     effort: env.TRUNKR_EFFORT || "xhigh",
     verifyEffort: env.TRUNKR_VERIFY_EFFORT || "medium",
   };
-  if (env.TRUNKR_TRY_PI !== "1") return codexEngine({ codex, ...shared });
+  if (choice.name === "codex") return codexEngine({ codex, ...shared });
   return piEngine({
     pi: piPath(env),
     // Codex's package bundles a bubblewrap, so a machine set up for Codex can run Pi's sandbox too.
     bwrap: env.TRUNKR_BWRAP || Bun.which("bwrap") || `${dirname(dirname(codex))}/codex-resources/bwrap`,
-    verifyModel: env.TRUNKR_VERIFY_MODEL || null,
+    verifyModel: choice.verifyModel,
     ...shared,
   });
 }

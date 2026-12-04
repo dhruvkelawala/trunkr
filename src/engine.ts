@@ -48,3 +48,20 @@ export function savedReportEngine(dir: string): Engine {
     verify: () => read("verdicts.json").text(),
   };
 }
+
+/** The verify model the Pi engine uses unless TRUNKR_VERIFY_MODEL names another: #23's bake-off chose it. */
+export const defaultVerifyModel = "claude-opus-5-5";
+
+export type EngineChoice = { name: "codex" } | { name: "pi"; verifyModel: string } | { name: "refused"; reason: string };
+
+/**
+ * The engine TRUNKR_ENGINE names: Pi by default, or Codex. Pi verifies with TRUNKR_VERIFY_MODEL,
+ * default Opus 5.5; Codex has one model, so a verify model set beside it is refused, not ignored.
+ */
+export function engineChoice(env: Record<string, string | undefined>): EngineChoice {
+  const name = env.TRUNKR_ENGINE || "pi";
+  if (name === "pi") return { name, verifyModel: env.TRUNKR_VERIFY_MODEL || defaultVerifyModel };
+  if (name !== "codex") return { name: "refused", reason: `TRUNKR_ENGINE is ${JSON.stringify(name)}; use pi or codex` };
+  if (env.TRUNKR_VERIFY_MODEL) return { name: "refused", reason: "TRUNKR_VERIFY_MODEL is set, but only the Pi engine honours it" };
+  return { name };
+}

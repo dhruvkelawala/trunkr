@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { mkdir, readdir } from "node:fs/promises";
-import { bwrapPath, modelEndpoint, piPath, piTimeout } from "./pi-support.ts";
-import { dummyKey, makeRepo, responsesEndpoint, run, tempDir, testEnv, trunkrHome } from "./support.ts";
+import { bwrapPath, modelEndpoint, piPath, piTimeout, submit, submitEmpty } from "./pi-support.ts";
+import { dummyKey, finding, makeRepo, report, responsesEndpoint, run, tempDir, testEnv, trunkrHome, verdicts } from "./support.ts";
 
 async function reviewWith(env: Record<string, string>) {
   const repo = await makeRepo();
@@ -37,6 +37,7 @@ describe("trunkr review's engine settings", () => {
         TRUNKR_MODEL_URL: endpoint.url,
         TRUNKR_MODEL: "gpt-6.2-sol",
         TRUNKR_MODEL_KEY: dummyKey,
+        TRUNKR_ENGINE: "codex",
         TRUNKR_CODEX: process.env.TRUNKR_CODEX ?? "",
       });
 
@@ -50,12 +51,12 @@ describe("trunkr review's engine settings", () => {
     }
   });
 
-  test("runs the Pi engine only with TRUNKR_TRY_PI=1, and keeps the key out of what it writes", async () => {
+  test("runs the Pi engine by default and Codex with TRUNKR_ENGINE=codex, and keeps the key out of what Pi writes", async () => {
     const endpoint = modelEndpoint(() => Response.json({ error: { message: `no quota left for ${dummyKey}` } }, { status: 429 }));
     try {
       const settings = { TRUNKR_MODEL_URL: endpoint.url, TRUNKR_MODEL: "gpt-6.2-sol", TRUNKR_MODEL_KEY: dummyKey, TRUNKR_PI: piPath, TRUNKR_BWRAP: bwrapPath };
-      const codex = await reviewWith({ ...settings, TRUNKR_CODEX: process.env.TRUNKR_CODEX ?? "" });
-      const pi = await reviewWith({ ...settings, TRUNKR_TRY_PI: "1" });
+      const pi = await reviewWith(settings);
+      const codex = await reviewWith({ ...settings, TRUNKR_ENGINE: "codex", TRUNKR_CODEX: process.env.TRUNKR_CODEX ?? "" });
 
       expect(codex.report.engine).toBe("codex");
       expect(pi.code).toBe(0);
@@ -67,6 +68,40 @@ describe("trunkr review's engine settings", () => {
       endpoint.stop();
     }
   }, piTimeout);
+
+  // #23's bake-off chose Pi with a Codex review and an Opus 5.5 verify.
+  test("verifies with Opus 5.5 on the Pi engine when TRUNKR_VERIFY_MODEL names no other model", async () => {
+    const endpoint = modelEndpoint((request) => {
+      const body = JSON.stringify(request.body);
+      if (body.includes("connectivity check")) return submitEmpty;
+      return body.includes('"verdicts"') ? submit(verdicts([{}])) : submit(report([finding()]));
+    });
+    try {
+      const { report: written } = await reviewWith({ TRUNKR_MODEL_URL: endpoint.url, TRUNKR_MODEL: "gpt-6.2-sol", TRUNKR_MODEL_KEY: dummyKey, TRUNKR_PI: piPath, TRUNKR_BWRAP: bwrapPath });
+
+      expect(written.status).toBe("complete");
+      const passes = endpoint.requests.filter((request) => !JSON.stringify(request.body).includes("connectivity check"));
+      const models = (verify: boolean) => [...new Set(passes.filter((request) => JSON.stringify(request.body).includes('"verdicts"') === verify).map((request) => request.body.model))];
+      expect(models(false)).toEqual(["gpt-6.2-sol"]);
+      expect(models(true)).toEqual(["claude-opus-5-5"]);
+    } finally {
+      endpoint.stop();
+    }
+  }, piTimeout);
+
+  const refusals: [string, Record<string, string>, string][] = [
+    ["an engine it doesn't have", { TRUNKR_ENGINE: "claude" }, 'TRUNKR_ENGINE is "claude"; use pi or codex'],
+    ["a verify model the Codex engine would ignore", { TRUNKR_ENGINE: "codex", TRUNKR_VERIFY_MODEL: "claude-opus-5-5" }, "TRUNKR_VERIFY_MODEL is set, but only the Pi engine honours it"],
+  ];
+  for (const [what, settings, reason] of refusals) {
+    test(`refuses ${what} and exits 0`, async () => {
+      const { code, stderr, report } = await reviewWith({ ...given, ...settings });
+
+      expect(code).toBe(0);
+      expect(stderr).toContain(`engine preflight refused: ${reason}`);
+      expect(report.status).toBe("failed");
+    });
+  }
 });
 
 // The sandbox denies the machine's shared temp folder whole, so the run directory it must keep readable lives elsewhere.
