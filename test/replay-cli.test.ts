@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { fakeGitHub, pastPullRequest } from "./fake-forge.ts";
+import { commitLink, fakeGitHub, pastPullRequest } from "./fake-forge.ts";
 import { makeRepo, run, savedReview, tempDir, testEnv, trunkrHome } from "./support.ts";
 
 const token = "ghp_cli0123456789abcdef";
@@ -8,6 +8,7 @@ const token = "ghp_cli0123456789abcdef";
 async function localGitHub() {
   const gitRoot = await tempDir();
   const remote = await pastPullRequest(`${gitRoot}/octo/app.git`);
+  const tip = commitLink(remote.laterBase, "2026-11-13T10:00:00Z", remote.base);
   const github = fakeGitHub({
     pull: {
       title: remote.pull.title,
@@ -17,6 +18,7 @@ async function localGitHub() {
       head: { sha: remote.pull.headRefOid },
     },
     edits: [remote.history.edits.map((edit) => ({ editedAt: edit.at, deletedAt: null, diff: edit.text }))],
+    branches: { "refs/heads/main": { oid: tip.oid, history: { nodes: [tip, commitLink(remote.base, "2026-11-10T10:00:00Z")] } } },
     timeline: [
       remote.history.renames.map((rename) => ({
         __typename: "RenamedTitleEvent",

@@ -6,7 +6,7 @@ import { git } from "../src/git.ts";
 import { Pipeline } from "../src/pipeline.ts";
 import { replay } from "../src/replay.ts";
 import { terminalSink } from "../src/terminal-sink.ts";
-import { fakeForge, fakeGitHub, pastPullRequest } from "./fake-forge.ts";
+import { commitLink, fakeForge, fakeGitHub, pastPullRequest } from "./fake-forge.ts";
 import { config, fakeClock, fakeEngine, recordingSink, report, run, tempDir, testEnv } from "./support.ts";
 
 describe("replay", () => {
@@ -93,6 +93,43 @@ describe("replay", () => {
     expect(await readdir(runDir)).toEqual([]);
   });
 
+  test("replay fetches the historical first parent by SHA without fetching the branch tip", async () => {
+    const remote = await pastPullRequest();
+    const cutoff = "2026-11-12T00:00:00Z";
+    await remote.sh(["checkout", "-q", "-b", "side", remote.base]);
+    const side = await remote.commit("side.txt", cutoff);
+    await remote.sh(["checkout", "-q", "-b", "historical", remote.base]);
+    const base = await remote.commit("main.txt", cutoff);
+    await remote.sh(["merge", "-q", "--no-ff", "-m", "merge side", "side"], "2026-11-13T00:00:00Z");
+    const tip = await remote.sh(["rev-parse", "HEAD"]);
+
+    const tipLink = commitLink(tip, "2026-11-13T00:00:00Z", base);
+    const baseLink = commitLink(base, cutoff, remote.base);
+    const github = fakeGitHub({
+      pull: { title: "Feature", body: null, created_at: remote.pull.createdAt, base: { ref: "historical", sha: tip }, head: { sha: remote.head } },
+      branches: { "refs/heads/historical": { oid: tip, history: { nodes: [tipLink, commitLink(side, cutoff, remote.base)] } } },
+      commits: { [base]: { oid: base, history: { nodes: [baseLink] } } },
+    });
+    const trace = `${await tempDir()}/packets`;
+    const forge = { ...githubForge({ fetch: github.fetch }), gitRemote: () => ({ url: remote.dir, env: { GIT_TRACE_PACKET: trace } }) };
+    const sink = recordingSink();
+    const result = await Pipeline.run(
+      replay({ forge, repo: "octo/app", pr: 7, head: remote.head, at: cutoff, runDir: await tempDir() }),
+      config(),
+      fakeEngine({ review: report([]) }),
+      sink,
+      fakeClock(),
+    );
+
+    expect(result.status).toBe("complete");
+    const gitBase = await remote.sh(["rev-list", "-1", "--first-parent", `--before=${cutoff}`, "historical"]);
+    expect(gitBase).toBe(base);
+    expect(sink.delivered[0]?.outcome.snapshot?.base.value).toBe(gitBase);
+    const packets = await Bun.file(trace).text();
+    const requested = [...packets.matchAll(/fetch> want ([a-f0-9]+)/g)].map((match) => match[1]);
+    expect(requested).toEqual([remote.head, base]);
+  });
+
   test("the GitHub token never reaches the store's config, a warning, report.json or summary.md", async () => {
     const token = "ghp_replay0123456789abcdef";
     const remote = await pastPullRequest();
@@ -167,7 +204,7 @@ describe("replay", () => {
     expect(pruned.prompt).not.toContain("as opened");
   });
 
-  test("the base follows the branch the PR targeted at the time, and falls back to a merge base when that branch is gone", async () => {
+  test("the base follows the branch the PR targeted at the time, with a merge-base fallback for missing or newer branches", async () => {
     const remote = await pastPullRequest();
     await remote.sh(["checkout", "-q", "-b", "develop", remote.base]);
     const developTip = await remote.commit("develop.txt", "2026-11-10T12:00:00Z");
@@ -200,6 +237,16 @@ describe("replay", () => {
       value: remote.base,
       provenance: "inferred",
       how: `merge-base: deleted-branch no longer exists, so the merge base of the head and the PR's current base ${remote.laterBase.slice(0, 12)}, computed at replay time`,
+    });
+
+    const newRoot = await remote.sh(["commit-tree", `${remote.laterBase}^{tree}`, "-m", "new history"], "2026-11-13T10:00:00Z");
+    await remote.sh(["branch", "new-history", newRoot]);
+    const tooNew = await baseOf({ ...remote.pull, baseRefName: "new-history" });
+    expect(tooNew.result.status).toBe("complete");
+    expect(tooNew.base).toEqual({
+      value: remote.base,
+      provenance: "inferred",
+      how: `merge-base: new-history has no commit at or before 2026-11-12T00:00:00.000Z, so the merge base of the head and the PR's current base ${remote.laterBase.slice(0, 12)}, computed at replay time`,
     });
   });
 

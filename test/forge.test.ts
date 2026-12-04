@@ -71,6 +71,18 @@ describe("the GitHub forge client", () => {
     expect(error).toBe("GitHub GraphQL error: API rate limit exceeded");
   });
 
+  test("distinguishes a missing branch from a branch with missing commit history", async () => {
+    const github = fakeGitHub({ branches: { "refs/heads/main": { oid: "b".repeat(40) } } });
+    const forge = githubForge({ fetch: github.fetch });
+
+    expect(await forge.commitHistory("octo/app", { ref: "deleted" })).toBe(null);
+    const error = await forge.commitHistory("octo/app", { ref: "main" }).then(
+      () => null,
+      (caught: Error) => caught.message,
+    );
+    expect(error).toContain("GitHub returned no commit history");
+  });
+
   test("refuses a repo name that isn't owner/name", async () => {
     const github = fakeGitHub({});
     const forge = githubForge({ token, fetch: github.fetch });

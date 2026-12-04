@@ -15,10 +15,18 @@ export type PullRequestHistory = { edits: Edit[]; renames: Rename[]; baseChanges
 /** Where git fetches a repo's commits from, and the environment that authenticates the fetch. */
 export type GitRemote = { url: string; env: Record<string, string> };
 
+export type CommitRevision = { ref: string } | { sha: string };
+export type CommitHistory = {
+  tip: string;
+  commits: { sha: string; committedAt: string; firstParent: string | null }[];
+};
+
 /** Reads from the hosting API. It has no method that writes. */
 export interface Forge {
   getPullRequest(repo: string, number: number, signal?: AbortSignal): Promise<PullRequest>;
   pullRequestHistory(repo: string, number: number, signal?: AbortSignal): Promise<PullRequestHistory>;
+  /** One batch of commit metadata from a branch or SHA. Null means the branch is missing. */
+  commitHistory(repo: string, revision: CommitRevision, signal?: AbortSignal): Promise<CommitHistory | null>;
   gitRemote(repo: string): GitRemote;
 }
 
@@ -44,6 +52,30 @@ const TIMELINE = `query($owner: String!, $name: String!, $number: Int!, $cursor:
   } }
 }`;
 
+const HISTORY_FIELDS = `fragment CommitBatch on Commit {
+  oid
+  history(first: 100) {
+    nodes { oid committedDate parents(first: 1) { nodes { oid } } }
+  }
+}`;
+
+const BRANCH_HISTORY = `query($owner: String!, $name: String!, $ref: String!) {
+  repository(owner: $owner, name: $name) {
+    ref(qualifiedName: $ref) { target { ... on Commit { ...CommitBatch } } }
+  }
+}
+${HISTORY_FIELDS}`;
+
+const COMMIT_HISTORY = `query($owner: String!, $name: String!, $sha: GitObjectID!) {
+  repository(owner: $owner, name: $name) {
+    object(oid: $sha) { ... on Commit { ...CommitBatch } }
+  }
+}
+${HISTORY_FIELDS}`;
+
+type CommitLink = { oid: string; committedDate: string; parents: { nodes: { oid: string }[] } };
+type CommitBatch = { oid: string; history: { nodes: CommitLink[] } };
+type CommitLookup = { repository: { ref?: { target: CommitBatch } | null; object?: CommitBatch | null } | null };
 type Page<T> = { pageInfo: { hasNextPage: boolean; endCursor: string | null }; nodes: T[] };
 type EditNode = { editedAt: string; deletedAt: string | null; diff: string | null };
 type TimelineNode =
@@ -103,21 +135,26 @@ export function githubForge({
     return response.json();
   }
 
+  async function graph<T>(document: string, variables: object, signal?: AbortSignal): Promise<T | undefined> {
+    const result = (await read("/graphql", signal, { document, variables })) as {
+      data?: T;
+      errors?: { message: string }[];
+    };
+    if (result.errors?.length) throw new Error(`GitHub GraphQL error: ${result.errors.map((e) => e.message).join("; ")}`);
+    return result.data;
+  }
+
   async function pages<T>(repo: string, number: number, document: string, field: string, signal?: AbortSignal): Promise<T[]> {
     const { owner, name } = splitRepo(repo);
     const nodes: T[] = [];
-    let cursor: string | null = null;
+    const variables = { owner, name, number, cursor: null as string | null };
     for (;;) {
-      const result = (await read("/graphql", signal, { document, variables: { owner, name, number, cursor } })) as {
-        data?: { repository?: { pullRequest?: Record<string, Page<T>> } };
-        errors?: { message: string }[];
-      };
-      if (result.errors?.length) throw new Error(`GitHub GraphQL error: ${result.errors.map((e) => e.message).join("; ")}`);
-      const page = result.data?.repository?.pullRequest?.[field];
+      const result = await graph<{ repository?: { pullRequest?: Record<string, Page<T>> } }>(document, variables, signal);
+      const page = result?.repository?.pullRequest?.[field];
       if (!page) throw new Error(`GitHub returned no ${field} for ${repo}#${number}`);
       nodes.push(...page.nodes);
       if (!page.pageInfo.hasNextPage) return nodes;
-      cursor = page.pageInfo.endCursor;
+      variables.cursor = page.pageInfo.endCursor;
     }
   }
 
@@ -152,6 +189,24 @@ export function githubForge({
         baseChanges: timeline.flatMap((event) =>
           event.__typename === "BaseRefChangedEvent" ? [{ at: event.createdAt, before: event.previousRefName, after: event.currentRefName }] : [],
         ),
+      };
+    },
+
+    async commitHistory(repo, revision, signal) {
+      const { owner, name } = splitRepo(repo);
+      const branch = "ref" in revision;
+      const result = branch
+        ? await graph<CommitLookup>(BRANCH_HISTORY, { owner, name, ref: `refs/heads/${revision.ref}` }, signal)
+        : await graph<CommitLookup>(COMMIT_HISTORY, { owner, name, sha: revision.sha }, signal);
+      const lookup = result?.repository;
+      if (branch && lookup?.ref === null) return null;
+      const batch = branch ? lookup?.ref?.target : lookup?.object;
+      if (!batch?.history) throw new Error(`GitHub returned no commit history for ${repo} at ${branch ? revision.ref : revision.sha}`);
+      return {
+        tip: batch.oid,
+        commits: batch.history.nodes.map(({ oid, committedDate, parents }) => ({
+          sha: oid, committedAt: committedDate, firstParent: parents.nodes[0]?.oid ?? null,
+        })),
       };
     },
 

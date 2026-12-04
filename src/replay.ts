@@ -1,6 +1,6 @@
 import { mkdir, rm } from "node:fs/promises";
 import { StopReview, type Change, type ChangeSource, type Snapshot, type Sourced, type SourcedValue } from "./change.ts";
-import type { Edit, Forge, PullRequest, PullRequestHistory, Rename } from "./forge.ts";
+import type { CommitRevision, Edit, Forge, PullRequest, PullRequestHistory, Rename } from "./forge.ts";
 import { changedPaths, git } from "./git.ts";
 
 export type ReplayOptions = {
@@ -17,6 +17,7 @@ export type ReplayOptions = {
 };
 
 const commitId = /^[0-9a-f]{40}([0-9a-f]{24})?$/;
+type BranchAtTime = { status: "found"; sha: string } | { status: "missing" | "too-new" };
 
 /** Why these replay inputs can't be used, or null when they can. */
 export function replayInputError({ head, at, base }: { head?: string | undefined; at?: string | undefined; base?: string | undefined }): string | null {
@@ -108,23 +109,57 @@ export function replay(options: ReplayOptions): ChangeSource {
     }
   }
 
+  async function fetchBase(sha: string): Promise<void> {
+    try {
+      await fetchHistory([`+${sha}:refs/trunkr/base`]);
+    } catch (error) {
+      throw new Error(`base ${sha} could not be fetched from ${repo}: ${(error as Error).message}`);
+    }
+  }
+
+  async function branchAtTime(ref: string, at: string): Promise<BranchAtTime> {
+    const history = (revision: CommitRevision) => {
+      stillWanted();
+      return forge.commitHistory(repo, revision, signal);
+    };
+    const branch = await history({ ref });
+    if (!branch) return { status: "missing" };
+
+    let commits = new Map(branch.commits.map((commit) => [commit.sha, commit]));
+    const visited = new Set<string>();
+    const cutoff = time(at);
+    let sha: string | null = branch.tip;
+    while (sha !== null) {
+      if (visited.has(sha)) throw new Error(`a first-parent cycle was returned for ${repo} at ${sha}`);
+      let commit = commits.get(sha);
+      if (!commit) {
+        const next = await history({ sha });
+        commits = new Map(next?.commits.map((entry) => [entry.sha, entry]));
+        commit = commits.get(sha);
+        if (!commit) throw new Error(`no commit metadata was returned for ${repo} at ${sha}`);
+      }
+      const committed = time(commit.committedAt);
+      if (!Number.isFinite(committed)) throw new Error(`no commit date was returned for ${repo} at ${sha}`);
+      if (committed <= cutoff) return { status: "found", sha };
+      visited.add(sha);
+      sha = commit.firstParent;
+    }
+    return { status: "too-new" };
+  }
+
   async function inferBase(pull: PullRequest, history: PullRequestHistory, head: string, at: string): Promise<SourcedValue<string>> {
     const ref = valueAt(history.baseChanges, at, pull.baseRefName);
-    let why = `${ref} no longer exists`;
-    try {
-      await fetchHistory([`+refs/heads/${ref}:refs/trunkr/branch`]);
-      const tip = await inHistory(["rev-list", "-1", "--first-parent", `--before=${at}`, "refs/trunkr/branch"]);
-      if (tip) {
-        return {
-          value: tip,
-          provenance: "inferred",
-          how: `branch-at-time: the last first-parent commit on ${ref} committed at or before ${at}`,
-        };
-      }
-      why = `${ref} has no commit at or before ${at}`;
-    } catch (error) {
-      if (!/couldn't find remote ref/i.test((error as Error).message)) throw error;
+    const historical = await branchAtTime(ref, at);
+    if (historical.status === "found") {
+      if (!commitId.test(historical.sha)) throw new Error(`the historical base of ${ref} is not a full commit id`);
+      await fetchBase(historical.sha);
+      return {
+        value: historical.sha,
+        provenance: "inferred",
+        how: `branch-at-time: the last first-parent commit on ${ref} committed at or before ${at}`,
+      };
     }
+    const why = historical.status === "missing" ? `${ref} no longer exists` : `${ref} has no commit at or before ${at}`;
     try {
       await fetchHistory([`+${pull.baseRefOid}:refs/trunkr/current-base`]);
       const mergeBase = await inHistory(["merge-base", head, "refs/trunkr/current-base"]);
@@ -164,11 +199,7 @@ export function replay(options: ReplayOptions): ChangeSource {
 
     let base: SourcedValue<string>;
     if (options.base !== undefined) {
-      try {
-        await fetchHistory([`+${options.base}:refs/trunkr/base`]);
-      } catch (error) {
-        throw new Error(`base ${options.base} could not be fetched from ${repo}: ${(error as Error).message}`);
-      }
+      await fetchBase(options.base);
       base = { value: options.base, provenance: "exact", how: "--base" };
     } else {
       base = await inferBase(pull, history, head, when);

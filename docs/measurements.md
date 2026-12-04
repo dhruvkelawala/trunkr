@@ -27,3 +27,16 @@ The same replay source that the CLI calls fetched the head into a fresh bare sto
 The full fetch brought in 64 commits beyond the head's history. The frozen replay store needed one of them. The other 63 were outside the historical base's history. This count follows Git ancestry, so it includes any older commits merged after the cutoff.
 
 The two fetches differed by 6.73 s, or 94.8% of the full fetch time, on this one sample. The historical fetch started with the base SHA already known. An end-to-end comparison also needs to time finding that SHA.
+
+### Replay after #29
+
+Measured again on omatron with the same sample and tools. Both versions ran the replay source through the read-only GitHub guard. The revised replay started with a copy of the original replay's head-only store, which held 3,381 objects and 77,202,398 compressed object bytes. Both replays selected the same base SHA.
+
+| Base resolution after the head fetch | Base lookup | Git fetch | Combined | Git objects added | Compressed object bytes added |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Fetch full branch, then walk Git first parents locally | 0.006 s | 7.941 s | 7.947 s | 2,044 | 188,432,124 |
+| Walk first-parent metadata through GitHub GraphQL, then fetch by SHA | 0.607 s | 0.402 s | 1.009 s | 7 | 6,548 |
+
+Base resolution took 6.94 s less (87.3%) on this sample. The combined times exclude PR reads, the head fetch, and preparation of the review's Git store. The revised lookup used one GraphQL request.
+
+A separate check kept the same pinned head and set the cutoff to one second before the oldest of the 98 PRs was merged. The first-parent lookup took 1.45 s across three GraphQL requests.
