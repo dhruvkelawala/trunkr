@@ -90,6 +90,7 @@ function messagesTurn(turn: Exclude<Turn, Response>, n: number): Response {
 export function modelEndpoint(reply: (request: ModelRequest, n: number) => Turn = () => submitEmpty) {
   const requests: ModelRequest[] = [];
   const server = Bun.serve({
+    hostname: "127.0.0.1",
     port: 0,
     async fetch(incoming) {
       const path = new URL(incoming.url).pathname;

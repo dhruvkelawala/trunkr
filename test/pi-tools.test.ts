@@ -1,6 +1,6 @@
 // The Pi engine's read, ls, grep and find tools, which Pi would otherwise run inside its own
 // process, the one holding the model key. Each path trick below got past the path check in
-// Lakitu's port (#23). Needs the pinned Pi, bubblewrap and unprivileged user namespaces.
+// Lakitu's port (#23). Needs the pinned Pi and bubblewrap on Linux or Seatbelt on macOS.
 import { describe, expect, test } from "bun:test";
 import { mkdir, realpath, symlink, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
@@ -42,6 +42,7 @@ describe("the read, ls, grep and find tools of a Pi review", () => {
       "../outside.txt",
       outside,
       ".env",
+      ".ENV",
       "env-link.txt",
       ".git/HEAD",
       runDir,

@@ -1,11 +1,11 @@
 // The Pi engine: each pass is one fresh Pi session in RPC mode, run under Bun, against the
 // endpoint's Responses API (GPT models) or Anthropic Messages (Claude models). Pi has no sandbox
 // of its own, so trunkr's extension owns every tool the model can call.
-import { spawn } from "node:child_process";
 import { dirname } from "node:path";
 import type { Change } from "./change.ts";
 import type { Engine, PassUsage, Preflight } from "./engine.ts";
 import { refusedSubmissions, runPi, type PiLaunchOptions } from "./pi-launch.ts";
+import { sandboxProblem } from "./pi/sandbox.ts";
 import { parseReport, reportSchema } from "./report.ts";
 
 /** The Pi release trunkr is tested with, as ci/install-pi.sh pins it. */
@@ -69,19 +69,6 @@ export async function piVersion(pi: string): Promise<string | null> {
   }
 }
 
-/** Why `bwrap` can't start the sandbox the session's commands run in, or null when it can. */
-function bwrapProblem(bwrap: string): Promise<string | null> {
-  return new Promise((resolve) => {
-    const args = ["--unshare-all", "--die-with-parent", "--new-session", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--", "/bin/true"];
-    const child = spawn(bwrap, args, { cwd: "/", env: {}, stdio: ["pipe", "pipe", "pipe"] });
-    let stderr = "";
-    child.stdin.end("");
-    child.stderr.on("data", (chunk) => (stderr += chunk));
-    child.on("error", (error) => resolve(`bubblewrap at ${bwrap} can't start a sandbox: ${error.message}`));
-    child.on("close", (code) => resolve(code === 0 ? null : `bubblewrap at ${bwrap} can't start a sandbox: ${lastLines(stderr) || `exit ${code}`}`));
-  });
-}
-
 export function piEngine(options: PiEngineOptions): Engine {
   const usage: PassUsage[] = [];
   const verifyModel = options.verifyModel ?? options.model;
@@ -124,7 +111,7 @@ export function piEngine(options: PiEngineOptions): Engine {
       const version = await piVersion(options.pi);
       if (version === null) return { ok: false, reason: `Pi was not found at ${options.pi} (install it with ci/install-pi.sh)` };
       if (version !== pinnedPi) return { ok: false, reason: `${options.pi} is Pi ${version}, and trunkr needs the pinned ${pinnedPi} (install it with ci/install-pi.sh)` };
-      const sandbox = await bwrapProblem(options.bwrap);
+      const sandbox = await sandboxProblem(options.bwrap);
       if (sandbox) return { ok: false, reason: sandbox };
       for (const model of new Set([options.model, verifyModel])) {
         const result = await probe(model, signal);

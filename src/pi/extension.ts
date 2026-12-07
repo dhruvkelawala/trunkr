@@ -4,7 +4,7 @@
 // Pi has no sandbox of its own, and its process holds the model key. So `read` and `ls`, which
 // run in that process, take only paths whose real path is in the checkout and not hidden,
 // checked when Pi accepts the call and again just before they read; `grep`, `find` and `bash`
-// run in bubblewrap, `bash` after the restricted shell check passes. Its settings come from the
+// run in the OS sandbox after the restricted shell check for bash. Its settings come from the
 // JSON file named by TRUNKR_PI_CONFIG, written by the engine.
 import { closeSync, constants, fstatSync, openSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { relative } from "node:path";

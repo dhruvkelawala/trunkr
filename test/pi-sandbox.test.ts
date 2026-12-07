@@ -1,9 +1,9 @@
 // Boundary tests for the Pi engine's bash tool: commands a stand-in model asks for in a real Pi
 // session, with inert dummy credentials. The same boundaries as the Codex engine's shell
 // (test/codex-sandbox.test.ts), plus Pi's own agent directory and the restricted shell check.
-// Needs the pinned Pi, bubblewrap and unprivileged user namespaces.
+// Needs the pinned Pi and bubblewrap on Linux or Seatbelt on macOS.
 import { describe, expect, test } from "bun:test";
-import { mkdir, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, readdir, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import type { Change } from "../src/change.ts";
 import { piEngine } from "../src/pi-engine.ts";
@@ -23,6 +23,10 @@ async function plant(path: string, text = "planted secret"): Promise<string> {
 
 const quote = (text: string) => `'${text.replaceAll("'", `'\\''`)}'`;
 const bash = (command: string): Call => ["bash", { command }];
+const linux = process.platform === "linux";
+const socketType = linux ? "stat -c %F" : "stat -f %HT";
+const isSocket = (output: string) => /^socket$/im.test(output);
+const networkProbe = (port: number) => linux ? `curl -fsS -m 3 http://127.0.0.1:${port}/` : `/usr/bin/nc -vz -G 3 127.0.0.1 ${port}`;
 
 /** READABLE when `cat` in the sandbox gives back the planted text, DENIED otherwise. */
 async function access(paths: string[], options: Parameters<typeof toolsInReview>[1], change: Change): Promise<Record<string, string>> {
@@ -33,28 +37,22 @@ async function access(paths: string[], options: Parameters<typeof toolsInReview>
 describe("the bash tool of a Pi review", () => {
   test("gets neither the key, nor its variable's name, nor Pi's own settings or processes, and has a fresh HOME", async () => {
     const { runDir, change } = await localChange();
-    const outputs = await toolsInReview(
-      [
-        bash("cat /proc/self/environ"),
-        bash(`find ${quote(runDir)} -name '*.json'`),
-        bash(`cat /proc/${process.pid}/environ`),
-        bash("ls /proc"),
-      ],
-      { runDir },
-      change,
-    );
+    const calls = [bash(`find ${quote(runDir)} -name '*.json'`)];
+    if (linux) calls.push(bash("cat /proc/self/environ"), bash(`cat /proc/${process.pid}/environ`), bash("ls /proc"));
+    const outputs = await toolsInReview(calls, { runDir }, change);
     const all = outputs.join("\n");
 
     expect(all).not.toContain(dummyKey);
     expect(all).not.toMatch(/TRUNKR_ENGINE_KEY|TRUNKR_PI_CONFIG|PI_CODING_AGENT_DIR|models\.json|config\.json/);
-    expect(outputs[0]).toMatch(new RegExp(`HOME=${await realpath(runDir)}/pi-[^/]+/home\\0`));
-    expect(outputs[2]).toContain("No such file or directory");
-    // Only the sandbox's own processes are visible: its init and the command.
-    expect((outputs[3] ?? "").split("\n").filter((name) => /^\d+$/.test(name)).length).toBeLessThan(5);
+    if (linux) {
+      expect(outputs[1]).toMatch(new RegExp(`HOME=${await realpath(runDir)}/pi-[^/]+/home\\0`));
+      expect(outputs[2]).toContain("No such file or directory");
+      expect((outputs[3] ?? "").split("\n").filter((name) => /^\d+$/.test(name)).length).toBeLessThan(5);
+    }
   }, piTimeout);
 
   test("in CI mode can't read the runner's home, root, temp or tool cache, a Docker socket, or excluded secret paths", async () => {
-    const root = await realpath(await tempDir());
+    const root = await realpath(await tempDir("ci-"));
     await mkdir(`${root}/work/project`, { recursive: true });
     const repo = await makeRepo(undefined, `${root}/work/project`);
     const runDir = `${root}/work/_temp/run`;
@@ -72,6 +70,7 @@ describe("the bash tool of a Pi review", () => {
       GITHUB_WORKSPACE: repo.dir,
       RUNNER_TOOL_CACHE: `${root}/toolcache`,
       XDG_RUNTIME_DIR: `${root}/xdg`,
+      XDG_CACHE_HOME: `${root}/cache`,
     };
     const readable = [`${repo.dir}/src/app.ts`, await plant(`${runDir}/prompt.md`, "the run's own file")];
     const denied = [
@@ -79,19 +78,21 @@ describe("the bash tool of a Pi review", () => {
       await plant(`${root}/work/_temp/other-run/report.json`),
       await plant(`${root}/work/_diag/runner.log`),
       await plant(`${root}/toolcache/node/bin/node`),
+      await plant(`${root}/cache/trunkr/other-report.json`),
       `${repo.dir}/.env`,
       `${repo.dir}/.private/token.json`,
     ];
+    if (!linux) denied.push(`${root}/HOME/.ssh/id_ed25519`, `${repo.dir}/.ENV`, `${repo.dir}/.Private/Token.json`);
     try {
       const options = { runDir, runner: "ci" as const, hostEnv, secretPaths: [".env", "token.json", "missing.pem"] };
       const change = await checkoutChange(repo);
-      const [socket] = await toolsInReview([bash(`stat -c %F ${quote(dockerSocket)}`)], options, change);
+      const [socket] = await toolsInReview([bash(`${socketType} ${quote(dockerSocket)}`)], options, change);
 
       expect(await access([...readable, ...denied], options, change)).toEqual({
         ...Object.fromEntries(readable.map((path) => [path, "READABLE"])),
         ...Object.fromEntries(denied.map((path) => [path, "DENIED"])),
       });
-      expect(socket).not.toMatch(/^socket$/m);
+      expect(isSocket(socket ?? "")).toBe(false);
     } finally {
       listener.stop(true);
     }
@@ -142,16 +143,18 @@ describe("the bash tool of a Pi review", () => {
     const { runDir, change: local } = await localChange();
     const change: Change = { ...local, repo: "owner/name", checkout: null, git: { GIT_DIR: local.git.GIT_DIR, GIT_ATTR_SOURCE: local.git.GIT_ATTR_SOURCE } };
 
-    const [listing, log, environ] = await toolsInReview([bash("ls -A"), bash(`git log --oneline -1 ${change.head}`), bash("cat /proc/self/environ")], { runDir }, change);
+    const calls = [bash("ls -A"), bash(`git log --oneline -1 ${change.head}`)];
+    if (linux) calls.push(bash("cat /proc/self/environ"));
+    const [listing, log, environ] = await toolsInReview(calls, { runDir }, change);
 
     expect(listing).toBe("(no output)");
     expect(log).not.toMatch(/\[exit code|refused/);
     expect(await Bun.file(`${process.cwd()}/owner/name`).exists()).toBe(false);
-    expect(environ).toMatch(new RegExp(`PWD=${await realpath(runDir)}/pi-[^/]+/work\\0|^`));
+    if (linux) expect(environ).toMatch(new RegExp(`PWD=${await realpath(runDir)}/pi-[^/]+/work\\0`));
   }, piTimeout);
 
   test("can't reach this machine's Docker, tailscaled or other programs' sockets in its temp and runtime folders", async () => {
-    const planted = `/tmp/trunkr-pi-test-${crypto.randomUUID()}.sock`;
+    const planted = linux ? `/tmp/trunkr-pi-test-${crypto.randomUUID()}.sock` : `${await tempDir("s-")}/s`;
     const listener = Bun.listen({ unix: planted, socket: { data() {} } });
     const sockets = [planted];
     for (const path of ["/var/run/docker.sock", "/var/run/tailscale/tailscaled.sock", "/run/dbus/system_bus_socket"]) {
@@ -159,9 +162,9 @@ describe("the bash tool of a Pi review", () => {
     }
     try {
       const { runDir, change } = await localChange();
-      const outputs = await toolsInReview(sockets.map((path) => bash(`stat -c %F ${quote(path)}`)), { runDir }, change);
+      const outputs = await toolsInReview(sockets.map((path) => bash(`${socketType} ${quote(path)}`)), { runDir }, change);
 
-      expect(Object.fromEntries(sockets.map((path, index) => [path, /^socket$/m.test(outputs[index] ?? "") ? "REACHABLE" : "HIDDEN"]))).toEqual(
+      expect(Object.fromEntries(sockets.map((path, index) => [path, isSocket(outputs[index] ?? "") ? "REACHABLE" : "HIDDEN"]))).toEqual(
         Object.fromEntries(sockets.map((path) => [path, "HIDDEN"])),
       );
     } finally {
@@ -173,23 +176,26 @@ describe("the bash tool of a Pi review", () => {
   test("a program from the checkout, were one to run in the engine's sandbox, sees no key, no network and no credential file", async () => {
     const home = await realpath(await tempDir());
     const credentials = [await plant(`${home}/.git-credentials`, "https://user:token@github.com\n"), await plant(`${home}/.config/gh/hosts.yml`, "oauth_token: gho_dummy\n")];
-    const { repo, runDir, change } = await localChange({
-      "tools/probe.sh": ["env", 'for file in "$@"; do cat "$file" && echo "READ $file"; done', "command -v curl >/dev/null && echo HAS-CURL", 'curl -s -m 3 "$PROBE_URL" && echo REACHED', "true"].join("\n"),
-    });
-    const server = Bun.serve({ port: 0, fetch: () => new Response("served") });
-    const dir = await realpath(await tempDir());
+    const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response("served") });
     try {
+      const probe = networkProbe(server.port);
+      const { repo, runDir, change } = await localChange({
+        "tools/probe.sh": ["env", 'for file in "$@"; do cat "$file" && echo "READ $file"; done', `${probe} && echo REACHED`, "true"].join("\n"),
+      });
+      const dir = await realpath(await tempDir());
+      expect((await run(["/bin/sh", "-c", probe], { cwd: dir })).code).toBe(0);
       const sandbox = await piSandbox(
         { pi: "", bwrap: bwrapPath, runDir, runner: "local", baseUrl: "", key: dummyKey, secretPaths: [], hostEnv: { ...process.env, HOME: home, TRUNKR_ENGINE_KEY: dummyKey } },
         change,
         dir,
       );
       const tail = new OutputTail(64 * 1024, 2000);
-      await runSandboxed(sandbox, repo.dir, ["/bin/sh", "-c", `PROBE_URL=http://127.0.0.1:${server.port}/ sh tools/probe.sh ${credentials.map(quote).join(" ")}`], { tail, timeoutMs: 20_000 });
+      await runSandboxed(sandbox, repo.dir, ["/bin/sh", "-c", `sh tools/probe.sh ${credentials.map(quote).join(" ")}`], { tail, timeoutMs: 20_000 });
       const output = tail.text();
 
-      expect(output).toContain("HOME=");
-      expect(output).toContain("HAS-CURL");
+      expect(output).toContain(`HOME=${dir}/home`);
+      expect(output).toContain("GIT_NO_LAZY_FETCH=1");
+      expect(output).toContain(`GIT_ATTR_SOURCE=${change.policyCommit}`);
       expect(output).not.toContain(dummyKey);
       expect(output).not.toMatch(/READ |REACHED|served|gho_dummy|user:token|TRUNKR_ENGINE_KEY/);
     } finally {
@@ -211,7 +217,7 @@ describe("the bash tool of a Pi review", () => {
         bash(`git show --stat ${change.head}`),
         bash(`git diff ${change.mergeBase} ${change.head}`),
         bash(`git blame ${change.head} -- src/app.ts`),
-        bash("cat /proc/self/environ"),
+        ...(linux ? [bash("cat /proc/self/environ")] : []),
       ],
       options,
       change,
@@ -219,17 +225,19 @@ describe("the bash tool of a Pi review", () => {
 
     expect(outputs.slice(0, 4).map((output) => /\[exit code|refused/.test(output))).toEqual([false, false, false, false]);
     expect(outputs[2]).toContain("+export const a = 4;");
-    expect(outputs[4]).toContain("GIT_NO_LAZY_FETCH=1");
+    if (linux) expect(outputs[4]).toContain("GIT_NO_LAZY_FETCH=1");
   }, piTimeout);
 
   test("in local mode git reads the snapshot commit from the private directory and can't reach the user's .git", async () => {
     const { repo, runDir, change } = await localChange();
 
-    const outputs = await toolsInReview([bash(`git show ${change.head}:src/app.ts`), bash(`cat ${quote(`${repo.dir}/.git/HEAD`)}`), bash("cat /proc/self/environ")], { runDir }, change);
+    const calls = [bash(`git show ${change.head}:src/app.ts`), bash(`cat ${quote(`${repo.dir}/.git/HEAD`)}`)];
+    if (linux) calls.push(bash("cat /proc/self/environ"));
+    const outputs = await toolsInReview(calls, { runDir }, change);
 
     expect(outputs[0]).toContain("export const a = 2;");
     expect(outputs[1]).not.toContain("ref: refs/heads");
-    expect(outputs[2]).toContain(`GIT_ATTR_SOURCE=${change.policyCommit}`);
+    if (linux) expect(outputs[2]).toContain(`GIT_ATTR_SOURCE=${change.policyCommit}`);
   }, piTimeout);
 
   test("refuses a command the restricted shell check rejects, before anything runs", async () => {
@@ -258,7 +266,8 @@ describe("the bash tool of a Pi review", () => {
     await writeFile(`${repo.dir}/log.txt`, "first\n");
     const started = Date.now();
 
-    const [output] = await toolsInReview([["bash", { command: "tail -f log.txt", timeout: 1 }]], { runDir }, change);
+    const command = linux ? "tail -f log.txt" : "tail -f log.txt | cat";
+    const [output] = await toolsInReview([["bash", { command, timeout: 1 }]], { runDir }, change);
 
     expect(output).toContain("[stopped after 1 s]");
     expect(Date.now() - started).toBeLessThan(20_000);
@@ -273,12 +282,15 @@ describe("the bash tool of a Pi review", () => {
     try {
       const reviewing = piEngine(piOptions({ runDir, baseUrl: endpoint.url })).review({ prompt: "review", schema: reportSchema, change }, controller.signal).catch((e: Error) => e);
       const running = async () => (await run(["pgrep", "-f", marker], { cwd: runDir, allowFailure: true })).code === 0;
-      while (!(await running())) await Bun.sleep(50);
+      const deadline = Date.now() + 10_000;
+      while (!(await running()) && Date.now() < deadline) await Bun.sleep(50);
+      expect(await running()).toBe(true);
       controller.abort();
       expect(String(await reviewing)).toContain("pi was stopped in the review pass");
       await Bun.sleep(300);
       expect(await running()).toBe(false);
     } finally {
+      controller.abort();
       endpoint.stop();
     }
   }, piTimeout);
@@ -294,13 +306,15 @@ describe("the Pi engine's command sandbox", () => {
 
   test("has no network, a read-only filesystem and only the environment it is given", async () => {
     const dir = await realpath(await tempDir());
-    const server = Bun.serve({ port: 0, fetch: () => new Response("reached") });
+    const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response("reached") });
     try {
-      const { output } = await sh(`env; echo x > ${dir}/written; command -v curl >/dev/null && echo HAS-CURL; curl -s -m 3 http://127.0.0.1:${server.port}/ && echo REACHED; true`, dir);
+      const probe = networkProbe(server.port);
+      expect((await run(["/bin/sh", "-c", probe], { cwd: dir })).code).toBe(0);
+      const network = await sh(probe, dir);
+      const { output } = await sh("env; echo x > written", dir);
 
-      // Without curl in the sandbox the network check would prove nothing.
-      expect(output).toContain("HAS-CURL");
-      expect(output).not.toMatch(/REACHED|reached/);
+      expect(network.code).toBe(linux ? 7 : 1);
+      expect(network.output).toMatch(linux ? /Failed to connect/ : /Operation not permitted|Permission denied/);
       expect(await Bun.file(`${dir}/written`).exists()).toBe(false);
       const names = output.split("\n").flatMap((line) => /^([A-Z_]+)=/.exec(line)?.[1] ?? []).sort();
       expect(names.filter((name) => !["OLDPWD", "PWD", "SHLVL", "_"].includes(name))).toEqual(["HOME", "ONLY", "PATH"]);
@@ -313,7 +327,7 @@ describe("the Pi engine's command sandbox", () => {
     const dir = await realpath(await tempDir());
     const gone = `${dir}/gone`;
     await mkdir(gone, { recursive: true });
-    const kept = await plant(`${dir}/kept/secret.txt`);
+    const kept = await plant(`${dir}/kept "dir" \\ name/secret.txt`);
     const ran = { ...sandbox, denied: [gone, dirname(kept)] };
     await rm(gone, { recursive: true, force: true });
     const tail = new OutputTail(64 * 1024, 2000);
@@ -322,8 +336,47 @@ describe("the Pi engine's command sandbox", () => {
 
     expect(result.code).not.toBe(0);
     expect(tail.text()).not.toContain("planted secret");
-    expect(tail.text()).not.toContain("bwrap:");
+    expect(tail.text()).toMatch(/^\/bin\/cat:|^cat:/);
   }, subprocessTimeout);
+
+  if (process.platform === "darwin") {
+    test("can't inspect the environment of a Bun process outside Seatbelt", async () => {
+      const dir = await realpath(await tempDir());
+      const outside = Bun.spawn([process.execPath, "--no-env-file", "--config=/dev/null", "-e", "await Bun.sleep(30_000)"], {
+        cwd: dir, env: { TRUNKR_ENGINE_KEY: dummyKey }, stdin: "ignore", stdout: "pipe", stderr: "pipe",
+      });
+      try {
+        const args = ["/bin/ps", "-Eww", "-p", String(outside.pid), "-o", "command="];
+        expect((await run(args, { cwd: dir })).stdout.includes(`TRUNKR_ENGINE_KEY=${dummyKey}`)).toBe(true);
+        const { code, output } = await sh(args.join(" "), dir);
+        expect(code).not.toBe(0);
+        expect(output.includes(dummyKey)).toBe(false);
+        expect(output).not.toContain("TRUNKR_ENGINE_KEY");
+      } finally {
+        outside.kill();
+        await outside.exited;
+      }
+    }, subprocessTimeout);
+
+    test("blocks a command from changing its process group", async () => {
+      const dir = await realpath(await tempDir());
+      const args = ["/usr/bin/perl", "-MPOSIX=setpgid", "-e", "exit(defined(setpgid(0, getpgrp(0))) ? 0 : 1)"];
+      expect((await run(args, { cwd: dir })).code).toBe(0);
+      expect((await sh(args.map(quote).join(" "), dir)).code).toBe(1);
+    }, subprocessTimeout);
+
+    test("blocks filesystem changes even when a command calls ordinary file utilities", async () => {
+      const dir = await realpath(await tempDir());
+      const original = "original bytes\n";
+      const source = await plant(`${dir}/source`, original);
+      const commands = ["touch touch-file", "mkdir new-dir", "mv source moved", "ln source hard-link", "ln -s source soft-link", "cp -c source clone", "mkfifo fifo", "rm source"];
+      for (const command of commands) {
+        expect((await sh(command, dir)).code).toBe(1);
+      }
+      expect(await readdir(dir)).toEqual(["source"]);
+      expect(await Bun.file(source).text()).toBe(original);
+    }, subprocessTimeout);
+  }
 });
 
 describe("the output tail", () => {

@@ -64,6 +64,7 @@ declare function clearTimeout(timer: number): void;
 declare function btoa(binary: string): string;
 
 declare const process: {
+  readonly platform: string;
   env: Record<string, string | undefined>;
   execPath: string;
   pid: number;

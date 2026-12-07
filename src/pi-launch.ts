@@ -14,7 +14,7 @@ import { filesystemPolicy, gitBinDir, refuseCredentialConfig, type Runner } from
 export type PiLaunchOptions = {
   /** Pi's `dist/bundle/cli.js`, as ci/install-pi.sh installs it. It runs under Bun. */
   pi: string;
-  /** The bubblewrap that sandboxes the session's commands. */
+  /** The bubblewrap used on Linux. */
   bwrap: string;
   runDir: string;
   runner: Runner;

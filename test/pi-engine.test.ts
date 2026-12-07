@@ -328,15 +328,20 @@ describe("the Pi engine", () => {
       }
     }, piTimeout);
 
-    test("reports a bubblewrap that can't start a sandbox, before it reaches the endpoint", async () => {
+    test("requires bubblewrap on Linux and uses Seatbelt on macOS", async () => {
       const endpoint = modelEndpoint();
       const fake = `${await tempDir()}/bwrap`;
       await writeFile(fake, "#!/bin/sh\necho 'bwrap: No permissions to create new namespace' >&2\nexit 1\n");
       await chmod(fake, 0o755);
       try {
         const result = await preflight(endpoint.url, { bwrap: fake });
-        expect(result.ok ? "" : result.reason).toContain(`bubblewrap at ${fake} can't start a sandbox: bwrap: No permissions to create new namespace`);
-        expect(endpoint.requests).toEqual([]);
+        if (process.platform === "darwin") {
+          expect(result).toEqual({ ok: true });
+          expect(endpoint.requests.length).toBe(1);
+        } else {
+          expect(result.ok ? "" : result.reason).toContain(`bubblewrap at ${fake} can't start a sandbox: bwrap: No permissions to create new namespace`);
+          expect(endpoint.requests).toEqual([]);
+        }
       } finally {
         endpoint.stop();
       }

@@ -1,10 +1,9 @@
-// Runs one command of a Pi review inside bubblewrap: no network, the whole filesystem read-only,
-// the engine's denied paths hidden, a fresh /proc for its own process namespace, and an
-// environment of only the variables trunkr names. Pi itself, which holds the model key, stays
-// outside; nothing of its environment or memory is visible from in here.
 import { lstatSync } from "node:fs";
 import { within } from "../sandbox-policy.ts";
-import type { OutputTail } from "./tail.ts";
+import { spawnSeatbelt } from "./seatbelt.ts";
+import { OutputTail } from "./tail.ts";
+
+const seatbelt = process.platform === "darwin";
 
 export type Sandbox = {
   bwrap: string;
@@ -14,8 +13,7 @@ export type Sandbox = {
   env: Record<string, string>;
 };
 
-/** bubblewrap's arguments for running `argv` in `cwd`. */
-export function bwrapArgs(sandbox: Sandbox, cwd: string, argv: string[]): string[] {
+function bwrapArgs(sandbox: Sandbox, cwd: string, argv: string[]): string[] {
   const args = ["--unshare-all", "--die-with-parent", "--new-session", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc"];
   const hidden: string[] = [];
   for (const path of [...sandbox.denied].sort()) {
@@ -41,39 +39,57 @@ export function bwrapArgs(sandbox: Sandbox, cwd: string, argv: string[]): string
 
 export type Ran = { code: number; timedOut: boolean; aborted: boolean };
 
-/**
- * Runs `argv` in the sandbox to its end, its stdout and stderr both into `tail`. It is killed
- * after `timeoutMs` or when `signal` aborts; bubblewrap's own process namespace takes every
- * process the command started with it.
- */
+function spawnSandbox(sandbox: Sandbox, cwd: string, argv: string[]) {
+  if (seatbelt) return spawnSeatbelt(sandbox.denied, sandbox.env, cwd, argv);
+  const child = Bun.spawn([sandbox.bwrap, ...bwrapArgs(sandbox, cwd, argv)], { cwd: "/", env: {}, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
+  return { child, kill: () => child.kill("SIGKILL") };
+}
+
+/** Runs a command in the platform's read-only, offline sandbox. Timeout and abort stop its processes. */
 export async function runSandboxed(
   sandbox: Sandbox,
   cwd: string,
   argv: string[],
   options: { tail: OutputTail; timeoutMs: number; signal?: AbortSignal },
 ): Promise<Ran> {
-  const child = Bun.spawn([sandbox.bwrap, ...bwrapArgs(sandbox, cwd, argv)], { cwd: "/", env: {}, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
+  const { child, kill } = spawnSandbox(sandbox, cwd, argv);
+  const readers = [child.stdout.getReader(), child.stderr.getReader()];
   let timedOut = false;
   let aborted = false;
+  const stop = () => {
+    kill();
+    if (seatbelt) for (const reader of readers) void reader.cancel().catch(() => {});
+  };
   const timer = setTimeout(() => {
     timedOut = true;
-    child.kill("SIGKILL");
+    stop();
   }, options.timeoutMs);
   const onAbort = () => {
     aborted = true;
-    child.kill("SIGKILL");
+    stop();
   };
   if (options.signal?.aborted) onAbort();
   else options.signal?.addEventListener("abort", onAbort, { once: true });
-  const drain = async (stream: ReadableStream) => {
-    const reader = stream.getReader();
+  const drain = async (reader: ReturnType<ReadableStream["getReader"]>) => {
     for (let read = await reader.read(); !read.done; read = await reader.read()) if (read.value) options.tail.push(read.value);
   };
   try {
-    const [code] = await Promise.all([child.exited, drain(child.stdout), drain(child.stderr)]);
+    const [code] = await Promise.all([child.exited, ...readers.map(drain)]);
     return { code, timedOut, aborted };
   } finally {
     clearTimeout(timer);
     options.signal?.removeEventListener("abort", onAbort);
+  }
+}
+
+export async function sandboxProblem(bwrap: string): Promise<string | null> {
+  const name = seatbelt ? "Seatbelt (/usr/bin/sandbox-exec)" : `bubblewrap at ${bwrap}`;
+  const tail = new OutputTail(600, 3);
+  try {
+    const ran = await runSandboxed({ bwrap, denied: [], env: {} }, "/", [seatbelt ? "/usr/bin/true" : "/bin/true"], { tail, timeoutMs: 20_000 });
+    if (ran.code === 0 && !ran.timedOut) return null;
+    return `${name} can't start a sandbox: ${ran.timedOut ? "probe timed out" : tail.text().trim() || `exit ${ran.code}`}`;
+  } catch (error) {
+    return `${name} can't start a sandbox: ${error instanceof Error ? error.message : String(error)}`;
   }
 }

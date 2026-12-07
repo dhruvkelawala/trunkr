@@ -7,7 +7,7 @@ description: Prove a trunkr CLI feature works by driving it for real. Covers `tr
 
 trunkr is a CLI. Each drive is a fresh, sealed run: its own folder, a scratch git repo, a saved review report standing in for the model, and a loopback **guard proxy** that is trunkr replay's only road to GitHub. Every deterministic step is in `scripts/verify.ts`. The features and how to judge them are in [features/README.md](features/README.md). `EVIDENCE.md` says how to publish proof for a change.
 
-Run everything from the checkout root, Linux only (omatron), with `export PATH=$HOME/.local/share/mise/shims:$PATH` in every shell call. Prerequisites: `bun` (the version `package.json` pins), `git`, `jq`, `ss` (iproute2), `pgrep` and `gh` logged in to github.com. Check them with `command -v bun git jq ss pgrep gh && gh auth status --hostname github.com`. `bun .agents/skills/verify-trunkr/scripts/verify.ts --help` lists the commands, environment variables and exit codes.
+Run the `verify.ts` commands from the checkout root on omatron with `export PATH=$HOME/.local/share/mise/shims:$PATH` in every shell call. The Linux harness needs `bun` (the version `package.json` pins), `git`, `jq`, `ss` (iproute2), `pgrep` and `gh` logged in to github.com. Check them with `command -v bun git jq ss pgrep gh && gh auth status --hostname github.com`. `bun .agents/skills/verify-trunkr/scripts/verify.ts --help` lists the commands, environment variables and exit codes. The Pi sandbox tests run on Linux and macOS.
 
 ## Hazards
 
@@ -110,5 +110,15 @@ The pre-push gate runs them whenever `.agents/` or `.claude/` changes. If any te
 Portability, recorded at creation:
 
 - **Clean PATH:** passed, with `env -i PATH=<bun dir>:/usr/bin:/bin`, no shell startup files, run through a symlink to this folder from `/`.
-- **Not checked: BSD and macOS.** The scripts read `/proc` and call `ss`, so doctor and cleanup are Linux only.
+- **Linux only.** Doctor and cleanup read `/proc` and call `ss`.
 - **Quota:** an exhausted quota is passed through unchanged. Nothing falls back silently, and the test covers it.
+
+## Pi sandbox tests on macOS
+
+Confirm that the Mac has the Bun version in `package.json`, `git`, `/usr/bin/sandbox-exec` and `/usr/bin/perl`. Use a short, fresh throwaway folder under the Mac's cache, with the checkout, Pi install, home, cache and `TMPDIR` inside it. Transfer the source with `git archive` and pass an empty environment apart from the paths the tests need. From the extracted checkout, install Pi into that folder with `ci/install-pi.sh`, set `TRUNKR_PI` to the absolute path it prints and run the tests.
+
+```sh
+bun test test/pi-sandbox.test.ts test/pi-tools.test.ts test/pi-engine.test.ts
+```
+
+These tests drive real Pi and Seatbelt with a loopback scripted endpoint and dummy credentials. The tests also call the command sandbox directly to check operations Pi's read-only parser refuses, including file mutations and process inspection. Record the commit, macOS version, test counts and boundaries checked. Remove the throwaway folder and verify it is gone. On Linux use the same test files with the pinned Pi and bubblewrap.

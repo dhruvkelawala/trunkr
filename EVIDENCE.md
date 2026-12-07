@@ -10,10 +10,10 @@ Launching and driving belong to the verify skill, [`.agents/skills/verify-trunkr
 | --- | --- | --- | --- | --- |
 | `trunkr review` (CLI) | `bin/trunkr`, `src/` | `bun $V launch --run $RUN` (a scratch repo and a saved report) | harness: `verify.ts exec` plus `jq -e` assertions, from [review.md](.agents/skills/verify-trunkr/features/review.md) | terminal transcript, `report.json`, `summary.md` |
 | `trunkr replay` (CLI) | `bin/trunkr`, `src/replay.ts`, `src/forge.ts` | the same launch, whose guard proxy is replay's only road to GitHub | harness: `verify.ts exec` plus `jq -e` assertions, from [replay.md](.agents/skills/verify-trunkr/features/replay.md) | the above, plus the guard's request-log slice |
-| `trunkr review` with the Pi engine | `src/pi-engine.ts`, `src/pi-launch.ts`, `src/pi/` | the same launch; Pi from `ci/install-pi.sh` | harness: `verify.ts exec -- env TRUNKR_PI=... ...`, from [review.md](.agents/skills/verify-trunkr/features/review.md) (`review.pi`); a live run outside the skill (below) | terminal transcript, `report.json`, the live run's body log |
+| `trunkr review` with the Pi engine | `src/pi-engine.ts`, `src/pi-launch.ts`, `src/pi/` | the same launch with Pi from `ci/install-pi.sh` | `review.pi` in [review.md](.agents/skills/verify-trunkr/features/review.md) and the platform's sandbox tests | terminal transcript, `report.json`, sandbox results |
 | GitHub Actions workflows (M2) | `.github/workflows/` | not built yet | | |
 
-`V=.agents/skills/verify-trunkr/scripts/verify.ts`. The commands run from the checkout root on omatron.
+`V=.agents/skills/verify-trunkr/scripts/verify.ts`. The harness commands run from the checkout root on omatron. Run Seatbelt proof on the Mac Mini.
 
 ## Launch
 
@@ -38,6 +38,10 @@ bun $V scan --run $RUN
 ```
 
 It fails when a capture holds the dummy key, your `TRUNKR_MODEL_KEY`, your gh token, any GitHub token, a `.trunkr-gate` path or the scratch repo's `.env` secret. Open each `summary.md` and check that it shows what the claim says.
+
+### The Pi engine's command sandbox
+
+Use the scripted Pi tests for bubblewrap and Seatbelt. The [macOS recipe](.agents/skills/verify-trunkr/SKILL.md#pi-sandbox-tests-on-macos) runs the same scenarios on the Mini. Report the commit, operating system, pass and fail counts, and whether the tests denied network and filesystem writes, protected the key and denied paths, and allowed git reads. Put those results in the issue's closing comment. No live-model attack run is required.
 
 ### The Pi engine against a real model
 

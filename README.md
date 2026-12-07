@@ -31,7 +31,7 @@ trunkr review --previous <report-dir> --out <next-report-dir>
 
 ### The model
 
-trunkr's engine is [Pi](https://pi.dev), run under Bun with no Node. It reaches one endpoint: GPT models through the OpenAI Responses API and Claude models through Anthropic Messages at the endpoint's root. The review pass uses `TRUNKR_MODEL`, and the verify pass uses `TRUNKR_VERIFY_MODEL`, which defaults to `claude-opus-5-5`: #23's bake-off chose a Codex review with an Opus 5.5 verify. Pi needs Linux and bubblewrap. Install the pinned Pi, then point trunkr at the endpoint:
+trunkr's engine is [Pi](https://pi.dev), run under Bun with no Node. It reaches GPT models through the OpenAI Responses API and Claude models through Anthropic Messages at the endpoint's root. The review pass uses `TRUNKR_MODEL`. The verify pass uses `TRUNKR_VERIFY_MODEL`, which defaults to `claude-opus-5-5` after #23's bake-off. Install the pinned Pi and point trunkr at the endpoint.
 
 ```sh
 ci/install-pi.sh ~/.cache/trunkr/tools            # prints the path of Pi's cli.js
@@ -41,7 +41,7 @@ export TRUNKR_VERIFY_MODEL=<model>                # if your endpoint has no Clau
 trunkr review
 ```
 
-`TRUNKR_EFFORT` and `TRUNKR_VERIFY_EFFORT` set the review and verify effort (default `xhigh` and `medium`). Before the review, trunkr sends one request per model with the real report schema, so a wrong URL, key, model or API shape fails fast. For bubblewrap, trunkr uses `TRUNKR_BWRAP`, then `bwrap` on `PATH`, then the one bundled with Codex. Pi has no sandbox of its own, so trunkr gives it its own tools and runs every command in bubblewrap; [SECURITY.md](SECURITY.md) says what they can reach.
+`TRUNKR_EFFORT` and `TRUNKR_VERIFY_EFFORT` set the review and verify effort (default `xhigh` and `medium`). Before the review, trunkr starts the platform's sandbox and sends one request per model with the real report schema. On Linux, trunkr looks for bubblewrap in `TRUNKR_BWRAP`, on `PATH`, then in Codex's install. On macOS it uses Seatbelt via `/usr/bin/sandbox-exec`, which ships with macOS. [SECURITY.md](SECURITY.md) describes what Pi's tools can reach.
 
 ### The Codex engine
 
@@ -75,7 +75,7 @@ bun run typecheck
 lefthook install   # the pre-push gate; see AGENTS.md
 ```
 
-The boundary tests start the real Codex sandbox and real Pi sessions, so they need the package from `ci/install-codex.sh`, Pi from `ci/install-pi.sh` (`TRUNKR_PI`, default `~/.cache/trunkr/tools`), bubblewrap and unprivileged user namespaces.
+The Linux suite needs the pinned Codex and Pi packages from `ci/install-codex.sh` and `ci/install-pi.sh`, plus bubblewrap and unprivileged user namespaces. On macOS, install the pinned Pi, set `TRUNKR_PI` to the printed path, and run the Pi boundary and engine tests with `bun test test/pi-sandbox.test.ts test/pi-tools.test.ts test/pi-engine.test.ts`. The tests use a local scripted endpoint and dummy credentials.
 
 ## Security
 

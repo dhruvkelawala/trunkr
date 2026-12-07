@@ -45,12 +45,12 @@ declare const Bun: {
     options: {
       cwd: string;
       env: Record<string, string>;
-      stdin: "ignore" | Blob;
+      stdin: "ignore" | "pipe" | Blob;
       stdout: "pipe";
       stderr: "pipe";
       detached?: boolean;
     },
-  ): { pid: number; stdout: ReadableStream; stderr: ReadableStream; exited: Promise<number>; kill(signal?: string): void };
+  ): { pid: number; stdin?: { end(): void }; stdout: ReadableStream; stderr: ReadableStream; exited: Promise<number>; kill(signal?: string): void };
   serve(options: {
     port: number;
     fetch(request: Request): Promise<Response> | Response;
