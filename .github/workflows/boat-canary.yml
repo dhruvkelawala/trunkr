@@ -1,0 +1,132 @@
+name: Boat canary
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  canary:
+    if: github.ref == 'refs/heads/main'
+    runs-on: boat-small
+    timeout-minutes: 15
+    steps:
+      - name: Start checkout timer
+        id: timer
+        run: echo "started_ms=$(date +%s%3N)" >> "$GITHUB_OUTPUT"
+
+      - name: Check out full private history
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Measure checkout
+        env:
+          STARTED_MS: ${{ steps.timer.outputs.started_ms }}
+        run: |
+          elapsed_ms=$(( $(date +%s%3N) - STARTED_MS ))
+          test "$(git rev-parse --is-shallow-repository)" = false
+          if git config --local --get-regexp '^(extensions\.partialclone|remote\..*\.promisor)$' >/dev/null; then
+            echo 'Checkout is a partial clone.' >&2
+            exit 1
+          fi
+          checkout_kib=$(du -sk . | cut -f1)
+          git_kib=$(du -sk .git | cut -f1)
+          printf 'Full checkout took %s ms and used %s KiB, including %s KiB in .git.\n' \
+            "$elapsed_ms" "$checkout_kib" "$git_kib" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Set up Node.js for the Lakitu probe
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24.15.0'
+          package-manager-cache: false
+
+      - name: Install pinned tools
+        run: ci/install-tools.sh "$RUNNER_TEMP/tools"
+
+      - name: Install pinned Codex
+        id: codex
+        run: |
+          install_dir=$(mktemp -d /tmp/trunkr-boat-codex.XXXXXX)
+          echo "dir=$install_dir" >> "$GITHUB_OUTPUT"
+          ci/install-codex.sh "$install_dir"
+          {
+            echo "TRUNKR_CODEX=$install_dir/codex/bin/codex"
+            echo "TRUNKR_BWRAP=$install_dir/codex/codex-resources/bwrap"
+          } >> "$GITHUB_ENV"
+
+      - name: Install pinned Pi
+        run: ci/install-pi.sh "$RUNNER_TEMP/tools"
+
+      - name: Allow unprivileged user namespaces
+        run: |
+          restriction=kernel.apparmor_restrict_unprivileged_userns
+          case "$(sysctl -n "$restriction" 2>/dev/null || echo absent)" in
+            absent) echo "$restriction is absent on this kernel." ;;
+            0) echo "$restriction is already 0." ;;
+            *) sudo sysctl -w "$restriction=0" ;;
+          esac
+
+      - name: Run Lakitu's sandbox probe
+        # This probe and its launcher are from argentlabs/ready-reviewer@5cf43fdd781307670a10421ad2962c9c5c1fcaec.
+        # Its permissions hide runner home outside the checkout, so Codex is installed under /tmp.
+        env:
+          TMPDIR: /tmp
+        run: node ci/lakitu/check-sandbox.mjs
+
+      - name: Read Git history inside the Codex sandbox
+        run: bun --no-env-file --config=/dev/null test/boat-canary-git.ts codex
+
+      - name: Read Git history inside Pi's bubblewrap
+        run: bun --no-env-file --config=/dev/null test/boat-canary-git.ts pi
+
+      - name: Run a real review with the default engine
+        env:
+          TRUNKR_MODEL_URL: ${{ vars.TRUNKR_MODEL_URL }}
+          TRUNKR_MODEL_KEY: ${{ secrets.TRUNKR_MODEL_KEY }}
+          TRUNKR_MODEL: gpt-6.2-sol
+        run: |
+          missing=()
+          if [[ -z "$TRUNKR_MODEL_URL" ]]; then missing+=(TRUNKR_MODEL_URL); fi
+          if [[ -z "$TRUNKR_MODEL_KEY" ]]; then missing+=(TRUNKR_MODEL_KEY); fi
+          if (( ${#missing[@]} )); then
+            echo "Real review skipped because these settings are missing: ${missing[*]}." | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          sample=src/boat-canary-sample.ts
+          test ! -e "$sample"
+          test ! -L "$sample"
+          report_dir=$(mktemp -d "$RUNNER_TEMP/boat-review.XXXXXX")
+          trap 'rm -f -- "$sample"; rm -rf -- "$report_dir"' EXIT
+          printf 'export function divide(total: number, count: number): number {\n  return total * count;\n}\n' > "$sample"
+          if ! env -u TRUNKR_ENGINE -u TRUNKR_VERIFY_MODEL bin/trunkr review --out "$report_dir" >/dev/null 2>&1; then
+            echo 'The real review command failed.' >&2
+            exit 1
+          fi
+          # trunkr can exit 0 after a failed review. Check the report without printing its contents.
+          bun --no-env-file --config=/dev/null -e '
+            const report = await Bun.file(process.argv[1]).json().catch(() => null);
+            if (report?.status !== "complete" || report.engine !== "pi" || !report.coverage?.reviewed_files) {
+              const status = ["complete", "failed", "stopped"].find((value) => value === report?.status) ?? "missing or invalid";
+              const reason = typeof report?.reason === "string" ? report.reason : "";
+              const preflight = reason.split("engine preflight refused: ")[1];
+              const model = ["gpt-6.2-sol", "claude-opus-5-5"].find((value) => preflight?.includes(value));
+              console.error("The real Pi review did not complete with at least one file reviewed. Report status:", status);
+              if (preflight) console.error("Engine preflight failed", model ? "for " + model + "." : ".");
+              process.exit(1);
+            }
+          ' "$report_dir/report.json"
+          echo 'Real Pi review passed after preflight checked gpt-6.2-sol and claude-opus-5-5.' | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Remove the temporary Codex install
+        if: always() && steps.codex.outputs.dir != ''
+        env:
+          CODEX_INSTALL_DIR: ${{ steps.codex.outputs.dir }}
+        run: rm -rf -- "$CODEX_INSTALL_DIR"

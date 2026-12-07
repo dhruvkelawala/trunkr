@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 
-type Step = { uses?: string; run?: string; with?: Record<string, unknown> };
-type Job = { "runs-on"?: unknown; steps?: Step[]; uses?: string };
+type Step = { uses?: string; run?: string; with?: Record<string, unknown>; env?: Record<string, string> };
+type Job = { "runs-on"?: unknown; if?: string; steps?: Step[]; uses?: string };
 type Workflow = { on?: unknown; jobs?: Record<string, Job> };
 
 const root = `${import.meta.dir}/..`;
@@ -106,4 +106,26 @@ describe("project CI", () => {
     expect(script).toMatch(/^bun_version=1\.4\.\d+$/m);
     expect(script).toContain("https://github.com/oven-sh/bun/releases/download/bun-v${bun_version}/");
   });
+});
+
+test("the Boat canary measures a full checkout only when dispatched from main", async () => {
+  const source = await Bun.file(`${workflowDir}/boat-canary.yml`).text();
+  const canary = Bun.YAML.parse(source) as Workflow;
+  expect(Object.keys(canary.on ?? {})).toEqual(["workflow_dispatch"]);
+  const jobs = Object.values(canary.jobs ?? {});
+  expect(jobs.map((job) => job["runs-on"])).toEqual(["boat-small"]);
+  expect(jobs[0]?.if).toBe("github.ref == 'refs/heads/main'");
+  const checkouts = steps(canary).filter((step) => step.uses?.startsWith("actions/checkout@"));
+  expect(checkouts.map((step) => step.with?.["fetch-depth"])).toEqual([0]);
+  expect(checkouts[0]?.with?.filter).toBe(undefined);
+});
+
+test("the Boat canary exposes its model key only to the real review step", async () => {
+  const source = await Bun.file(`${workflowDir}/boat-canary.yml`).text();
+  const canary = Bun.YAML.parse(source) as Workflow;
+  const key = "${{ secrets.TRUNKR_MODEL_KEY }}";
+  expect(source.split("secrets.TRUNKR_MODEL_KEY").length).toBe(2);
+  const stepsWithKey = steps(canary).filter((step) => step.env?.TRUNKR_MODEL_KEY === key);
+  expect(stepsWithKey.length).toBe(1);
+  expect(stepsWithKey[0]?.run).toContain("bin/trunkr review");
 });
