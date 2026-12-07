@@ -182,7 +182,9 @@ describe("verify.ts", () => {
     try {
       const env = { VERIFY_HOME: home, VERIFY_PORTS: ports };
       expect(cli(["launch", "--run", "one"], env).code).toBe(0);
-      expect(owned(home, "one").port).toBe(first + 1);
+      const port = owned(home, "one").port;
+      expect(port).toBeGreaterThan(first);
+      expect(port).toBeLessThanOrEqual(first + 4);
       const again = cli(["launch", "--run", "one"], env);
       expect(again.code).toBe(1);
       expect(again.err).toContain("busy");

@@ -10,6 +10,7 @@ type Schema =
 const severity = ["critical", "high", "medium", "low"] as const;
 const category = ["security", "performance", "concurrency", "correctness", "data", "operations", "tests"] as const;
 const confidence = ["high", "medium", "low"] as const;
+const tiers = ["fix", "note"] as const;
 
 export const reportSchema = {
   type: "object",
@@ -58,6 +59,16 @@ export const reportSchema = {
   },
 } as const satisfies Schema;
 
+const reviewFindingSchema = reportSchema.properties.findings.items;
+const savedFindingSchema = {
+  ...reviewFindingSchema,
+  properties: { ...reviewFindingSchema.properties, tier: { type: "string", enum: tiers } },
+} as const satisfies Schema;
+const savedReportSchema = {
+  ...reportSchema,
+  properties: { ...reportSchema.properties, findings: { type: "array", items: savedFindingSchema } },
+} as const satisfies Schema;
+
 const answer = ["yes", "no", "unclear"] as const;
 
 export const verdictSchema = {
@@ -94,7 +105,14 @@ export type Finding = {
   operation: string;
   consequence: string;
   suggestion?: string;
+  tier?: (typeof tiers)[number];
 };
+
+export type TieredFinding = Finding & Required<Pick<Finding, "tier">>;
+
+export function withTier<T extends Finding>(finding: T): T & TieredFinding {
+  return { ...finding, tier: finding.tier ?? "fix" };
+}
 
 export type Report = {
   change_model: string;
@@ -218,8 +236,9 @@ function parse(text: string, schema: Schema, what: string): unknown {
   return value;
 }
 
-export function parseReport(text: string): Report {
-  return parse(text, reportSchema, "review report") as Report;
+export function parseReport(text: string): Omit<Report, "findings"> & { findings: TieredFinding[] } {
+  const report = parse(text, savedReportSchema, "review report") as Report;
+  return { ...report, findings: report.findings.map(withTier) };
 }
 
 /** One verdict per finding, in the findings' order. Throws InvalidOutput unless every finding has exactly one. */
@@ -262,7 +281,7 @@ function keeps(finding: Finding, verdict: Verdict): boolean {
 /** Whether `value` is a finding as the report schema defines it. Extra properties are allowed. */
 export function isFinding(value: unknown): value is Finding {
   try {
-    check(value, reportSchema.properties.findings.items, "finding");
+    check(value, savedFindingSchema, "finding");
     return true;
   } catch {
     return false;

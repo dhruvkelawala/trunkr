@@ -1,40 +1,47 @@
 import { describe, expect, test } from "bun:test";
 import { writeFile } from "node:fs/promises";
-import { findingKey } from "../src/findings.ts";
+import { findingKey, parseState } from "../src/findings.ts";
 import { localTree } from "../src/local-tree.ts";
 import { Pipeline } from "../src/pipeline.ts";
 import { terminalSink } from "../src/terminal-sink.ts";
 import { config, fakeClock, fakeEngine, finding, makeRepo, report, run, tempDir } from "./support.ts";
 
 describe("TerminalSink", () => {
-  test("prints the findings and writes report.json and summary.md", async () => {
+  test("writes both tiers to the report and prints notes after fixes", async () => {
     const repo = await makeRepo();
     await repo.write("src/app.ts", "export const a = 4;\n");
     const outDir = await tempDir();
     let printed = "";
-    const reported = finding({ start_line: 3, end_line: 5, title: "Counter overflows", consequence: "the total wraps" });
+    const fix = finding({ start_line: 3, end_line: 5, title: "Counter overflows", consequence: "the total wraps" });
+    const note = finding({ severity: "critical", title: "Limit can go negative", tier: "note" });
 
     const result = await Pipeline.run(
       localTree({ repo: repo.dir, runDir: await tempDir() }),
       config({ model: "gpt-test" }),
-      fakeEngine({ review: report([reported]) }),
+      fakeEngine({ review: report([note, fix]) }),
       terminalSink(outDir, (text) => (printed += text)),
       fakeClock(),
     );
 
-    expect(result.findings).toBe(1);
-    expect(printed).toContain("HIGH src/app.ts:3-5 Counter overflows\n  the total wraps\n");
-    expect(printed).toContain("1 finding.\n");
+    expect(result.findings).toBe(2);
+    expect(printed).toMatch(/HIGH src\/app\.ts:3-5 Counter overflows\n  the total wraps\n[\s\S]*NOTE CRITICAL .* Limit can go negative/);
+    expect(printed).toContain("2 findings.\n");
+    expect(printed).toContain("Confidence 2/5 · 1 open note.\n");
     expect(printed).toContain(`Report: ${outDir}/report.json`);
     expect(await Bun.file(`${outDir}/report.json`).exists()).toBe(true);
     expect(await Bun.file(`${outDir}/summary.md`).exists()).toBe(true);
     const written = JSON.parse(await Bun.file(`${outDir}/report.json`).text());
     expect(written.status).toBe("complete");
-    expect(written.findings).toEqual([{ ...reported, key: findingKey(reported) }]);
+    expect(written.findings).toEqual([
+      { ...fix, key: findingKey(fix), tier: "fix" },
+      { ...note, key: findingKey(note) },
+    ]);
     expect(written.model).toBe("gpt-test");
     const summary = await Bun.file(`${outDir}/summary.md`).text();
-    expect(summary).toContain("# trunkr review\n\n**Confidence 2/5** · 1 high finding open. Tests not run.\n");
-    expect(summary).toContain("## high: Counter overflows");
+    expect(summary).toContain("# trunkr review\n\n**Confidence 2/5** · 1 open note · 1 high finding open. Tests not run.\n");
+    expect(summary).toMatch(/## high: Counter overflows[\s\S]*## Note · critical: Limit can go negative/);
+    expect(summary).not.toContain("<details>");
+    expect(parseState(summary)?.findings.map(({ tier }) => tier)).toEqual(["fix", "note"]);
     expect(summary).toContain("`src/app.ts:3-5` · correctness · confidence high");
     expect(summary).toContain("- Consequence: the total wraps");
   });

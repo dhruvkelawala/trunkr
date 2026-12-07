@@ -1,6 +1,6 @@
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import type { StateRecord } from "./findings.ts";
-import { location, type Formatted } from "./format.ts";
+import { location, openNotes, type Formatted } from "./format.ts";
 
 export interface Sink {
   /**
@@ -26,9 +26,10 @@ export function terminalSink(outDir: string, print: (text: string) => void = (te
       await writeFresh(`${outDir}/summary.md`, summary);
       if (outcome.status === "complete") {
         const lines = outcome.findings.map(
-          (finding) => `${finding.severity.toUpperCase()} ${location(finding)} ${finding.title}\n  ${finding.consequence}\n`,
+          (finding) => `${finding.tier === "note" ? "NOTE " : ""}${finding.severity.toUpperCase()} ${location(finding)} ${finding.title}\n  ${finding.consequence}\n`,
         );
         print(lines.join("") + `${outcome.findings.length} finding${outcome.findings.length === 1 ? "" : "s"}.\n`);
+        if (outcome.score) print(`Confidence ${outcome.score.score}/5 · ${openNotes(outcome.findings)}.\n`);
       }
       print(`Report: ${outDir}/report.json\nSummary: ${outDir}/summary.md\n`);
     },

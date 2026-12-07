@@ -291,6 +291,8 @@ trunkr is an open-source (Apache-2.0), advisory-only AI code reviewer. It treats
   
   The forge is held by the GitHub-backed change sources and sinks. LocalTree and TerminalSink need none. Fail-soft is a single top-level guard here: any error becomes a best-effort failed record in the sink, a redacted warning (redacting raw and base64-encoded secrets) and exit 0. The internal deadline lives here too.
 - **Findings state**: stable finding keys (a hash of path, category and title), proximity matching (same path and category within 15 lines), statuses (open, fixed), and the render/parse round-trip of hidden state (`<!-- trunkr:state … -->` with `-->` escaped).
+  - Each finding in `report.json` and the hidden state carries a `tier` of `fix` or `note`. Readers treat a missing tier as `fix` so older saved reports and summaries still work.
+  - The confidence score is 5 with complete coverage and an empty fix tier. The worst open fix sets the score otherwise: low is 4, medium is 3, high is 2 and critical is 1. Incomplete coverage caps it at 3. The summary and local output show the open note count beside the score.
   - Comment markers are fixed internal IDs (`trunkr:summary`, `trunkr:state`, `trunkr:finding`).
   - **State is accepted only from trunkr's own writes.** Check runs count if their check suite belongs to trunkr's App ID. Issues and comments count if authored by trunkr's identity (compared by the Bot's `databaseId`) and either never edited (GraphQL `editor` null) or last edited by trunkr. Anything else carrying the marker is ignored. PR state is then rebuilt from trunkr's own inline finding comments, and push state from the push record or the mirror.
   - Every SHA in the state is validated.
@@ -301,7 +303,7 @@ trunkr is an open-source (Apache-2.0), advisory-only AI code reviewer. It treats
     - **Annotations.** At most 50 annotations, sent in the create call of a separate findings check run (`trunkr:v1:findings:<sha>`) on the checkpoint commit, because GitHub appends annotations on every update. The issue lists the rest. Before any create, trunkr looks the `external_id` up, and after an ambiguous error it looks again before retrying, so retries never duplicate a record or an annotation.
     - Then, on every run including no-op runs, trunkr re-renders the open-findings issue from the cursor's checkpoint. It finds the issue by label and author with `state=all`, reopens or recreates it as needed, and refreshes the mirror.
     - A failed issue update loses nothing: the next run repairs it, and the lookup walk finds the checkpoint however far behind the mirror is.
-  - **TerminalSink:** printed findings plus `report.json` and `summary.md`.
+  - **TerminalSink:** printed findings plus `report.json` and `summary.md`. Notes follow fixes, with severity ordering within each tier. The terminal labels each note and the local summary shows its full text.
 - **Forge**: a GitHub REST and GraphQL client, plus an in-memory fake for tests (ported from Lakitu's dry-run client).
 - **Evidence** (M4–M5): EvidencePlan (which commands, which changed lines or functions), EvidenceRunner (runs in a job with no secrets and writes a JSON artifact), and EvidenceReader (the review job reads the artifact as untrusted data and turns entries into leads for the review and verify passes).
   - The artifact is validated against the expected run ID and SHA, and its size is bounded.

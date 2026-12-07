@@ -5,7 +5,7 @@ import { finding } from "./support.ts";
 const sha = (digit: string) => digit.repeat(40);
 const keyed = (overrides: Parameters<typeof finding>[0] = {}) => {
   const value = finding(overrides);
-  return { ...value, key: findingKey(value) };
+  return { ...value, tier: value.tier ?? "fix", key: findingKey(value) };
 };
 
 describe("finding keys", () => {
@@ -99,6 +99,12 @@ describe("hidden state", () => {
     expect(parseState(`# Summary\n\n${rendered}\n\nmore text -->`)).toEqual(state());
   });
 
+  test("accepts hidden state written before findings had tiers", () => {
+    const legacy = renderState(state()).replaceAll('"tier":"fix",', "");
+    const parsed = parseState(legacy);
+    expect(parsed?.findings.map(({ tier }) => tier)).toEqual(["fix", "fix"]);
+  });
+
   const broken: [string, (value: any) => void][] = [
     ["a short head", (value) => (value.head = "abc123")],
     ["a base that is not hex", (value) => (value.base = "g".repeat(40))],
@@ -108,6 +114,7 @@ describe("hidden state", () => {
     ["a malformed key", (value) => (value.findings[0].key = "../etc")],
     ["the same key twice", (value) => (value.findings[1].key = value.findings[0].key)],
     ["a finding that breaks the report schema", (value) => (value.findings[0].severity = "urgent")],
+    ["an unknown tier", (value) => (value.findings[0].tier = "urgent")],
     ["another version", (value) => (value.version = 2)],
   ];
   for (const [name, breakIt] of broken) {
@@ -165,5 +172,10 @@ describe("the 0-5 score", () => {
       reason: "No reviewable files selected",
       scope: "Tests not run.",
     });
+  });
+
+  test("reports full confidence when the only open finding is a note", () => {
+    const note = finding({ tier: "note", severity: "high" });
+    expect(score([note], complete)).toEqual({ score: 5, reason: "No open fixes", scope: "Tests not run." });
   });
 });

@@ -3,10 +3,10 @@
 // review-summary.mjs and recheck.mjs (Argent Labs, with permission; see NOTICE).
 import { createHash } from "node:crypto";
 import { markers } from "./markers.ts";
-import { isFinding, type Finding, type Report, type Verdict } from "./report.ts";
+import { isFinding, withTier, type Finding, type Report, type TieredFinding, type Verdict } from "./report.ts";
 
 /** A finding with its stable key. The key stays the one it was first reported under. */
-export type KeyedFinding = Finding & { key: string };
+export type KeyedFinding = TieredFinding & { key: string };
 
 export type StateFinding = KeyedFinding & { status: "open" | "fixed"; fixed_in?: string };
 
@@ -74,8 +74,9 @@ export function matchFindings(current: Finding[], earlier: KeyedFinding[], maxDi
   const fresh: KeyedFinding[] = [];
   current.forEach((finding, index) => {
     const at = pairs.get(index);
-    if (at === undefined) fresh.push({ ...finding, key: findingKey(finding) });
-    else matched.push({ finding: { ...finding, key: (earlier[at] as KeyedFinding).key }, earlier: earlier[at] as KeyedFinding });
+    const previous = at === undefined ? undefined : earlier[at];
+    if (!previous) fresh.push({ ...withTier(finding), key: findingKey(finding) });
+    else matched.push({ finding: { ...withTier(finding), key: previous.key }, earlier: previous });
   });
   return { matched, fresh, unmatched: earlier.filter((_, at) => !usedEarlier.has(at)) };
 }
@@ -94,7 +95,7 @@ const severityOrder = { critical: 0, high: 1, medium: 2, low: 3 } as const;
 /**
  * The state after a review at `head`: this review's findings, matched to earlier ones so they keep
  * their keys, plus earlier open findings it didn't repeat, which stay open unless `fixedKeys` (from
- * recheck) holds them. Open findings are sorted worst first; earlier fixed findings are kept.
+ * recheck) holds them. Fixes precede notes, worst first within each tier. Earlier fixed findings are kept.
  */
 export function advance(
   earlier: FindingsState | null,
@@ -123,7 +124,7 @@ export function advance(
       open.push(still);
     }
   }
-  open.sort((a, b) => severityOrder[a.severity] - severityOrder[b.severity]);
+  open.sort((a, b) => Number(a.tier === "note") - Number(b.tier === "note") || severityOrder[a.severity] - severityOrder[b.severity]);
   const since = earlier && { head: earlier.head, new: fresh.length, stillOpen: open.length - fresh.length, fixed: fixed.length };
   const state: FindingsState = {
     version: 1,
@@ -136,13 +137,13 @@ export function advance(
 const severityScore = { critical: 1, high: 2, medium: 3, low: 4 } as const;
 
 /**
- * The 0-5 confidence score: 5 with nothing open and complete coverage, then the worst open
- * finding (low 4, medium 3, high 2, critical 1), capped at 3 when coverage is not complete.
+ * The 0-5 confidence score uses the worst open fix and is capped at 3 when coverage is incomplete.
  */
 export function score(open: Finding[], coverage: Report["coverage"]): { score: number; reason: string; scope: string } {
+  const fixes = open.filter(({ tier }) => tier !== "note");
   let value = 5;
   let worst: Finding["severity"] | null = null;
-  for (const { severity } of open) {
+  for (const { severity } of fixes) {
     if (severityScore[severity] < value) {
       value = severityScore[severity];
       worst = severity;
@@ -153,9 +154,10 @@ export function score(open: Finding[], coverage: Report["coverage"]): { score: n
   if (!complete) value = Math.min(value, 3);
 
   let reason = status === "nothing-selected" ? "No reviewable files selected" : "No open findings";
+  if (!fixes.length && open.length) reason = "No open fixes";
   if (worst) {
-    const count = open.filter((finding) => finding.severity === worst).length;
-    reason = `${count} ${worst} finding${count === 1 ? "" : "s"} open${open.length > count ? ` (${open.length} total)` : ""}`;
+    const count = fixes.filter((finding) => finding.severity === worst).length;
+    reason = `${count} ${worst} finding${count === 1 ? "" : "s"} open${fixes.length > count ? ` (${fixes.length} total)` : ""}`;
   }
   let scope = "Tests not run.";
   if (!complete && status !== "nothing-selected") {
@@ -176,9 +178,9 @@ export function renderState(state: FindingsState): string {
   return `<!-- ${markers.state} ${json} -->`;
 }
 
-const isSha = (value: unknown) => typeof value === "string" && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(value);
+const isSha = (value: unknown): value is string => typeof value === "string" && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(value);
 
-function isStateFinding(value: unknown): value is StateFinding {
+function isStateFinding(value: unknown): value is Omit<StateFinding, "tier"> & Pick<Finding, "tier"> {
   if (!isFinding(value)) return false;
   const { key, status, fixed_in } = value as Partial<StateFinding>;
   if (typeof key !== "string" || !/^[0-9a-f]{12}$/.test(key)) return false;
@@ -190,16 +192,18 @@ function isStateFinding(value: unknown): value is StateFinding {
 export function parseState(text: string): FindingsState | null {
   const match = statePattern.exec(text);
   if (!match) return null;
-  let value: Partial<FindingsState>;
+  let value: unknown;
   try {
     value = JSON.parse(match[1] as string);
   } catch {
     return null;
   }
-  if (typeof value !== "object" || value === null || value.version !== 1 || !isSha(value.head) || !isSha(value.base)) return null;
-  if (!Array.isArray(value.findings) || !value.findings.every(isStateFinding)) return null;
-  if (new Set(value.findings.map(({ key }) => key)).size !== value.findings.length) return null;
-  return value as FindingsState;
+  if (typeof value !== "object" || value === null) return null;
+  const { version, head, base, findings } = value as Partial<Record<keyof FindingsState, unknown>>;
+  if (version !== 1 || !isSha(head) || !isSha(base)) return null;
+  if (!Array.isArray(findings) || !findings.every(isStateFinding)) return null;
+  if (new Set(findings.map(({ key }) => key)).size !== findings.length) return null;
+  return { version, head, base, findings: findings.map(withTier) };
 }
 
 /**

@@ -10,7 +10,7 @@ import { checkoutChange, config, fakeClock, fakeEngine, finding, makeRepo, recor
 const trunkr = 41898282;
 const earlierHead = "e".repeat(40);
 
-const open = (value: Finding) => ({ ...value, key: findingKey(value), status: "open" as const });
+const open = (value: Finding) => ({ ...value, tier: value.tier ?? "fix", key: findingKey(value), status: "open" as const });
 
 /** A sink that hands back `records` as its earlier state and records what it is given. */
 function sinkWith(records: StateRecord[]) {
@@ -37,7 +37,7 @@ describe("recheck and findings state", () => {
     version: 1,
     head: earlierHead,
     base: "b".repeat(40),
-    findings: [open(gone), open(stays), open(moved), { ...longFixed, key: findingKey(longFixed), fixed_in: "c".repeat(40) }],
+    findings: [open(gone), open(stays), open(moved), { ...longFixed, tier: "fix", key: findingKey(longFixed), fixed_in: "c".repeat(40) }],
   });
 
   test("rechecks earlier open findings beside the review, fixes only those whose premise fails, and keeps keys stable", async () => {
@@ -78,7 +78,7 @@ describe("recheck and findings state", () => {
       ["Total is stale", findingKey(stays)],
       ["Division by zero", findingKey(fresh)],
     ]);
-    expect(outcome.fixed).toEqual([{ ...gone, key: findingKey(gone), status: "fixed", fixed_in: head }]);
+    expect(outcome.fixed).toEqual([{ ...gone, tier: "fix", key: findingKey(gone), status: "fixed", fixed_in: head }]);
     expect(outcome.since).toEqual({ head: earlierHead, new: 1, stillOpen: 2, fixed: 1 });
     expect(parseState(summary)).toEqual(outcome.state);
     expect(outcome.state?.head).toBe(head);
@@ -90,7 +90,7 @@ describe("recheck and findings state", () => {
       ["Fixed long ago", "fixed"],
     ]);
     expect(summary).toMatch(/^<!-- trunkr:summary -->\n<!-- trunkr:state /);
-    expect(summary).toContain("**Confidence 2/5** · 1 high finding open (3 total). Tests not run.\n");
+    expect(summary).toContain("**Confidence 2/5** · 0 open notes · 1 high finding open (3 total). Tests not run.\n");
     expect(summary).toContain(`1 new · 2 still open · 1 fixed since \`${earlierHead.slice(0, 12)}\``);
     expect(summary).toContain(`## Fixed\n\n- \`src/app.ts:40\` Limit goes negative: fixed in \`${head.slice(0, 12)}\``);
   });
@@ -130,7 +130,7 @@ describe("recheck and findings state", () => {
     const { outcome, summary } = sink.delivered[0]!;
     expect(outcome.since).toBe(null);
     expect(outcome.state?.findings).toEqual([]);
-    expect(summary).toContain("**Confidence 5/5** · No open findings. Tests not run.");
+    expect(summary).toContain("**Confidence 5/5** · 0 open notes · No open findings. Tests not run.");
   });
 
   test("a failed run carries the earlier state forward, so the next run still has it", async () => {

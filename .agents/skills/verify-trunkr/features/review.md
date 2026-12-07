@@ -11,7 +11,8 @@ Run inside a repository, `trunkr review` reviews `origin/main..HEAD` plus staged
 - `review.ignored`: a file ignored by `origin/main`'s `.gitignore` is left out.
 - `review.readonly`: the repository's `.git` is byte-for-byte unchanged.
 - `review.findings`: the engine's verified findings are printed and written to both files.
-- `review.score`: `summary.md` opens with the 0-5 confidence score, set by the worst open finding and capped at 3 when coverage is incomplete.
+- `review.tiers`: earlier reports default to `fix`. Local output shows notes after fixes.
+- `review.score`: the worst open fix sets the 0–5 confidence score, capped at 3 when coverage is incomplete. The terminal and summary show the open note count beside the score.
 - `review.pi`: review runs the Pi engine by default, and the Codex engine with `TRUNKR_ENGINE=codex`; a Pi preflight failure is reported in Pi's own words.
 - `review.state`: `summary.md` carries the findings state as a hidden `<!-- trunkr:state … -->` comment, the same state `report.json` holds, with each finding's stable key. Local review has no earlier state, so nothing is rechecked; recheck is proved by `test/recheck.test.ts` until the M2 sinks hand back earlier state.
 
@@ -27,11 +28,40 @@ Preconditions: the baseline state in [README.md](README.md).
 - **Review the seeded work.** `bun $V exec --run $RUN --cwd $RD/scratch/work -- trunkr review --saved-report $RD/saved --out $C/review > $C/review.txt 2>&1`. It exits 0, and `$C/review.txt` shows `MEDIUM app.ts:1 VERIFY-FINDING the limit goes negative` and `1 finding.`
 - **Check the selection.** `jq -e '.selection == {selected:[{path:"app.ts",status:"M"},{path:"helper.ts",status:"A"}],leftOut:[]} and .coverage.status == "complete" and (.findings|length) == 1' $C/review/report.json` prints `true`. `.env` and `build/out.ts` are absent from both lists, because LocalTree never snapshots them.
 - **Check the summary.** `grep -c '^## medium: VERIFY-FINDING' $C/review/summary.md` prints `1`, and `summary.md` lists `app.ts` and `helper.ts` under "Selected (2)".
-- **Check the score.** `grep -cx '\*\*Confidence 3/5\*\* · 1 medium finding open\. Tests not run\.' $C/review/summary.md` prints `1`.
+- **Check the score.** `grep -Fxc '**Confidence 3/5** · 0 open notes · 1 medium finding open. Tests not run.' $C/review/summary.md` prints `1`.
 - **Check the state.** `jq -e '.score == {score:3,reason:"1 medium finding open",scope:"Tests not run."} and .state.head == .head and .state.findings == [.findings[0] + {status:"open"}] and (.findings[0].key|test("^[0-9a-f]{12}$"))' $C/review/report.json` prints `true`, and `sed -n 's/^<!-- trunkr:state \(.*\) -->$/\1/p' $C/review/summary.md | jq -e --slurpfile r $C/review/report.json '. == $r[0].state'` prints `true`.
 - **Proof.** `bun $V doctor --run $RUN` exits 0 afterwards. Its scratch `.git` digest check is the second view that review wrote nothing to the repository. It was seen failing: a clean clone with no change, `git -C $RD/scratch clone -q origin base` reviewed the same way with `--out $C/review-absent`, gave `{"selected":[],"leftOut":[]}`, and the `jq -e` above printed `false` and exited 1. The score and state checks were seen failing on the parent of the commit that added them (4b23ca4): the score `grep` printed `0`, the state `jq -e` printed `false`, and the hidden-state comparison exited 4 because `summary.md` had no state.
 
-- **The engine choice.** `exec` passes no engine settings, so name them through `env`, with Pi as `ci/install-pi.sh` installs it and an endpoint nothing listens on: `PI=$HOME/.cache/trunkr/tools/pi/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js; bun $V exec --run $RUN --cwd $RD/scratch/work -- env TRUNKR_PI=$PI TRUNKR_MODEL_URL=http://127.0.0.1:9/v1 TRUNKR_MODEL=gpt-6.2-sol trunkr review --out $C/review-pi > $C/review-pi.txt 2>&1`. It exits 0 and prints `trunkr: warning: review failed: engine preflight refused: gpt-6.2-sol: pi failed in the preflight pass: Connection error.: bad port`. `jq -e '.engine == "pi" and .status == "failed" and (.reason | test("engine preflight refused: gpt-6.2-sol: pi failed in the preflight pass: "))' $C/review-pi/report.json` prints `true`. The same drive with `TRUNKR_ENGINE=codex TRUNKR_CODEX=$HOME/.cache/trunkr/tools/codex/bin/codex` added after `env` and `--out $C/review-codex > $C/review-codex.txt` runs Codex, which gets as far as the endpoint: it prints `trunkr: warning: review failed: engine preflight refused: could not reach http://127.0.0.1:9/v1/responses: ECONNREFUSED: …`, and `jq -e '.engine == "codex" and .status == "failed" and (.reason | test("could not reach http://127.0.0.1:9/v1/responses"))' $C/review-codex/report.json` prints `true`. **Proof.** It was seen failing (53477bb, before Pi became the default): the first drive ran Codex, and its `jq -e` printed `false` and exited 1. A review that reaches a real model is EVIDENCE.md's live run.
+### Finding tiers
+
+Make a second saved report with a high note before the original medium finding, which has no tier.
+
+```sh
+mkdir "$RD/saved-tiers"
+jq '.findings = [(.findings[0] + {tier:"note", severity:"high", title:"VERIFY-NOTE the limit can wrap"}), .findings[0]]' \
+  "$RD/saved/report.json" > "$RD/saved-tiers/report.json"
+jq '.verdicts += [(.verdicts[0] + {index:1})]' "$RD/saved/verdicts.json" > "$RD/saved-tiers/verdicts.json"
+bun "$V" exec --run "$RUN" --cwd "$RD/scratch/work" -- trunkr review \
+  --saved-report "$RD/saved-tiers" --out "$C/review-tiers" > "$C/review-tiers.txt" 2>&1
+```
+
+The `sed` command should print `MEDIUM app.ts:1 VERIFY-FINDING the limit goes negative` followed by `NOTE HIGH app.ts:1 VERIFY-NOTE the limit can wrap`. Each `grep` prints `1`. Both `jq` commands print `true`.
+
+```sh
+sed -n '/^MEDIUM .* VERIFY-FINDING/p; /^NOTE HIGH .* VERIFY-NOTE/p' "$C/review-tiers.txt"
+grep -Fxc 'Confidence 3/5 · 1 open note.' "$C/review-tiers.txt"
+grep -Fxc '**Confidence 3/5** · 1 open note · 1 medium finding open. Tests not run.' "$C/review-tiers/summary.md"
+grep -Fxc '## Note · high: VERIFY-NOTE the limit can wrap' "$C/review-tiers/summary.md"
+jq -e '[.findings[].tier] == ["fix", "note"] and [.state.findings[].tier] == ["fix", "note"] and .score.score == 3' "$C/review-tiers/report.json"
+sed -n 's/^<!-- trunkr:state \(.*\) -->$/\1/p' "$C/review-tiers/summary.md" |
+  jq -e --slurpfile r "$C/review-tiers/report.json" '. == $r[0].state'
+```
+
+The summary shows the full note after the fix. On `2e52433`, the tier check printed `false` and the note came first without a `NOTE` label.
+
+### Engine choice
+
+- `exec` passes no engine settings, so name them through `env`, with Pi as `ci/install-pi.sh` installs it and an endpoint nothing listens on: `PI=$HOME/.cache/trunkr/tools/pi/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js; bun $V exec --run $RUN --cwd $RD/scratch/work -- env TRUNKR_PI=$PI TRUNKR_MODEL_URL=http://127.0.0.1:9/v1 TRUNKR_MODEL=gpt-6.2-sol trunkr review --out $C/review-pi > $C/review-pi.txt 2>&1`. It exits 0 and prints `trunkr: warning: review failed: engine preflight refused: gpt-6.2-sol: pi failed in the preflight pass: Connection error.: bad port`. `jq -e '.engine == "pi" and .status == "failed" and (.reason | test("engine preflight refused: gpt-6.2-sol: pi failed in the preflight pass: "))' $C/review-pi/report.json` prints `true`. The same drive with `TRUNKR_ENGINE=codex TRUNKR_CODEX=$HOME/.cache/trunkr/tools/codex/bin/codex` added after `env` and `--out $C/review-codex > $C/review-codex.txt` runs Codex, which gets as far as the endpoint: it prints `trunkr: warning: review failed: engine preflight refused: could not reach http://127.0.0.1:9/v1/responses: ECONNREFUSED: …`, and `jq -e '.engine == "codex" and .status == "failed" and (.reason | test("could not reach http://127.0.0.1:9/v1/responses"))' $C/review-codex/report.json` prints `true`. **Proof.** It was seen failing (53477bb, before Pi became the default): the first drive ran Codex, and its `jq -e` printed `false` and exited 1. A review that reaches a real model is EVIDENCE.md's live run.
 
 ## Gotchas
 

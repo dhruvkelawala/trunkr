@@ -33,7 +33,7 @@ describe("Pipeline.run", () => {
     expect(prompt).toContain("- src/old.ts: deleted");
     expect(sink.delivered.length).toBe(1);
     const { outcome, summary } = sink.delivered[0]!;
-    expect(outcome.findings).toEqual([{ ...kept, key: findingKey(kept) }]);
+    expect(outcome.findings).toEqual([{ ...kept, tier: "fix", key: findingKey(kept) }]);
     expect(outcome.dropped).toBe(1);
     expect(prompt).toContain(`Head: ${outcome.head}`);
     expect(summary).toContain("## high: Counter overflows");

@@ -71,7 +71,7 @@ async function review(
   const prompt = await renderPrompt(change, selection, rules);
   const verify = async (items: Finding[]) => {
     // Only the finding itself goes to the model, never trunkr's key or status.
-    const findings = items.map(({ key: _key, status: _status, fixed_in: _fixedIn, ...finding }: Finding & Partial<StateFinding>) => finding);
+    const findings = items.map(({ key: _key, status: _status, fixed_in: _fixedIn, tier: _tier, ...finding }: Finding & Partial<StateFinding>) => finding);
     const prompt = await renderVerifyPrompt(change, rules, findings);
     return parseVerdicts(findings, await timed("verify", () => engine.verify({ prompt, findings, schema: verdictSchema, change }, signal)));
   };

@@ -13,7 +13,7 @@ export type Outcome = {
   base: string | null;
   engine: string;
   model: string | null;
-  /** The open findings, worst first: this review's verified findings and earlier ones still open. */
+  /** This review's verified findings and earlier ones still open, fixes before notes. */
   findings: KeyedFinding[];
   /** Earlier findings that recheck found fixed in this run. */
   fixed: StateFinding[];
@@ -45,6 +45,11 @@ export function location(finding: Finding): string {
   if (finding.start_line === undefined) return finding.path;
   const end = finding.end_line !== undefined && finding.end_line !== finding.start_line ? `-${finding.end_line}` : "";
   return `${finding.path}:${finding.start_line}${end}`;
+}
+
+export function openNotes(findings: readonly KeyedFinding[]): string {
+  const count = findings.filter(({ tier }) => tier === "note").length;
+  return `${count} open note${count === 1 ? "" : "s"}`;
 }
 
 /** `- Base: `abc` (inferred: how)`, or `- Description: exact (how)` when the value isn't shown. */
@@ -82,7 +87,7 @@ export function format(outcome: Outcome): Formatted {
   }
   if (outcome.score) {
     const { score, reason, scope } = outcome.score;
-    lines.push(`**Confidence ${score}/5** · ${reason}. ${scope}`, "");
+    lines.push(`**Confidence ${score}/5** · ${openNotes(outcome.findings)} · ${reason}. ${scope}`, "");
   }
   if (outcome.since) {
     const { head, new: fresh, stillOpen, fixed } = outcome.since;
@@ -101,7 +106,7 @@ export function format(outcome: Outcome): Formatted {
     lines.push(`- Findings: ${outcome.findings.length} (${outcome.dropped} dropped by verify)`, "");
     for (const finding of outcome.findings) {
       lines.push(
-        `## ${finding.severity}: ${finding.title}`,
+        `## ${finding.tier === "note" ? "Note · " : ""}${finding.severity}: ${finding.title}`,
         "",
         `\`${location(finding)}\` · ${finding.category} · confidence ${finding.confidence}`,
         "",
