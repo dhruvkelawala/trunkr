@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Runs trunkr from its own directory with no .env and no bunfig.toml, so nothing in the
 # caller's checkout loads or runs. `review` uses the caller's repository.
-# `answer` and `replay` can run from anywhere.
+# `answer` and `replay` can run from anywhere. `replay` uses the repository given to it.
 set -euo pipefail
 
 command=${1-}

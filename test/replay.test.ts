@@ -250,6 +250,39 @@ describe("replay", () => {
     });
   }, subprocessTimeout);
 
+  test("a deleted stacked base uses the lower PR's pre-rebase history", async () => {
+    const remote = await pastPullRequest();
+    await remote.sh(["checkout", "-q", "-b", "lower", remote.base]);
+    const before = await remote.commit("lower.txt", "2026-11-11T08:00:00Z");
+    await remote.sh(["checkout", "-q", "-b", "upper"]);
+    const head = await remote.commit("upper.txt", "2026-11-11T12:00:00Z");
+    await remote.sh(["checkout", "-q", "-b", "rebased-lower", remote.laterBase]);
+    const after = await remote.commit("lower.txt", "2026-11-14T10:00:00Z");
+    await remote.sh(["checkout", "-q", "main"]);
+    await remote.sh(["branch", "-q", "-D", "lower", "rebased-lower"]);
+    const github = fakeGitHub({
+      pull: { title: "Upper feature", body: null, head: { sha: head }, created_at: remote.pull.createdAt,
+        base: { ref: "lower", sha: remote.laterBase } },
+      stackedPulls: { lower: [{
+        createdAt: "2026-11-11T09:00:00Z", headRefOid: after,
+        commits: { nodes: [{ commit: { oid: after } }] },
+        timelineItems: { nodes: [{ beforeCommit: { oid: before }, afterCommit: { oid: after } }] },
+      }] },
+    });
+    const forge = { ...githubForge({ fetch: github.fetch }), gitRemote: () => ({ url: remote.dir, env: {} }) };
+    const source = replay({ forge, repo: "octo/app", pr: 7, head, at: "2026-11-12T00:00:00Z", runDir: await tempDir() });
+    try {
+      const change = await source.resolve();
+      expect(change.base).toBe(before);
+      expect(change.snapshot?.base).toMatchObject({ value: before, provenance: "inferred" });
+      expect(change.snapshot?.base.how).toContain("stack-merge-base");
+      expect(change.paths.map(({ path }) => path)).toEqual(["upper.txt"]);
+      expect(github.requests.some(({ query }) => query?.includes("HEAD_REF_FORCE_PUSHED_EVENT"))).toBe(true);
+    } finally {
+      await source.dispose();
+    }
+  }, subprocessTimeout);
+
   test("a GitHub REST 502 becomes a failed replay record and a warning with the API status", async () => {
     const github = fakeGitHub({ status: 502 });
     const forge = githubForge({ token: "test-replay-token", fetch: github.fetch });

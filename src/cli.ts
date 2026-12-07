@@ -11,6 +11,7 @@ import { localTree } from "./local-tree.ts";
 import { recordNoteAnswer } from "./note-answers.ts";
 import { Pipeline, systemClock } from "./pipeline.ts";
 import { replay, replayInputError } from "./replay.ts";
+import { replayRange } from "./replay-range.ts";
 import { listSecretFiles } from "./secret-paths.ts";
 import { terminalSink } from "./terminal-sink.ts";
 
@@ -19,10 +20,13 @@ const usage = `usage: ${displayName} review [--previous <dir>] [--saved-report <
        ${displayName} answer <report-dir> <finding-key> ignored <reason>
        ${displayName} replay <owner/repo> <pr> [--head <sha> [--at <time>]] [--base <sha>]
                      [--saved-report <dir>] [--out <dir>]
+       ${displayName} replay --repo <local-repo> --head <sha> --base <sha>
+                     [--at <time>] [--saved-report <dir>] [--out <dir>]
 
 review reviews origin/main..HEAD plus your staged, unstaged and untracked work.
 replay reviews a past pull request as it was at --at (default: when --head was
-committed), reading GitHub with GITHUB_TOKEN and posting nothing. Both print the
+committed), reading GitHub with GITHUB_TOKEN. With --repo, replay reads the
+specified range from a local repository. Both print the
 findings, write report.json and summary.md, and exit 0 once the review starts.
 
 The model is reached through TRUNKR_MODEL_URL, TRUNKR_MODEL and TRUNKR_MODEL_KEY.
@@ -37,11 +41,12 @@ const deadlineMs = 55 * 60_000;
 type Command =
   | { name: "review"; options: Record<string, string> }
   | { name: "replay"; repo: string; pr: number; options: Record<string, string> }
+  | { name: "replay"; source: string; head: string; base: string; options: Record<string, string> }
   | { name: "answer"; dir: string; key: string; answer: string; options: Record<string, string> };
 
 const allowed: Record<Command["name"], string[]> = {
   review: ["repo", "from", "previous", "saved-report", "out"],
-  replay: ["from", "saved-report", "out", "head", "at", "base"],
+  replay: ["repo", "from", "saved-report", "out", "head", "at", "base"],
   answer: ["from"],
 };
 
@@ -68,9 +73,13 @@ function parse(args: string[]): Command | null {
     return { name, dir, key, answer: kind === "filed" ? `filed ${value}` : `ignored: ${value}`, options };
   }
 
+  if (replayInputError(options)) return null;
+  if ("repo" in options) {
+    const { repo, head, base } = options;
+    return !positional.length && repo && head && base ? { name, source: repo, head, base, options } : null;
+  }
   const [repo, pr] = positional;
   if (positional.length !== 2 || !repo || !/^[1-9][0-9]*$/.test(pr ?? "")) return null;
-  if (replayInputError(options)) return null;
   return { name, repo, pr: Number(pr), options };
 }
 
@@ -172,6 +181,10 @@ async function githubToken(host: string): Promise<string | null> {
 function changeSource(command: Exclude<Command, { name: "answer" }>, runDir: string, token: string | null): ChangeSource {
   if (command.name === "review") return localTree({ repo: command.options.repo as string, runDir });
   const { head, at, base } = command.options;
+  if ("source" in command) {
+    const source = resolve(command.options.from ?? process.cwd(), command.source);
+    return replayRange({ repo: source, source, head: command.head, base: command.base, runDir, ...(at ? { at } : {}) });
+  }
   return replay({
     forge: githubForge({
       token,
@@ -218,7 +231,7 @@ async function main(args: string[]): Promise<number> {
     return 2;
   }
   let token: string | null = null;
-  if (command.name === "replay") {
+  if (command.name === "replay" && "pr" in command) {
     const host = githubHost();
     if (host === null) {
       process.stderr.write(`${displayName}: GITHUB_API_URL and GITHUB_SERVER_URL name different hosts\n`);

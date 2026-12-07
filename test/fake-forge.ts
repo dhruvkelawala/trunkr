@@ -17,6 +17,7 @@ export function fakeGitHub(script: {
   timeline?: object[][];
   branches?: Record<string, object>;
   commits?: Record<string, object>;
+  stackedPulls?: Record<string, object[]>;
 }): { fetch: typeof fetch; requests: Request[] } {
   const requests: Request[] = [];
   const page = (pages: object[][] | undefined, cursor: string | null) => {
@@ -27,14 +28,15 @@ export function fakeGitHub(script: {
   const fake = async (url: string, init: { method?: string; headers?: Record<string, string>; body?: string } = {}) => {
     const { pathname } = new URL(url);
     const method = init.method ?? "GET";
-    const body = init.body ? (JSON.parse(init.body) as { query: string; variables: { cursor?: string | null; ref?: string; sha?: string } }) : null;
+    const body = init.body ? (JSON.parse(init.body) as { query: string; variables: { cursor?: string | null; ref?: string; sha?: string; branch?: string } }) : null;
     requests.push({ method, url, path: pathname, authorization: init.headers?.Authorization ?? null, query: body?.query ?? null });
     const json = (status: number, data: unknown) => new Response(JSON.stringify(data), { status });
     if (script.status) return json(script.status, { message: "upstream failed" });
     if (method === "GET" && /^\/repos\/[^/]+\/[^/]+\/pulls\/\d+$/.test(pathname)) return json(200, script.pull);
     if (method === "POST" && pathname === (script.graphqlPath ?? "/graphql") && body) {
       if (script.graphqlError) return json(200, { errors: [{ message: script.graphqlError }] });
-      const { ref, sha } = body.variables;
+      const { ref, sha, branch } = body.variables;
+      if (branch !== undefined) return json(200, { data: { repository: { pullRequests: { nodes: script.stackedPulls?.[branch] ?? [] } } } });
       if (ref !== undefined) {
         const target = script.branches?.[ref];
         return json(200, { data: { repository: { ref: target ? { target } : null } } });
@@ -82,6 +84,9 @@ export function fakeForge(script: {
         return { sha, committedAt, firstParent: parents.split(" ", 1)[0] || null };
       });
       return { tip: commits[0]!.sha, commits };
+    },
+    async stackHeads() {
+      return [];
     },
     gitRemote() {
       return { url: script.remote, env: { ...script.env } };

@@ -27,6 +27,7 @@ export interface Forge {
   pullRequestHistory(repo: string, number: number, signal?: AbortSignal): Promise<PullRequestHistory>;
   /** One batch of commit metadata from a branch or SHA. Null means the branch is missing. */
   commitHistory(repo: string, revision: CommitRevision, signal?: AbortSignal): Promise<CommitHistory | null>;
+  stackHeads(repo: string, branch: string, at: string, signal?: AbortSignal): Promise<string[]>;
   gitRemote(repo: string): GitRemote;
 }
 
@@ -72,6 +73,26 @@ const COMMIT_HISTORY = `query($owner: String!, $name: String!, $sha: GitObjectID
   }
 }
 ${HISTORY_FIELDS}`;
+
+const STACK_HEADS = `query($owner: String!, $name: String!, $branch: String!) {
+  repository(owner: $owner, name: $name) {
+    pullRequests(headRefName: $branch, first: 10, orderBy: { field: CREATED_AT, direction: DESC }) {
+      nodes {
+        createdAt headRefOid
+        commits(last: 100) { nodes { commit { oid } } }
+        timelineItems(first: 100, itemTypes: [HEAD_REF_FORCE_PUSHED_EVENT]) {
+          nodes { ... on HeadRefForcePushedEvent { beforeCommit { oid } afterCommit { oid } } }
+        }
+      }
+    }
+  }
+}`;
+type StackPull = {
+  createdAt: string;
+  headRefOid: string;
+  commits: { nodes: { commit: { oid: string } }[] };
+  timelineItems: { nodes: { beforeCommit?: { oid: string } | null; afterCommit?: { oid: string } | null }[] };
+};
 
 type CommitLink = { oid: string; committedDate: string; parents: { nodes: { oid: string }[] } };
 type CommitBatch = { oid: string; history: { nodes: CommitLink[] } };
@@ -208,6 +229,18 @@ export function githubForge({
           sha: oid, committedAt: committedDate, firstParent: parents.nodes[0]?.oid ?? null,
         })),
       };
+    },
+
+    async stackHeads(repo, branch, at, signal) {
+      const { owner, name } = splitRepo(repo);
+      const result = await graph<{ repository?: { pullRequests?: { nodes: StackPull[] } } }>(STACK_HEADS, { owner, name, branch }, signal);
+      const pulls = result?.repository?.pullRequests?.nodes;
+      if (!pulls) throw new Error("GitHub returned no history for the deleted stack branch");
+      return [...new Set(pulls.filter(({ createdAt }) => Date.parse(createdAt) <= Date.parse(at)).flatMap((pull) => [
+        pull.headRefOid,
+        ...pull.commits.nodes.map(({ commit }) => commit.oid),
+        ...pull.timelineItems.nodes.flatMap(({ beforeCommit, afterCommit }) => [beforeCommit?.oid, afterCommit?.oid]),
+      ]).filter((sha): sha is string => !!sha))];
     },
 
     gitRemote(repo) {

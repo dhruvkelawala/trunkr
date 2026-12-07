@@ -85,14 +85,16 @@ export function replay(options: ReplayOptions): ChangeSource {
   const stillWanted = () => {
     if (abandoned) throw new Error("the replay was abandoned");
   };
-  const inRepo = (dir: string, args: string[], extra: Record<string, string> = {}) => {
+  const inRepo = (dir: string, args: string[], extra: Record<string, string> = {}, allowExit?: number[]) => {
     stillWanted();
-    return git(args, { cwd: runDir, env: { GIT_DIR: dir, ...extra }, ...(signal ? { signal } : {}) }).then((text) => text.trim());
+    return git(args, {
+      cwd: runDir, env: { GIT_DIR: dir, ...extra }, ...(signal ? { signal } : {}), ...(allowExit ? { allowExit } : {}),
+    }).then((text) => text.trim());
   };
   const inHistory = (args: string[]) => inRepo(historyDir, args);
   const fetchHistory = (refspecs: string[]) => {
     const { url, env } = remote();
-    return inRepo(historyDir, ["fetch", "-q", "--no-tags", url, ...refspecs], env);
+    return inRepo(historyDir, ["fetch", "-q", "--no-tags", "--no-auto-maintenance", url, ...refspecs], env);
   };
   const initBare = async (dir: string) => {
     stillWanted();
@@ -147,6 +149,28 @@ export function replay(options: ReplayOptions): ChangeSource {
     return { status: "too-new" };
   }
 
+  async function stackBase(ref: string, head: string, at: string): Promise<string | undefined> {
+    const candidates = new Set<string>();
+    for (const sha of await forge.stackHeads(repo, ref, at, signal)) {
+      if (!commitId.test(sha)) throw new Error("GitHub returned an invalid stack head");
+      const have = await inHistory(["cat-file", "-e", `${sha}^{commit}`]).then(() => true, () => false);
+      if (!have) {
+        try {
+          await fetchHistory([sha]);
+        } catch (error) {
+          if (/not our ref|unadvertised object/i.test(String(error))) continue;
+          throw error;
+        }
+      }
+      const mergeBase = await inRepo(historyDir, ["merge-base", head, sha], {}, [1]);
+      if (mergeBase && mergeBase !== head) candidates.add(mergeBase);
+    }
+    const ranked = await Promise.all([...candidates].map(async (sha) => ({
+      sha, depth: Number(await inHistory(["rev-list", "--count", sha])),
+    })));
+    return ranked.sort((a, b) => b.depth - a.depth || a.sha.localeCompare(b.sha))[0]?.sha;
+  }
+
   async function inferBase(pull: PullRequest, history: PullRequestHistory, head: string, at: string): Promise<SourcedValue<string>> {
     const ref = valueAt(history.baseChanges, at, pull.baseRefName);
     const historical = await branchAtTime(ref, at);
@@ -158,6 +182,10 @@ export function replay(options: ReplayOptions): ChangeSource {
         provenance: "inferred",
         how: `branch-at-time: the last first-parent commit on ${ref} committed at or before ${at}`,
       };
+    }
+    if (historical.status === "missing") {
+      const stacked = await stackBase(ref, head, at);
+      if (stacked) return { value: stacked, provenance: "inferred", how: `stack-merge-base: closest ancestor shared with the lower PR from ${ref}` };
     }
     const why = historical.status === "missing" ? `${ref} no longer exists` : `${ref} has no commit at or before ${at}`;
     try {
@@ -216,7 +244,7 @@ export function replay(options: ReplayOptions): ChangeSource {
     await inHistory(["update-ref", "refs/trunkr/base", baseSha]);
 
     await initBare(storeDir);
-    await inRepo(storeDir, ["fetch", "-q", "--no-tags", historyDir, "+refs/trunkr/head:refs/trunkr/head", "+refs/trunkr/base:refs/trunkr/base"]);
+    await inRepo(storeDir, ["fetch", "-q", "--no-tags", "--no-auto-maintenance", historyDir, "+refs/trunkr/head:refs/trunkr/head", "+refs/trunkr/base:refs/trunkr/base"]);
     await rm(historyDir, { recursive: true, force: true });
 
     const mergeBase = await inRepo(storeDir, ["merge-base", baseSha, head]);

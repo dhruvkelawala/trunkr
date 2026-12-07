@@ -49,6 +49,36 @@ async function localGitHub() {
 }
 
 describe("trunkr replay", () => {
+  test("replays an exact local range without a PR or GitHub, including a reviewed head with no ref", async () => {
+    const source = await makeRepo({ "src/app.ts": "export const counter = 0;\n" });
+    const base = (await run(["git", "rev-parse", "HEAD"], { cwd: source.dir })).stdout.trim();
+    await Bun.write(`${source.dir}/src/app.ts`, "export const counter = 1;\n");
+    await run(["git", "commit", "-qam", "Reviewed change"], { cwd: source.dir });
+    const head = (await run(["git", "rev-parse", "HEAD"], { cwd: source.dir })).stdout.trim();
+    await run(["git", "reset", "--hard", base], { cwd: source.dir });
+    await Bun.write(`${source.dir}/later.ts`, "export const after = true;\n");
+    await run(["git", "add", "later.ts"], { cwd: source.dir });
+    await run(["git", "commit", "-qm", "A different tip"], { cwd: source.dir });
+    const refs = (await run(["git", "show-ref"], { cwd: source.dir })).stdout;
+    const caller = await tempDir();
+    const out = await tempDir();
+
+    const { code, stderr } = await run(
+      [`${trunkrHome}/bin/trunkr`, "replay", "--repo", source.dir, "--head", head, "--base", base,
+        "--saved-report", await savedReview(), "--out", out],
+      { cwd: caller, env: { ...testEnv, GITHUB_API_URL: "https://example.invalid", GITHUB_SERVER_URL: "https://different.invalid" }, allowFailure: true },
+    );
+
+    expect(stderr).toBe("");
+    expect(code).toBe(0);
+    expect(await Bun.file(`${out}/report.json`).json()).toMatchObject({
+      status: "complete", head, base,
+      selection: { selected: [{ path: "src/app.ts", status: "M" }], leftOut: [] },
+      snapshot: { pr: { value: null, provenance: "unavailable" } },
+    });
+    expect((await run(["git", "show-ref"], { cwd: source.dir })).stdout).toBe(refs);
+  });
+
   test("writes report.json and summary.md for a past PR, and only reads from GitHub", async () => {
     const github = await localGitHub();
     const out = await tempDir();
