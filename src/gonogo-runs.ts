@@ -3,7 +3,7 @@ import type { Finding } from "./report.ts";
 import { engineChoice } from "./engine.ts";
 import type { TrunkrFinding } from "./gonogo-score.ts";
 
-type RunReport = { status: string; findings: (Finding & { key?: string })[] };
+export type RunReport = { status: string; findings: (Finding & { key?: string })[] };
 
 const bare = (text: string) => text.trim().replace(/[.!?;:,]+$/, "");
 const upper = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);

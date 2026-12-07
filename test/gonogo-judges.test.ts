@@ -8,7 +8,7 @@ import { codexPath, dummyKey, makeRepo, responsesEndpoint, run, tempDir } from "
 const schema = { type: "object", additionalProperties: false, required: ["verdict"], properties: { verdict: { type: "string" } } };
 
 /** A stand-in `claude` that reports what it can see and do as its structured output. */
-async function fakeClaude(dir: string): Promise<string> {
+async function fakeClaude(dir: string, model = "claude-opus-5-5"): Promise<string> {
   const path = `${dir}/bin/claude`;
   await mkdir(`${dir}/bin`, { recursive: true });
   await writeFile(
@@ -21,7 +21,7 @@ if grep -q TOKEN "$checkout/.env" 2>/dev/null; then dotenv=seen; else dotenv=hid
 cwd_entries=$(ls -A | wc -l)
 env_names=$(env | cut -d= -f1 | grep -v -E '^(PWD|SHLVL|_|OLDPWD)$' | sort | tr '\\n' ' ')
 cat <<EOF
-{"is_error":false,"structured_output":{"file":"$(cat "$checkout/a.txt")","wrote":"$wrote","secret":"$secret","dotenv":"$dotenv","cwdEntries":$cwd_entries,"env":"$env_names","args":"$(echo "$@" | tr '"' "'" | tr '\\n' ' ')"},"usage":{"input_tokens":5,"cache_read_input_tokens":20,"cache_creation_input_tokens":3,"output_tokens":7}}
+{"is_error":false,"structured_output":{"file":"$(cat "$checkout/a.txt")","wrote":"$wrote","secret":"$secret","dotenv":"$dotenv","cwdEntries":$cwd_entries,"env":"$env_names","args":"$(echo "$@" | tr '"' "'" | tr '\\n' ' ')"},"usage":{"input_tokens":5,"cache_read_input_tokens":20,"cache_creation_input_tokens":3,"output_tokens":7},"modelUsage":{"${model}":{}}}
 EOF
 `,
   );
@@ -58,6 +58,23 @@ describe("the Claude judge", () => {
     expect(args).not.toContain(dummyKey);
     expect(usage).toEqual({ input_tokens: 28, cached_input_tokens: 20, output_tokens: 7, reasoning_output_tokens: 0 });
     expect(judge.tools(checkout)).toContain(`git -C ${checkout} <command>`);
+  }, 30_000);
+
+  test("rejects a successful reply from a different model when calibration requires served-model proof", async () => {
+    const home = await tempDir();
+    const repo = await makeRepo({ "a.txt": "the code" });
+    const claude = await fakeClaude(await tempDir(), "claude-other");
+    const judge = claudeJudge({
+      claude, bwrap: "bwrap", baseUrl: "http://127.0.0.1:9", key: dummyKey,
+      model: "claude-opus-5-5", effort: "high", workRoot: home, requireReportedModel: true,
+    });
+    let error = "";
+    try {
+      await judge.ask({ prompt: `${repo.dir} ${home}/inaccessible.txt`, schema, checkout: repo.dir });
+    } catch (caught) {
+      error = String(caught);
+    }
+    expect(error).toContain("Claude CLI did not report the requested model");
   }, 30_000);
 });
 

@@ -34,6 +34,7 @@ import {
 import { parseManifest, toReplay, type GateSnapshot, type Manifest } from "./gonogo-corpus.ts";
 import { claudeJudge, codexJudge, type Judge, type JudgeUsage } from "./gonogo-judges.ts";
 import { runFindings, sameInputs, type RunInputs } from "./gonogo-runs.ts";
+import { checkoutFor, makeStores } from "./gonogo-workplace.ts";
 import { score } from "./gonogo-score.ts";
 import { git } from "./git.ts";
 import { sha256 } from "./selector-gate.ts";
@@ -120,37 +121,6 @@ function basesOf(loaded: Awaited<ReturnType<typeof load>>) {
   return { bases, disagreed };
 }
 
-const storeOf = (dir: string, repo: string) => `${dir}/judging/stores/${repo.replace("/", "__")}.git`;
-
-/** Each repo's bare store of fetched commits, made before any worker runs so none race to make it. */
-async function makeStores(dir: string, repos: string[]): Promise<void> {
-  for (const repo of new Set(repos)) {
-    const store = storeOf(dir, repo);
-    if (await exists(store)) continue;
-    await mkdir(`${dir}/judging/stores`, { recursive: true });
-    await git(["init", "-q", "--bare", store], { cwd: dir });
-    await git(["config", "uploadpack.allowAnySHA1InWant", "true"], { cwd: dir, env: { GIT_DIR: store } });
-  }
-}
-
-/** A checkout of the snapshot's head with its base, in the judging folder, with no remote and its own objects. */
-async function checkoutFor(dir: string, snapshot: GateSnapshot, base: string | null): Promise<string> {
-  const store = storeOf(dir, snapshot.repo);
-  const shas = [snapshot.head, ...(base ? [base] : [])];
-  const auth = ["-c", "credential.helper=", "-c", "credential.helper=!gh auth git-credential"];
-  for (const sha of shas) {
-    const have = await git(["cat-file", "-e", `${sha}^{commit}`], { cwd: dir, env: { GIT_DIR: store } }).then(() => true, () => false);
-    if (!have) await git([...auth, "fetch", "-q", "--no-tags", `https://github.com/${snapshot.repo}.git`, sha], { cwd: dir, env: { GIT_DIR: store } });
-  }
-  const checkout = `${dir}/judging/checkouts/${snapshot.id}`;
-  await rm(checkout, { recursive: true, force: true });
-  await mkdir(checkout, { recursive: true });
-  await git(["init", "-q", checkout], { cwd: dir });
-  await git(["fetch", "-q", "--no-tags", store, ...shas], { cwd: checkout });
-  await git(["-c", "advice.detachedHead=false", "checkout", "-q", "--detach", snapshot.head], { cwd: checkout });
-  return checkout;
-}
-
 const judgeFor = (name: JudgeName, url: string, key: string, workRoot: string): Judge => {
   const spec = judgeSpecs[name];
   const common = { baseUrl: url, key, model: spec.model, effort: spec.effort, workRoot };
@@ -217,7 +187,7 @@ async function judgeAll(dir: string, names: JudgeName[], jobs: number): Promise<
   const rubrics = new Map(rubricSessions({ snapshots: loaded.manifest.snapshots, replayed: ids, arms: armList, seed }).map((session) => [session.snapshot, session]));
   const { bases } = basesOf(loaded);
   for (const name of names) for (const step of ["label", "rubric"]) await mkdir(`${dir}/judging/${name}/${step}`, { recursive: true });
-  await makeStores(dir, loaded.replayed.map(({ repo }) => repo));
+  await makeStores(`${dir}/judging`, loaded.replayed.map(({ repo }) => repo));
   const judges = names.map((name) => ({ name, judge: judgeFor(name, url, key, `${dir}/judging/work`) }));
 
   const tally = { snapshots: 0, sessions: 0, failed: 0, snapshotsFailed: 0 };
@@ -230,7 +200,7 @@ async function judgeAll(dir: string, names: JudgeName[], jobs: number): Promise<
       const base = bases.get(snapshot.id) ?? null;
       // Made once, when the first session without a saved answer needs it, and shared by both judges.
       let checkout: Promise<string> | null = null;
-      const made = () => (checkout ??= checkoutFor(dir, snapshot, base));
+      const made = () => (checkout ??= checkoutFor(`${dir}/judging`, snapshot, base));
       try {
         await Promise.all(
           judges.map(async ({ name, judge }) => {

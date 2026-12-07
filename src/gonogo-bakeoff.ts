@@ -36,6 +36,16 @@ const shuffled = <T>(values: T[], key: (value: T) => string, seed: string) =>
 type Source = { id: string; path: string; startLine: number | null; endLine: number | null; title: string; text: string };
 const shown = (id: string, source: Source): ShownFinding => ({ id, path: source.path, startLine: source.startLine, endLine: source.endLine, title: source.title, text: source.text });
 
+export function blindFindings(snapshot: string, findings: Source[], seed: string) {
+  const sources: Record<string, string> = {};
+  const blinded = shuffled(findings, ({ id }) => `${snapshot}\n${id}`, seed).map((finding, index) => {
+    const id = `F${index + 1}`;
+    sources[id] = finding.id;
+    return shown(id, finding);
+  });
+  return { findings: blinded, sources };
+}
+
 function codexIndex(snapshots: GateSnapshot[]) {
   const index = new Map<string, { finding: Source; snapshot: GateSnapshot }>();
   for (const snapshot of snapshots) for (const finding of snapshot.codex?.findings ?? []) index.set(finding.id, { finding, snapshot });
@@ -55,11 +65,7 @@ export function labelSessions(input: { snapshots: GateSnapshot[]; replayed: stri
     ]);
     const hereIds = new Set(here.map((finding) => finding.id));
     const away = [...named].filter((other) => !hereIds.has(other)).map((other) => codex.get(other) as { finding: Source; snapshot: GateSnapshot });
-    const sources: Record<string, string> = {};
-    const findings = shuffled(here, (finding) => `${id}\n${finding.id}`, input.seed).map((finding, index) => {
-      sources[`F${index + 1}`] = finding.id;
-      return shown(`F${index + 1}`, finding);
-    });
+    const { findings, sources } = blindFindings(id, here, input.seed);
     const elsewhere = shuffled(away, ({ finding }) => `${id}\n${finding.id}`, input.seed).map(({ finding, snapshot: at }, index) => {
       sources[`E${index + 1}`] = finding.id;
       return { ...shown(`E${index + 1}`, finding), when: Date.parse(at.at) < Date.parse(snapshot.at) ? ("earlier" as const) : ("later" as const) };
@@ -73,7 +79,7 @@ export type Workplace = { checkout: string; base: string | null; tools: string }
 
 const lines = (finding: ShownFinding) =>
   finding.startLine === null ? "?" : finding.endLine === null || finding.endLine === finding.startLine ? `${finding.startLine}` : `${finding.startLine}-${finding.endLine}`;
-const listed = (finding: ShownFinding) => `${finding.id}. ${finding.path}:${lines(finding)}\n${finding.title}\n${finding.text}`;
+export const listed = (finding: ShownFinding) => `${finding.id}. ${finding.path}:${lines(finding)}\n${finding.title}\n${finding.text}`;
 const changeOf = ({ checkout, base }: Workplace) =>
   base
     ? `The change under review is \`git -C ${checkout} diff ${base} HEAD\`.`

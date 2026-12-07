@@ -14,13 +14,14 @@ import { listSecretFiles } from "./secret-paths.ts";
 
 export type JudgeUsage = { input_tokens: number; cached_input_tokens: number; output_tokens: number; reasoning_output_tokens: number };
 export type JudgeAnswer = { answer: unknown; ms: number; usage: JudgeUsage | null };
+export class JudgeModelMismatch extends Error {}
 
 export type Judge = {
   model: string;
   effort: string;
   /** The tool instruction a prompt ends with, for a judge working on `checkout`. */
   tools(checkout: string): string;
-  ask(input: { prompt: string; schema: object; checkout: string }, signal?: AbortSignal): Promise<JudgeAnswer>;
+  ask(input: { prompt: string; schema: object; checkout: string; base?: string | null }, signal?: AbortSignal): Promise<JudgeAnswer>;
 };
 
 type Common = { baseUrl: string; key: string; model: string; effort: string; /** Where each session's own folder is made. */ workRoot: string };
@@ -52,7 +53,7 @@ function spawnText(command: string, args: string[], options: { cwd: string; env:
  * home and runtime folder) is covered by an empty folder, apart from the checkout, the session's
  * folder and the CLI.
  */
-export function claudeJudge(options: Common & { claude: string; bwrap: string; hide?: string[] }): Judge {
+export function claudeJudge(options: Common & { claude: string; bwrap: string; hide?: string[]; requireReportedModel?: boolean }): Judge {
   const tools = (checkout: string) =>
     `Use Read, Glob and Grep on ${checkout}, and git show, git diff and git log as single plain commands of the form \`git -C ${checkout} <command> ...\`.`;
   return {
@@ -110,13 +111,16 @@ export function claudeJudge(options: Common & { claude: string; bwrap: string; h
       const started = Date.now();
       try {
         const ran = await spawnText(options.bwrap, [...sandbox, "--", claude, ...args], { cwd: work, env, input: prompt, ...(signal ? { signal } : {}) });
-        let result: { is_error?: boolean; result?: string; structured_output?: unknown; usage?: Record<string, number> };
+        let result: { is_error?: boolean; result?: string; structured_output?: unknown; usage?: Record<string, number>; modelUsage?: unknown };
         try {
           result = JSON.parse(ran.stdout);
         } catch {
           throw new Error(`claude exited ${ran.code} without a JSON result: ${lastLines(ran.stderr || ran.stdout)}`);
         }
         if (ran.code !== 0 || result.is_error || result.structured_output === undefined) throw new Error(`claude exited ${ran.code}: ${lastLines(result.result ?? ran.stderr)}`);
+        if (options.requireReportedModel && (!result.modelUsage || !Object.hasOwn(result.modelUsage, options.model))) {
+          throw new JudgeModelMismatch("Claude CLI did not report the requested model");
+        }
         const usage = result.usage ?? {};
         const cached = usage.cache_read_input_tokens ?? 0;
         return {

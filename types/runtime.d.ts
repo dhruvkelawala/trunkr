@@ -29,14 +29,18 @@ declare class Request {
   json(): Promise<any>;
 }
 declare class URL {
-  constructor(url: string);
+  constructor(url: string, base?: string);
   readonly pathname: string;
   readonly hostname: string;
+  readonly protocol: string;
+  readonly username: string;
+  readonly password: string;
   readonly hash: string;
+  toString(): string;
 }
 declare function fetch(
   url: string,
-  init?: { method?: string; headers?: Record<string, string>; body?: string; signal?: AbortSignal },
+  init?: { method?: string; headers?: Record<string, string>; body?: string; signal?: AbortSignal; redirect?: "error" },
 ): Promise<Response>;
 declare class TextDecoder {
   decode(bytes: Uint8Array): string;
@@ -49,6 +53,7 @@ interface AbortSignal {
   addEventListener(type: "abort", listener: () => void, options?: { once?: boolean }): void;
   removeEventListener(type: "abort", listener: () => void): void;
 }
+declare const AbortSignal: { timeout(ms: number): AbortSignal; any(signals: AbortSignal[]): AbortSignal };
 declare class AbortController {
   readonly signal: AbortSignal;
   abort(): void;
@@ -64,6 +69,7 @@ declare const process: {
   argv: string[];
   cwd(): string;
   exit(code: number): never;
+  umask(mask: number): number;
   kill(pid: number, signal: string): void;
   stdout: { write(text: string): void };
   stderr: { write(text: string): void };
@@ -115,6 +121,7 @@ declare module "node:fs/promises" {
   export function open(path: string, flags: number): Promise<FileHandle>;
   export function mkdir(path: string, options: { recursive: true }): Promise<string | undefined>;
   export function mkdtemp(prefix: string): Promise<string>;
+  export function rename(oldPath: string, newPath: string): Promise<void>;
   export function chmod(path: string, mode: number): Promise<void>;
   export function symlink(target: string, path: string): Promise<void>;
   export function rm(path: string, options: { recursive?: true; force: true }): Promise<void>;
