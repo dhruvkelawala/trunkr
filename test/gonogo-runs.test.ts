@@ -60,6 +60,14 @@ describe("whether every run had the same trunkr inputs", () => {
     expect(sameInputs([{ inputs }, {}])).toEqual({ runs: 2, unrecorded: 1, distinct: 1, identical: false });
     expect(sameInputs([]).identical).toBe(false);
   });
+
+  test("counts older runs as baseline and tells baseline and frequency-check runs apart", () => {
+    const legacy = { inputs };
+    const baseline = { inputs: { ...inputs, frequencyChecks: false } };
+    const calibrated = { inputs: { ...inputs, frequencyChecks: true } };
+    expect(sameInputs([legacy, baseline]).identical).toBe(true);
+    expect(sameInputs([baseline, calibrated]).identical).toBe(false);
+  });
 });
 
 describe("the engine a replay records", () => {

@@ -16,6 +16,7 @@ Run inside a repository, `trunkr review` reviews `origin/main..HEAD` plus staged
 - `review.pi`: review runs the Pi engine by default, and the Codex engine with `TRUNKR_ENGINE=codex`; a Pi preflight failure is reported in Pi's own words.
 - `review.state`: `summary.md` carries the same findings state and stable keys as `report.json` in a hidden `<!-- trunkr:state … -->` comment. `--previous` loads that state from a chosen report directory.
 - `review.answers`: `trunkr answer` records a filed issue or a reason to ignore a note. A later review carries forward both answers and skips the notes.
+- `review.frequency`: the opt-in verify method can assign rare low and medium findings to the note tier. High, critical, security, data and concurrency findings stay fixes.
 
 ## How to get to it (user POV)
 
@@ -112,6 +113,37 @@ jq -e --slurpfile first "$C/review-notes/report.json" \
 ```
 
 The `jq` command prints `true`. Check doctor after the review to confirm the original scratch repository kept the same `.git` digest. On `1a0b8d9`, the `answer` command printed usage and exited 2.
+
+### Frequency and the fix tier
+
+Seed six rare findings and verdicts. Run the same snapshot with and without the calibration switch.
+
+```sh
+mkdir "$RD/saved-frequency"
+jq '.findings[0] as $f | .findings = ((["correctness", "security", "data", "concurrency"] |
+  map(. as $category | $f + {category:$category, frequency:"rare", title:("VERIFY-RARE " + $category)})) +
+  (["high", "critical"] | map(. as $severity | $f + {severity:$severity, frequency:"rare", title:("VERIFY-RARE " + $severity + " correctness")})))' \
+  "$RD/saved/report.json" > "$RD/saved-frequency/report.json"
+jq '.verdicts[0] as $v | .verdicts = ([0,1,2,3,4,5] | map(. as $index | $v + {index:$index, frequency:"rare"}))' \
+  "$RD/saved/verdicts.json" > "$RD/saved-frequency/verdicts.json"
+bun "$V" exec --run "$RUN" --cwd "$RD/scratch/work" -- trunkr review \
+  --saved-report "$RD/saved-frequency" --out "$C/review-frequency-default" > "$C/review-frequency-default.txt" 2>&1
+bun "$V" exec --run "$RUN" --cwd "$RD/scratch/work" -- env TRUNKR_TRY_FINDING_TIERS=1 trunkr review \
+  --saved-report "$RD/saved-frequency" --out "$C/review-frequency" > "$C/review-frequency.txt" 2>&1
+```
+
+The default has six fixes. The calibration run prints `5 open fixes.` and a `NOTE MEDIUM app.ts:1 VERIFY-RARE correctness` line after the fixes. Both `jq` commands print `true`.
+
+```sh
+jq -e '.fix_count == 6 and ([.findings[].tier] | all(. == "fix"))' "$C/review-frequency-default/report.json"
+jq -e '.fix_count == 5 and ([.findings[] | [.severity, .category, .frequency, .tier]] ==
+  [["critical","correctness","rare","fix"],["high","correctness","rare","fix"],
+   ["medium","security","rare","fix"],["medium","data","rare","fix"],
+   ["medium","concurrency","rare","fix"],["medium","correctness","rare","note"]])' \
+  "$C/review-frequency/report.json"
+```
+
+On `f687d78`, the calibration drive reported six fixes and the five-fix check printed `false`.
 
 ### Engine choice
 

@@ -29,6 +29,7 @@ Each drive in the feature files already writes its captures to `$C=$HOME/.cache/
 - `review/report.json` and `review/summary.md`, or `replay/...`: the outcome, the selection and the provenance.
 - `review-tiers.txt` and `review-tiers/` show fix and note order, matching tiers in the report and hidden state, and the score and open note count.
 - `answer-filed.txt`, `answer-ignored.txt`, `review-refused/` and `review-after-answers/` show both answers carried through a preflight refusal into the next review. `review-after-answers.txt` shows the open fix count.
+- `review-frequency.txt` and `review-frequency/` show the rare medium correctness note and the five fixes protected by severity or category. `review-frequency-default/` shows the same saved findings before opting in.
 - `replay-requests.log`: one line per GitHub request the replay made, all `ALLOW`, with no `REFUSE`.
 
 Add a transcript of the assertions. Run the feature's `jq -e` and `grep` lines, then `bun $V doctor --run $RUN`, and keep their output with the commands as `$C/assertions.txt`. Before keeping or publishing anything:

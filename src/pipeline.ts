@@ -5,7 +5,7 @@ import { loadPolicy } from "./policy.ts";
 import { renderPrompt, renderVerifyPrompt } from "./prompt.ts";
 import { redact } from "./redact.ts";
 import { advance, recheckFixed, score, trustedState, type FindingsState, type StateFinding } from "./findings.ts";
-import { applyVerdicts, parseReport, parseVerdicts, reportSchema, verdictSchema, type Finding, type Verdict } from "./report.ts";
+import { applyVerdicts, parseReport, parseVerdicts, passSchemas, type Finding, type Verdict } from "./report.ts";
 import { resolveRules } from "./rules.ts";
 import { select } from "./select.ts";
 import type { Sink } from "./terminal-sink.ts";
@@ -31,6 +31,7 @@ export type PipelineConfig = {
   /** Values that must never appear in a warning or a failed record. */
   secrets: readonly string[];
   model: string | null;
+  frequencyChecks?: boolean;
 };
 
 export type RunResult = {
@@ -62,30 +63,32 @@ async function review(
   earlier: FindingsState | null,
   engine: Engine,
   config: PipelineConfig,
+  schemas: ReturnType<typeof passSchemas>,
   signal: AbortSignal,
   timed: <T>(pass: PassTiming["pass"], work: () => Promise<T>) => Promise<T>,
 ): Promise<Outcome> {
   const policy = await loadPolicy(change);
   const selection = await select(change, policy);
   const rules = await resolveRules(policy, selection);
-  const prompt = await renderPrompt(change, selection, rules);
+  const prompt = await renderPrompt(change, selection, rules, config.frequencyChecks);
   const verify = async (items: Finding[]) => {
-    // Only the finding itself goes to the model, never trunkr's key or status.
-    const findings = items.map(({ key: _key, status: _status, fixed_in: _fixedIn, tier: _tier, answer: _answer, ...finding }: Finding & Partial<StateFinding>) => finding);
-    const prompt = await renderVerifyPrompt(change, rules, findings);
-    return parseVerdicts(findings, await timed("verify", () => engine.verify({ prompt, findings, schema: verdictSchema, change }, signal)));
+    const findings = items.map(({ key: _key, status: _status, fixed_in: _fixedIn, tier: _tier, answer: _answer, frequency: _frequency, ...finding }: Finding & Partial<StateFinding>) =>
+      finding,
+    );
+    const prompt = await renderVerifyPrompt(change, rules, findings, config.frequencyChecks);
+    return parseVerdicts(findings, await timed("verify", () => engine.verify({ prompt, findings, schema: schemas.verify, change }, signal)));
   };
   // Earlier open findings are rechecked at the new head, in a fresh session beside the review.
   const recheckable = earlier && earlier.head !== change.head
     ? earlier.findings.filter(({ status, tier, answer }) => status === "open" && (tier === "fix" || answer === undefined))
     : [];
   const [report, rechecked] = await Promise.all([
-    timed("review", () => engine.review({ prompt, schema: reportSchema, change }, signal)).then(parseReport),
+    timed("review", () => engine.review({ prompt, schema: schemas.review, change }, signal)).then(parseReport),
     recheckable.length ? verify(recheckable) : Promise.resolve([]),
   ]);
   const fixedKeys = new Set(recheckable.filter((_, index) => recheckFixed(rechecked[index] as Verdict)).map(({ key }) => key));
   const { kept, dropped } = report.findings.length
-    ? applyVerdicts(report.findings, await verify(report.findings))
+    ? applyVerdicts(report.findings, await verify(report.findings), config.frequencyChecks)
     : { kept: [], dropped: [] };
   const { open, fixed, since, state } = advance(earlier, kept, fixedKeys, { head: change.head, base: change.base });
   return {
@@ -119,6 +122,7 @@ async function review(
  */
 async function run(source: ChangeSource, config: PipelineConfig, engine: Engine, sink: Sink, clock: Clock): Promise<RunResult> {
   const work = new AbortController();
+  const schemas = passSchemas(config.frequencyChecks ?? false);
   let change: Change | null = null;
   let earlier: FindingsState | null = null;
   const timings: PassTiming[] = [];
@@ -135,11 +139,11 @@ async function run(source: ChangeSource, config: PipelineConfig, engine: Engine,
   };
   const body = async (): Promise<Outcome> => {
     if (sink.localState) earlier = await sink.localState();
-    const preflight = await engine.preflight(work.signal);
+    const preflight = await engine.preflight(work.signal, schemas.review);
     if (!preflight.ok) throw new Error(`engine preflight refused: ${preflight.reason}`);
     earlier ??= await readEarlier(sink, work.signal);
     change = await source.resolve(work.signal);
-    return review(change, earlier, engine, config, work.signal, timed);
+    return review(change, earlier, engine, config, schemas, work.signal, timed);
   };
   const deadline = clock.sleep(config.deadlineMs, work.signal).then(() => {
     throw new DeadlineReached(config.deadlineMs);

@@ -3,11 +3,81 @@ import type { ChangeSource } from "../src/change.ts";
 import { findingKey } from "../src/findings.ts";
 import { localTree } from "../src/local-tree.ts";
 import { Pipeline } from "../src/pipeline.ts";
+import { strictError } from "../src/report.ts";
 import { config, fakeClock, fakeEngine, finding, makeRepo, recordingSink, report, subprocessTimeout, tempDir, trunkrHome, verdicts } from "./support.ts";
 
 setDefaultTimeout(subprocessTimeout);
 
 describe("Pipeline.run", () => {
+  test("the worth-fixing check uses verified frequency and keeps high, critical and exempt findings as fixes", async () => {
+    const repo = await makeRepo();
+    await repo.write("src/app.ts", "export const a = 5;\n");
+    const proposed = report([
+      finding({ severity: "medium", title: "Rare counter input", frequency: "common" }),
+      finding({ severity: "high", title: "High correctness finding", frequency: "rare" }),
+      finding({ severity: "critical", title: "Critical correctness finding", frequency: "rare" }),
+      finding({ severity: "medium", title: "Ordinary counter input", frequency: "rare" }),
+      ...(["security", "data", "concurrency"] as const).map((category) =>
+        finding({ category, severity: "medium", title: `Rare ${category} problem`, frequency: "rare" }),
+      ),
+    ]);
+    const frequencies = ["rare", "rare", "rare", "common", "rare", "rare", "rare"];
+    const checked = JSON.parse(verdicts(frequencies.map(() => ({}))));
+    checked.verdicts.forEach((verdict: { frequency: string }, index: number) => { verdict.frequency = frequencies[index]!; });
+    const schemaErrors: (string | null)[] = [];
+    const verifyPrompts: string[] = [];
+    const engine = fakeEngine({
+      review: ({ schema }) => {
+        schemaErrors.push(strictError(JSON.parse(proposed), schema));
+        return proposed;
+      },
+      verify: ({ prompt, schema }) => {
+        verifyPrompts.push(prompt);
+        schemaErrors.push(strictError(checked, schema));
+        return JSON.stringify(checked);
+      },
+    });
+    const preflight = engine.preflight;
+    engine.preflight = (signal, schema) => {
+      schemaErrors.push(schema ? strictError(JSON.parse(proposed), schema) : "missing preflight schema");
+      return preflight(signal, schema);
+    };
+    const sink = recordingSink();
+
+    await Pipeline.run(localTree({ repo: repo.dir, runDir: await tempDir() }), config({ frequencyChecks: true }), engine, sink, fakeClock());
+
+    const { outcome } = sink.delivered[0]!;
+    expect(outcome.fix_count).toBe(6);
+    expect(Object.fromEntries(outcome.findings.map(({ title, frequency, tier }) => [title, [frequency, tier]]))).toEqual({
+      "Rare counter input": ["rare", "note"],
+      "High correctness finding": ["rare", "fix"],
+      "Critical correctness finding": ["rare", "fix"],
+      "Ordinary counter input": ["common", "fix"],
+      "Rare security problem": ["rare", "fix"],
+      "Rare data problem": ["rare", "fix"],
+      "Rare concurrency problem": ["rare", "fix"],
+    });
+    expect(schemaErrors).toEqual([null, null, null]);
+    expect(engine.prompts[0]).toContain("## Frequency and proportionality");
+    expect(verifyPrompts[0]).toContain("## Worth fixing");
+    expect(verifyPrompts[0]).toContain("settle five questions");
+    expect(verifyPrompts[0]).not.toContain("the four answers");
+    expect(verifyPrompts[0]?.split("<findings>")[1]).not.toContain('"frequency":');
+  });
+
+  test("the review prompt exempts security, data and concurrency from proportionality", async () => {
+    const repo = await makeRepo();
+    await repo.write("src/app.ts", "export const a = 8;\n");
+    const security = finding({ category: "security", severity: "medium", frequency: "rare" });
+    const engine = fakeEngine({ review: report([security]) });
+    const sink = recordingSink();
+
+    await Pipeline.run(localTree({ repo: repo.dir, runDir: await tempDir() }), config({ frequencyChecks: true }), engine, sink, fakeClock());
+
+    expect(engine.prompts[0]).toContain("Report security, data and concurrency findings that pass the other checks even when their fixes call for more rigor than the repository shows.");
+    expect(sink.delivered[0]?.outcome.findings).toEqual([{ ...security, tier: "fix", key: findingKey(security) }]);
+  });
+
   test("reviews the snapshot, keeps only verified findings and hands them to the sink", async () => {
     const repo = await makeRepo({ "src/app.ts": "export const a = 1;\n", "src/old.ts": "gone\n" });
     await repo.write("src/new.ts", "export const n = 2;\n");
@@ -63,7 +133,7 @@ describe("Pipeline.run", () => {
     };
     const verifyPrompts: string[] = [];
     const engine = fakeEngine({
-      review: report([finding()]),
+      review: report([finding({ frequency: "rare" })]),
       verify: (input) => {
         verifyPrompts.push(input.prompt);
         return verdicts([{}]);
@@ -75,12 +145,14 @@ describe("Pipeline.run", () => {
 
     const { head } = sink.delivered[0]!.outcome;
     const policy = (await repo.git("rev-parse", "origin/main")).trim();
-    const reviewMethod = (await Bun.file(`${trunkrHome}/prompts/review.md`).text()).trim();
-    const [verifyMethod = ""] = (await Bun.file(`${trunkrHome}/prompts/verify.md`).text()).split("{{");
+    const [reviewMethod = ""] = (await Bun.file(`${trunkrHome}/prompts/review.md`).text()).split("\n\n<!-- frequency-checks -->");
     const [reviewPrompt = "", verifyPrompt = ""] = [engine.prompts[0], verifyPrompts[0]];
     expect(reviewPrompt).toContain(reviewMethod);
     expect(reviewPrompt).toContain(`- Policy commit: ${policy}`);
-    expect(verifyPrompt).toContain(verifyMethod);
+    expect(verifyPrompt).toContain("For each finding, settle four questions from this repository.");
+    expect(reviewPrompt).not.toContain("## Frequency and proportionality");
+    expect(verifyPrompt).not.toContain("## Worth fixing");
+    expect(verifyPrompt).not.toContain('"frequency":');
     expect(verifyPrompt).toContain(`\`git diff ${policy} ${head}\``);
     expect(verifyPrompt).toContain(`- Policy commit: ${policy}`);
     expect(verifyPrompt).not.toContain("{{");

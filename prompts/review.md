@@ -66,10 +66,25 @@ A finding's `suggestion` has to fix the defect without undoing the change. Befor
 
 Inventory all changed entries yourself with `git diff --name-status -z --find-renames <merge base> <head> --`, including deletions and binaries. Match that inventory against the selected and left-out files below. Mark a file reviewed only after reading its diff, its rule and the context it needs. A selected file you could not review is skipped with a reason, never counted as reviewed.
 
+<!-- frequency-checks -->
+## Frequency and proportionality
+
+In each finding's `input`, state what this change adds, name who encounters the problem, and describe the setup that triggers it. Set `frequency` using these definitions.
+
+- `common` for an ordinary user or caller.
+- `plausible` for a realistic but less common setup.
+- `rare` for a setup that requires unusual configuration, platforms or inputs.
+
+Judge concurrency at realistic load across the system. Apply proportionality on your final pass over the findings. For performance, correctness, operations and tests, report a finding only if its fix demands a level of rigor already present in the rest of the repository. Report security, data and concurrency findings that pass the other checks even when their fixes call for more rigor than the repository shows.
+
+<!-- /frequency-checks -->
 ## Report
 
 Return the review as the structured result:
 
 - `change_model`: three to six sentences on what the change does and what it means for security and performance overall.
 - `findings`: one entry per finding with `path`, `start_line` and `end_line` in the new file, `severity`, `category`, `confidence`, a one-line `title`, and `input`, `operation` and `consequence` as plain sentences. Add `suggestion` only when you know the smallest fix that also keeps the change's goal and constraints, as "Check each suggested fix against the change's goal" says; otherwise leave it out and keep the finding.
+<!-- frequency-checks -->
+  Include `frequency` on each finding.
+<!-- /frequency-checks -->
 - `coverage`: `status` (`complete`, `incomplete` or `nothing-selected`), counts of all changed, selected and reviewed files, `skipped` paths with reasons, and `context_limits` listing anything you needed and could not read.

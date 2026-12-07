@@ -12,6 +12,7 @@ import { recordNoteAnswer } from "./note-answers.ts";
 import { Pipeline, systemClock } from "./pipeline.ts";
 import { replay, replayInputError } from "./replay.ts";
 import { replayRange } from "./replay-range.ts";
+import { frequencyChecksEnabled } from "./report.ts";
 import { listSecretFiles } from "./secret-paths.ts";
 import { terminalSink } from "./terminal-sink.ts";
 
@@ -245,7 +246,12 @@ async function main(args: string[]): Promise<number> {
   const key = process.env.TRUNKR_MODEL_KEY;
   const result = await Pipeline.run(
     changeSource(command, runDir, token),
-    { deadlineMs, secrets: [key, token].filter((secret): secret is string => !!secret), model: process.env.TRUNKR_MODEL ?? null },
+    {
+      deadlineMs,
+      secrets: [key, token].filter((secret): secret is string => !!secret),
+      model: process.env.TRUNKR_MODEL ?? null,
+      frequencyChecks: frequencyChecksEnabled(process.env),
+    },
     engine,
     terminalSink(outDir, undefined, previous),
     systemClock,

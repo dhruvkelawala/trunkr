@@ -56,9 +56,9 @@ export type EngineInputs = { name: "codex" } | { name: "pi"; pi: string; verifyM
 
 /**
  * What decides a replay's review besides its snapshot: prompt hashes, a hash over trunkr's source,
- * Codex's version, and the engine.
+ * Codex's version, the engine, and whether frequency checks were enabled.
  */
-export type RunInputs = { prompts: Record<string, string>; source: string; codex: string; engine?: EngineInputs };
+export type RunInputs = { prompts: Record<string, string>; source: string; codex: string; engine?: EngineInputs; frequencyChecks?: boolean };
 
 /**
  * The engine a replay with settings `env` runs, as cli.ts picks it, or a throw where trunkr would
@@ -86,7 +86,7 @@ export function mixedEngine(finished: { inputs?: RunInputs }[], current: EngineI
 
 /** Whether every run recorded the same inputs. A run that recorded none, or no runs at all, is not proof. */
 export function sameInputs(runs: { inputs?: RunInputs }[]) {
-  const recorded = runs.flatMap(({ inputs }) => (inputs ? [JSON.stringify(inputs)] : []));
+  const recorded = runs.flatMap(({ inputs }) => (inputs ? [JSON.stringify({ ...inputs, frequencyChecks: inputs.frequencyChecks ?? false })] : []));
   const distinct = new Set(recorded).size;
   const unrecorded = runs.length - recorded.length;
   return { runs: runs.length, unrecorded, distinct, identical: runs.length > 0 && unrecorded === 0 && distinct === 1 };

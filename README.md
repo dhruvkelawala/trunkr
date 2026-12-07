@@ -43,6 +43,8 @@ trunkr review
 
 `TRUNKR_EFFORT` and `TRUNKR_VERIFY_EFFORT` set the review and verify effort (default `xhigh` and `medium`). Before the review, trunkr starts the platform's sandbox and sends one request per model with the real report schema. On Linux, trunkr looks for bubblewrap in `TRUNKR_BWRAP`, on `PATH`, then in Codex's install. On macOS it uses Seatbelt via `/usr/bin/sandbox-exec`, which ships with macOS. [SECURITY.md](SECURITY.md) describes what Pi's tools can reach.
 
+`TRUNKR_TRY_FINDING_TIERS=1` enables the frequency and proportionality checks for calibration. The review names who encounters each finding, and verify estimates its `frequency` independently. Rare low or medium findings can become notes. High and critical findings and findings about security, data or concurrency stay in the fix tier after verification. Those three categories are also exempt from proportionality. The calibrated prompts need the held-out results before they become the default.
+
 ### The Codex engine
 
 `TRUNKR_ENGINE=codex` runs Codex CLI instead, for both passes on `TRUNKR_MODEL`, against an endpoint that serves the Responses API. It needs the pinned Codex package, because its Linux sandbox uses the bundled `bwrap`. A Codex from `npm` or a version manager's shim won't do, so set `TRUNKR_CODEX` to the installed `bin/codex`:

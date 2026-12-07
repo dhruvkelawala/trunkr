@@ -59,7 +59,7 @@ function errorText(text: string): string {
  * One request to the endpoint's Responses API with the real strict report schema, so a wrong
  * URL, key, API shape or schema handling fails before a review starts.
  */
-async function probe(options: CodexEngineOptions, signal: AbortSignal): Promise<Preflight> {
+async function probe(options: CodexEngineOptions, signal: AbortSignal, schema: object): Promise<Preflight> {
   const url = `${options.baseUrl.replace(/\/+$/, "")}/responses`;
   const refuse = (reason: string): Preflight => ({ ok: false, reason });
   const limit = options.preflightTimeoutMs ?? 120_000;
@@ -76,7 +76,7 @@ async function probe(options: CodexEngineOptions, signal: AbortSignal): Promise<
         model: options.model,
         input: preflightPrompt,
         store: false,
-        text: { format: { type: "json_schema", name: "review_report", strict: true, schema: strictSchema(reportSchema) } },
+        text: { format: { type: "json_schema", name: "review_report", strict: true, schema: strictSchema(schema) } },
       }),
       signal: timeout.signal,
     });
@@ -141,9 +141,9 @@ export function codexEngine(options: CodexEngineOptions): Engine {
 
   return {
     name: "codex",
-    async preflight(signal) {
+    async preflight(signal, schema = reportSchema) {
       const problem = await packageProblem(options.codex);
-      return problem ? { ok: false, reason: problem } : probe(options, signal);
+      return problem ? { ok: false, reason: problem } : probe(options, signal, schema);
     },
     review: ({ prompt, schema, change }, signal) =>
       pass("review", { change, prompt: prompt + hostNote("report"), schema, effort: options.effort }, signal),

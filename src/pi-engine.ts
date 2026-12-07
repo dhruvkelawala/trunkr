@@ -86,14 +86,14 @@ export function piEngine(options: PiEngineOptions): Engine {
   }
 
   /** One session per model with the real report schema, so a wrong URL, key, model or tool handling fails before a review. */
-  async function probe(model: string, signal: AbortSignal): Promise<Preflight> {
+  async function probe(model: string, signal: AbortSignal, schema: object): Promise<Preflight> {
     const limit = options.preflightTimeoutMs ?? 120_000;
     const timeout = new AbortController();
     const timer = setTimeout(() => timeout.abort(), limit);
     const onAbort = () => timeout.abort();
     signal.addEventListener("abort", onAbort, { once: true });
     try {
-      const ran = await runPi(options, { change: null, prompt: preflightPrompt, schema: reportSchema, model, effort: "low" }, timeout.signal);
+      const ran = await runPi(options, { change: null, prompt: preflightPrompt, schema, model, effort: "low" }, timeout.signal);
       if (ran.aborted && !signal.aborted) return { ok: false, reason: `${options.baseUrl} did not answer within ${limit / 1000} s for ${model}` };
       const problem = failure(ran, "preflight");
       if (problem) return { ok: false, reason: `${model}: ${problem}` };
@@ -107,14 +107,14 @@ export function piEngine(options: PiEngineOptions): Engine {
 
   return {
     name: "pi",
-    async preflight(signal) {
+    async preflight(signal, schema = reportSchema) {
       const version = await piVersion(options.pi);
       if (version === null) return { ok: false, reason: `Pi was not found at ${options.pi} (install it with ci/install-pi.sh)` };
       if (version !== pinnedPi) return { ok: false, reason: `${options.pi} is Pi ${version}, and trunkr needs the pinned ${pinnedPi} (install it with ci/install-pi.sh)` };
       const sandbox = await sandboxProblem(options.bwrap);
       if (sandbox) return { ok: false, reason: sandbox };
       for (const model of new Set([options.model, verifyModel])) {
-        const result = await probe(model, signal);
+        const result = await probe(model, signal, schema);
         if (!result.ok) return result;
       }
       return { ok: true };

@@ -9,7 +9,11 @@ import type { Selection } from "./select.ts";
 // from the repository under review.
 const promptsDir = `${import.meta.dir}/../prompts`;
 
-const method = (name: "review" | "verify") => Bun.file(`${promptsDir}/${name}.md`).text().then((text) => text.trim());
+async function method(name: "review" | "verify", frequencyChecks: boolean): Promise<string> {
+  const text = await Bun.file(`${promptsDir}/${name}.md`).text();
+  const variant = frequencyChecks ? "frequency" : "baseline";
+  return text.replaceAll(/^<!-- (baseline|frequency)-checks -->\n([\s\S]*?)\n<!-- \/\1-checks -->\n?/gm, (_, mode, block) => mode === variant ? `${block}\n` : "").trim();
+}
 
 /** `text` in a code fence longer than any backtick run inside it, so the text can't end the fence. */
 function fenced(text: string): string {
@@ -26,7 +30,7 @@ function background(change: Change, rules: Rules): string[] {
   ];
 }
 
-export async function renderPrompt(change: Change, selection: Selection, rules: Rules): Promise<string> {
+export async function renderPrompt(change: Change, selection: Selection, rules: Rules, frequencyChecks = false): Promise<string> {
   const used = new Map<string, NamedRule>();
   const files = selection.selected.map(({ path, from }) => {
     const rule = rules.perFile.get(path);
@@ -36,7 +40,7 @@ export async function renderPrompt(change: Change, selection: Selection, rules: 
   });
   const leftOut = selection.leftOut.map(({ path, reason }) => `- ${quotePath(path)}: ${reason}`);
   return [
-    await method("review"),
+    await method("review", frequencyChecks),
     "",
     "## The change",
     "",
@@ -55,8 +59,8 @@ export async function renderPrompt(change: Change, selection: Selection, rules: 
 }
 
 /** Asks a fresh session to try to disprove each finding from the repository. */
-export async function renderVerifyPrompt(change: Change, rules: Rules, findings: Finding[]): Promise<string> {
-  const text = (await method("verify"))
+export async function renderVerifyPrompt(change: Change, rules: Rules, findings: Finding[], frequencyChecks = false): Promise<string> {
+  const text = (await method("verify", frequencyChecks))
     .replaceAll("{{MERGE_BASE}}", change.mergeBase)
     .replaceAll("{{HEAD}}", change.head)
     .replaceAll("{{POLICY}}", change.policyCommit);

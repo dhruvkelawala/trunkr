@@ -11,6 +11,8 @@ const severity = ["critical", "high", "medium", "low"] as const;
 const category = ["security", "performance", "concurrency", "correctness", "data", "operations", "tests"] as const;
 const confidence = ["high", "medium", "low"] as const;
 const tiers = ["fix", "note"] as const;
+const frequencies = ["common", "plausible", "rare"] as const;
+const frequencyField = { type: "string", enum: frequencies } as const;
 
 export const reportSchema = {
   type: "object",
@@ -62,12 +64,23 @@ export const reportSchema = {
 const reviewFindingSchema = reportSchema.properties.findings.items;
 const savedFindingSchema = {
   ...reviewFindingSchema,
-  properties: { ...reviewFindingSchema.properties, tier: { type: "string", enum: tiers } },
+  properties: { ...reviewFindingSchema.properties, tier: { type: "string", enum: tiers }, frequency: frequencyField },
 } as const satisfies Schema;
-const savedReportSchema = {
-  ...reportSchema,
-  properties: { ...reportSchema.properties, findings: { type: "array", items: savedFindingSchema } },
-} as const satisfies Schema;
+
+function reportWith(items: Schema) {
+  return { ...reportSchema, properties: { ...reportSchema.properties, findings: { type: "array", items } } } as const;
+}
+
+function withFrequency(schema: Extract<Schema, { type: "object" }>, required: boolean) {
+  return {
+    ...schema,
+    required: [...(schema.required ?? []), ...(required ? ["frequency"] : [])],
+    properties: { ...schema.properties, frequency: frequencyField },
+  };
+}
+
+const savedReportSchema = reportWith(savedFindingSchema);
+const frequencyReportSchema = reportWith(withFrequency(reviewFindingSchema, true));
 
 const answer = ["yes", "no", "unclear"] as const;
 
@@ -93,6 +106,23 @@ export const verdictSchema = {
   },
 } as const satisfies Schema;
 
+function verdictsWithFrequency(required: boolean) {
+  const verdicts = verdictSchema.properties.verdicts;
+  return {
+    ...verdictSchema,
+    properties: { verdicts: { ...verdicts, items: withFrequency(verdicts.items, required) } },
+  };
+}
+
+const savedVerdictSchema = verdictsWithFrequency(false);
+const frequencyVerdictSchema = verdictsWithFrequency(true);
+
+export function passSchemas(frequencyChecks: boolean): { review: object; verify: object } {
+  return frequencyChecks ? { review: frequencyReportSchema, verify: frequencyVerdictSchema } : { review: reportSchema, verify: verdictSchema };
+}
+
+export const frequencyChecksEnabled = (env: Record<string, string | undefined>): boolean => env.TRUNKR_TRY_FINDING_TIERS === "1";
+
 export type Finding = {
   path: string;
   start_line?: number;
@@ -106,6 +136,7 @@ export type Finding = {
   consequence: string;
   suggestion?: string;
   tier?: (typeof tiers)[number];
+  frequency?: (typeof frequencies)[number];
 };
 
 export type TieredFinding = Finding & Required<Pick<Finding, "tier">>;
@@ -134,6 +165,7 @@ export type Verdict = {
   premise: "holds" | "fails" | "unclear";
   matters: (typeof answer)[number];
   reason: string;
+  frequency?: (typeof frequencies)[number];
 };
 
 export class InvalidOutput extends Error {
@@ -247,7 +279,7 @@ export function parseReport(text: string): Omit<Report, "findings"> & { findings
 
 /** One verdict per finding, in the findings' order. Throws InvalidOutput unless every finding has exactly one. */
 export function parseVerdicts(findings: Finding[], text: string): Verdict[] {
-  const { verdicts } = parse(text, verdictSchema, "verify verdicts") as { verdicts: Verdict[] };
+  const { verdicts } = parse(text, savedVerdictSchema, "verify verdicts") as { verdicts: Verdict[] };
   const byIndex = new Map<number, Verdict>();
   for (const verdict of verdicts) {
     if (verdict.index < 0 || verdict.index >= findings.length) {
@@ -267,12 +299,27 @@ export function parseVerdicts(findings: Finding[], text: string): Verdict[] {
  * Splits findings by their verdicts, keeping order. A finding survives only when no check
  * fails, and an unsettled check keeps it only at high or critical severity.
  */
-export function applyVerdicts(findings: Finding[], verdicts: Verdict[]): { kept: Finding[]; dropped: Finding[] } {
+export function applyVerdicts(findings: Finding[], verdicts: Verdict[], frequencyChecks = false): { kept: Finding[]; dropped: Finding[] } {
   const kept: Finding[] = [];
   const dropped: Finding[] = [];
-  findings.forEach((finding, index) => (keeps(finding, verdicts[index] as Verdict) ? kept : dropped).push(finding));
+  findings.forEach((finding, index) => {
+    const verdict = verdicts[index] as Verdict;
+    if (!keeps(finding, verdict)) {
+      dropped.push(finding);
+      return;
+    }
+    const frequency = frequencyChecks ? verdict.frequency ?? finding.frequency : undefined;
+    if (frequency === undefined) {
+      kept.push(finding);
+      return;
+    }
+    const needsFix = finding.severity === "high" || finding.severity === "critical" || frequencyExempt.has(finding.category);
+    kept.push({ ...finding, frequency, tier: frequency === "rare" && !needsFix ? "note" : "fix" });
+  });
   return { kept, dropped };
 }
+
+const frequencyExempt = new Set<Finding["category"]>(["security", "data", "concurrency"]);
 
 function keeps(finding: Finding, verdict: Verdict): boolean {
   if (verdict.new_in_change === "no" || verdict.intended === "yes" || verdict.premise === "fails" || verdict.matters === "no") {

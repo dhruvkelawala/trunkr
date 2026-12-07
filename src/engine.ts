@@ -18,7 +18,7 @@ export type PassTiming = { pass: PassUsage["pass"]; ms: number };
 /** The model runner. Each call returns the session's final message as text; the pipeline parses it. */
 export interface Engine {
   readonly name: string;
-  preflight(signal: AbortSignal): Promise<Preflight>;
+  preflight(signal: AbortSignal, reviewSchema?: object): Promise<Preflight>;
   review(input: { prompt: string; schema: object; change: Change }, signal: AbortSignal): Promise<string>;
   verify(input: { prompt: string; findings: Finding[]; schema: object; change: Change }, signal: AbortSignal): Promise<string>;
   /** Token usage of every session so far, for engines that report it. */

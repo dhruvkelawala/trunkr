@@ -36,6 +36,7 @@ import { engineInputs, linesChanged, mixedEngine, runFindings, sameInputs, type 
 import { score, shareGroups, candidatePairs, verdict, type TrunkrFinding } from "./gonogo-score.ts";
 import { piPath, piVersion } from "./pi-engine.ts";
 import { prTextAt } from "./replay.ts";
+import { frequencyChecksEnabled } from "./report.ts";
 import { sha256 } from "./selector-gate.ts";
 
 const home = `${import.meta.dir}/..`;
@@ -257,7 +258,7 @@ async function filesUnder(path: string): Promise<string[]> {
 /**
  * What decides a replay's review besides its snapshot, read as the replay starts: the prompts'
  * hashes, one hash over trunkr's source, rules and lockfile (the gate's own files aside), Codex's
- * version, and the engine the replay's settings `env` pick.
+ * version, the engine and the frequency-check setting.
  */
 async function runInputs(env: Record<string, string | undefined>): Promise<RunInputs> {
   const paths = [...(await filesUnder("src")), ...(await filesUnder("bin")), ...(await filesUnder("rules")), "package.json", "bun.lock"]
@@ -268,7 +269,7 @@ async function runInputs(env: Record<string, string | undefined>): Promise<RunIn
   const codex = Bun.spawn([process.env.TRUNKR_CODEX as string, "--version"], { cwd: home, env: hostEnv(), stdin: "ignore", stdout: "pipe", stderr: "pipe" });
   const [version] = await Promise.all([new Response(codex.stdout).text(), codex.exited]);
   const engine = engineInputs(env, await piVersion(piPath(env)));
-  return { prompts: await promptHashes(), source: sha256(lines.join("\n")), codex: version.trim(), engine };
+  return { prompts: await promptHashes(), source: sha256(lines.join("\n")), codex: version.trim(), engine, frequencyChecks: frequencyChecksEnabled(env) };
 }
 
 const runDir = (dir: string, snapshot: GateSnapshot, run: 1 | 2) => `${dir}/runs/${snapshot.id}/run${run}`;
@@ -334,6 +335,10 @@ async function runGate(dir: string, cohorts: Cohort[], jobs: number): Promise<vo
   // A verdict pools both runs of each snapshot, so a resumed gate must replay with the engine it started with.
   const mixed = mixedEngine(ranBefore, engine);
   if (mixed) throw new Error(`can't resume this gate: ${mixed}`);
+  const frequencyChecks = frequencyChecksEnabled(process.env);
+  if (ranBefore.some(({ inputs }) => (inputs?.frequencyChecks ?? false) !== frequencyChecks)) {
+    throw new Error("can't resume this gate with a different frequency-check setting; restore TRUNKR_TRY_FINDING_TIERS or use a new gate folder");
+  }
   let next = 0;
   let finished = 0;
   const statuses: Record<string, number> = {};

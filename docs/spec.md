@@ -289,6 +289,10 @@ trunkr is an open-source (Apache-2.0), advisory-only AI code reviewer. It treats
   6. verify
   7. format
   8. hand off to the sink
+
+  - `TRUNKR_TRY_FINDING_TIERS=1` enables the calibration prompts and schemas for review and replay. The review names the affected caller in `input` and records `frequency` as `common` for ordinary use, `plausible` for a realistic but less common setup, or `rare` for unusual configuration, platforms or inputs. For `performance`, `correctness`, `operations` and `tests`, a candidate's fix must demand a level of rigor already present in the rest of the repo. The proportionality check exempts `security`, `data` and `concurrency`.
+  - The fifth verify check estimates frequency independently for the worth-fixing decision. After the earlier checks pass, trunkr assigns `note` to a `rare` low or medium finding outside `security`, `data` and `concurrency`. High and critical findings and the three exempt categories stay in the fix tier at every frequency. Judge concurrency at realistic load. Readers accept earlier reports and verdicts without a `frequency` field. The new prompts stay opt-in until Dhruv sees the held-out results.
+  - Replay records for the gate include the active frequency-check setting. Earlier records without the setting count as baseline. Resuming a gate with a different setting is refused.
   
   The forge is held by the GitHub-backed change sources and sinks. LocalTree and TerminalSink need none. Fail-soft is a single top-level guard here: any error becomes a best-effort failed record in the sink, a redacted warning (redacting raw and base64-encoded secrets) and exit 0. The internal deadline lives here too.
 - **Findings state**: stable finding keys (a hash of path, category and title), proximity matching (same path and category within 15 lines), statuses (open, fixed), and the render/parse round-trip of hidden state (`<!-- trunkr:state … -->` with `-->` escaped).
