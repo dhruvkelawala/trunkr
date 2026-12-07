@@ -17,6 +17,7 @@ import {
   recordingSink,
   responsesEndpoint,
   run,
+  subprocessTimeout,
   tempDir,
 } from "./support.ts";
 
@@ -61,7 +62,7 @@ describe("the Codex engine", () => {
     } finally {
       endpoint.stop();
     }
-  });
+  }, subprocessTimeout);
 
   describe("preflight", () => {
     const preflight = async (baseUrl: string, overrides: Partial<CodexEngineOptions> = {}) =>
@@ -159,7 +160,7 @@ describe("the Codex engine", () => {
 
     expect(String(error)).toContain("codex stopped: the review pass produced file_change");
     expect(Date.now() - started).toBeLessThan(10_000);
-  });
+  }, subprocessTimeout);
 
   describe("the .git/config guard", () => {
     async function reviewCheckout(setup: (repo: Awaited<ReturnType<typeof makeRepo>>) => Promise<unknown>) {
@@ -200,7 +201,7 @@ describe("the Codex engine", () => {
         expect(result.warning ?? "").toContain(`refusing to start Codex: the checkout's git config holds ${key}`);
         expect(result.warning ?? "").not.toContain("dummy");
         expect(codexRequests).toEqual([]);
-      });
+      }, subprocessTimeout);
     }
 
     test("refuses a credential key in config.worktree too", async () => {
@@ -210,7 +211,7 @@ describe("the Codex engine", () => {
       });
 
       expect(result.warning ?? "").toContain("refusing to start Codex: the checkout's git config holds credential.username");
-    });
+    }, subprocessTimeout);
 
     test("doesn't refuse a branch named for credentials or an ssh remote", async () => {
       const { result, codexRequests } = await reviewCheckout(async (repo) => {
@@ -221,7 +222,7 @@ describe("the Codex engine", () => {
 
       expect({ status: result.status, warning: result.warning }).toEqual({ status: "complete", warning: null });
       expect(codexRequests.length).toBe(1);
-    });
+    }, subprocessTimeout);
   });
 
   test("an aborted pass stops Codex and every process it started, even one that ignores SIGTERM", async () => {
@@ -244,7 +245,7 @@ describe("the Codex engine", () => {
       const pid = Number((await Bun.file(`${dir}/${name}`).text()).trim());
       expect({ name, alive: (await run(["kill", "-0", String(pid)], { cwd: dir, allowFailure: true })).code === 0 }).toEqual({ name, alive: false });
     }
-  });
+  }, subprocessTimeout);
 
   test("sends a prompt larger than one command-line argument may be", async () => {
     const endpoint = responsesEndpoint();
@@ -258,7 +259,7 @@ describe("the Codex engine", () => {
     } finally {
       endpoint.stop();
     }
-  });
+  }, subprocessTimeout);
 
   test("keeps the key out of the warning when Codex prints it on failing", async () => {
     const standIn = `${await tempDir()}/codex`;
@@ -277,5 +278,5 @@ describe("the Codex engine", () => {
     );
 
     expect(result.warning ?? "").toContain("codex exited 3 in the review pass: auth failed for [redacted]");
-  });
+  }, subprocessTimeout);
 });

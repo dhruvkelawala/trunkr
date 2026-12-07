@@ -1,6 +1,8 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import { writeFile } from "node:fs/promises";
-import { run, tempDir, testEnv, trunkrHome } from "./support.ts";
+import { run, subprocessTimeout, tempDir, testEnv, trunkrHome } from "./support.ts";
+
+setDefaultTimeout(subprocessTimeout);
 
 describe("ci/install-codex.sh", () => {
   test("refuses a codex-package_SHA256SUMS whose sha256 is not the pinned one, and installs nothing", async () => {

@@ -1,6 +1,8 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import { writeFile } from "node:fs/promises";
-import { makeRepo, run, savedReview, tempDir, testEnv, trunkrHome } from "./support.ts";
+import { makeRepo, run, savedReview, subprocessTimeout, tempDir, testEnv, trunkrHome } from "./support.ts";
+
+setDefaultTimeout(subprocessTimeout);
 
 /** A `.env` that would name a model, and a `bunfig.toml` whose preload would leave a marker file. */
 async function plantRuntimeConfig(dir: string, marker: string): Promise<void> {

@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { chmod, readFile, writeFile } from "node:fs/promises";
 import { approvedDeviations, compare, gateSnapshot, summarize, type GateSnapshot, type OcrPreview, type OcrRules, type SnapshotResult } from "../src/selector-gate.ts";
-import { makeRepo, run, tempDir, testEnv, type Repo } from "./support.ts";
+import { makeRepo, run, subprocessTimeout, tempDir, testEnv, type Repo } from "./support.ts";
 
 const utf8 = async (path: string) => new TextDecoder().decode(await readFile(path));
 
@@ -126,7 +126,7 @@ describe("the selector gate", () => {
     expect(result.ocr?.commands.every(({ ocrHomeWasEmpty, checkoutHadOcrDir }) => ocrHomeWasEmpty && !checkoutHadOcrDir)).toBe(true);
     expect(result.ocr?.ruleFile.sha256).toMatch(/^[0-9a-f]{64}$/);
     expect(result.ocr?.binary).toEqual({ version: "stub", sha256: "0".repeat(64) });
-  });
+  }, subprocessTimeout);
 
   test("approves the listed deviations: setup paths, policy files from the base, fixtures kept, the wider secret table", async () => {
     const repo = await makeRepo({ "src/app.ts": "export const a = 1;\n", ".gitignore": "dist/\nbuilt/\n", ".github/workflows/ci.yml": "on: push\n" });
@@ -158,7 +158,7 @@ describe("the selector gate", () => {
       ["gen/out.ts", "trunkr only", "policy-from-base"],
       ["src/fixtures/payload.ts", "trunkr only", "fixtures-kept"],
     ]);
-  });
+  }, subprocessTimeout);
 
   test("fails on a difference or rule mismatch outside the list, and counts each by category", async () => {
     const repo = await makeRepo({ "src/app.ts": "export const a = 1;\n" });
@@ -187,7 +187,7 @@ describe("the selector gate", () => {
       "trunkr only (OCR: user_exclude)": 1,
     });
     expect(summary.unapprovedRuleMismatches).toEqual({ "base/any-file vs an unknown rule": 1 });
-  });
+  }, subprocessTimeout);
 
   test("a snapshot OCR fails on is an error, and the gate fails", async () => {
     const repo = await makeRepo();
@@ -197,7 +197,7 @@ describe("the selector gate", () => {
 
     expect(result.status === "error" && result.error).toContain("stub OCR failed");
     expect([summary.pass, summary.snapshots]).toEqual([false, { total: 1, compared: 0, errors: 1 }]);
-  });
+  }, subprocessTimeout);
 
   test("counts a secret path in trunkr's selection, which fails the gate", () => {
     const comparison = compare({
@@ -235,7 +235,7 @@ describe("the selector gate", () => {
       ["web/tests/a.test.ts", "typescript/tests", "swift-ios/tests", "rule-patterns-ignore-case"],
     ]);
     expect(summary.pass).toBe(false);
-  });
+  }, subprocessTimeout);
 
   test("lists each approved deviation with a reason and an expected outcome", () => {
     expect(approvedDeviations.map(({ id }) => id)).toEqual(["setup-paths", "fixtures-kept", "policy-from-base", "secret-table-wider", "rule-patterns-ignore-case"]);

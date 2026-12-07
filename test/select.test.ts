@@ -1,7 +1,9 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import { localTree } from "../src/local-tree.ts";
 import { Pipeline } from "../src/pipeline.ts";
-import { config, fakeClock, fakeEngine, makeRepo, recordingSink, report, reviewLocal, run, tempDir, testEnv } from "./support.ts";
+import { config, fakeClock, fakeEngine, makeRepo, recordingSink, report, reviewLocal, run, subprocessTimeout, tempDir, testEnv } from "./support.ts";
+
+setDefaultTimeout(subprocessTimeout);
 
 const moved = Array.from({ length: 20 }, (_, i) => `export const line${i} = ${i};\n`).join("");
 

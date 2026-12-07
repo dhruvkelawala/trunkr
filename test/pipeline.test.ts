@@ -1,9 +1,11 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import type { ChangeSource } from "../src/change.ts";
 import { findingKey } from "../src/findings.ts";
 import { localTree } from "../src/local-tree.ts";
 import { Pipeline } from "../src/pipeline.ts";
-import { config, fakeClock, fakeEngine, finding, makeRepo, recordingSink, report, tempDir, trunkrHome, verdicts } from "./support.ts";
+import { config, fakeClock, fakeEngine, finding, makeRepo, recordingSink, report, subprocessTimeout, tempDir, trunkrHome, verdicts } from "./support.ts";
+
+setDefaultTimeout(subprocessTimeout);
 
 describe("Pipeline.run", () => {
   test("reviews the snapshot, keeps only verified findings and hands them to the sink", async () => {

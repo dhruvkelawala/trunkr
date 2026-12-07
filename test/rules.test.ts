@@ -1,5 +1,7 @@
-import { describe, expect, test } from "bun:test";
-import { makeRepo, reviewLocal } from "./support.ts";
+import { describe, expect, setDefaultTimeout, test } from "bun:test";
+import { makeRepo, reviewLocal, subprocessTimeout } from "./support.ts";
+
+setDefaultTimeout(subprocessTimeout);
 
 /** The rule each selected file got, as the prompt names it. */
 function rulesIn(prompt: string): Record<string, string> {

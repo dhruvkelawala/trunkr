@@ -1,14 +1,16 @@
 // Boundary tests: commands run in the shell of a real Codex review session, asked for by a
 // stand-in model, with inert dummy credentials. Needs the codex-package install
 // (ci/install-codex.sh) and unprivileged user namespaces.
-import { describe, expect, test } from "bun:test";
+import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import { mkdir, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import type { Change } from "../src/change.ts";
 import { openSession } from "../src/codex-launch.ts";
 import { localTree } from "../src/local-tree.ts";
 import { listSecretFiles } from "../src/secret-paths.ts";
-import { checkoutChange, codexPath, dummyKey, launchOptions, localChange, makeRepo, run, shellInReview, tempDir, testEnv } from "./support.ts";
+import { checkoutChange, codexPath, dummyKey, launchOptions, localChange, makeRepo, run, shellInReview, subprocessTimeout, tempDir, testEnv } from "./support.ts";
+
+setDefaultTimeout(subprocessTimeout);
 
 async function plant(path: string, text = "planted secret"): Promise<string> {
   await mkdir(dirname(path), { recursive: true });

@@ -1,9 +1,11 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import { mkdir, rm, symlink, writeFile } from "node:fs/promises";
 import type { Change } from "../src/change.ts";
 import { localTree } from "../src/local-tree.ts";
 import { Pipeline } from "../src/pipeline.ts";
-import { config, fakeClock, fakeEngine, makeRepo, recordingSink, repoAt, report, run, snapshotDir, tempDir, testEnv } from "./support.ts";
+import { config, fakeClock, fakeEngine, makeRepo, recordingSink, repoAt, report, run, snapshotDir, subprocessTimeout, tempDir, testEnv } from "./support.ts";
+
+setDefaultTimeout(subprocessTimeout);
 
 /** Runs a review whose engine reads the snapshot through the private git directory while it exists. */
 async function reviewSeeing(repoDir: string, look: (git: (...args: string[]) => Promise<string>, change: Change, runDir: string) => Promise<void>) {

@@ -7,7 +7,7 @@ import { Pipeline } from "../src/pipeline.ts";
 import { replay } from "../src/replay.ts";
 import { terminalSink } from "../src/terminal-sink.ts";
 import { commitLink, fakeForge, fakeGitHub, pastPullRequest } from "./fake-forge.ts";
-import { config, fakeClock, fakeEngine, recordingSink, report, run, tempDir, testEnv } from "./support.ts";
+import { config, fakeClock, fakeEngine, recordingSink, report, run, subprocessTimeout, tempDir, testEnv } from "./support.ts";
 
 describe("replay", () => {
   test("records where repo, PR, head, base and text came from, in report.json and summary.md", async () => {
@@ -47,7 +47,7 @@ describe("replay", () => {
     expect(engine.prompts[0]).toContain("First title");
     expect(engine.prompts[0]).toContain("as opened");
     expect(engine.prompts[0]).not.toContain("current body");
-  });
+  }, subprocessTimeout);
 
   test("the store holds only the frozen base and head histories, and later commits can't be read through the change's git", async () => {
     const remote = await pastPullRequest();
@@ -91,7 +91,7 @@ describe("replay", () => {
     expect(seen.ownFile).toBe("feature.txt");
     expect(seen.runDir).toEqual(["git"]);
     expect(await readdir(runDir)).toEqual([]);
-  });
+  }, subprocessTimeout);
 
   test("replay fetches the historical first parent by SHA without fetching the branch tip", async () => {
     const remote = await pastPullRequest();
@@ -128,7 +128,7 @@ describe("replay", () => {
     const packets = await Bun.file(trace).text();
     const requested = [...packets.matchAll(/fetch> want ([a-f0-9]+)/g)].map((match) => match[1]);
     expect(requested).toEqual([remote.head, base]);
-  });
+  }, subprocessTimeout);
 
   test("the GitHub token never reaches the store's config, a warning, report.json or summary.md", async () => {
     const token = "ghp_replay0123456789abcdef";
@@ -171,7 +171,7 @@ describe("replay", () => {
     const written = [failed.warning ?? "", await Bun.file(`${out}/report.json`).text(), await Bun.file(`${out}/summary.md`).text()].join("\n");
     expect(written).toContain("401 for [redacted]");
     for (const form of [token, btoa(token), btoa(`x-access-token:${token}`)]) expect(written).not.toContain(form);
-  });
+  }, subprocessTimeout);
 
   test("text is unavailable when the PR didn't exist yet or its edit history has deleted entries", async () => {
     const remote = await pastPullRequest();
@@ -202,7 +202,7 @@ describe("replay", () => {
     expect(pruned.snapshot?.title).toEqual({ value: "First title", provenance: "exact", how: "title rename history" });
     expect(pruned.prompt).toContain("Title: First title");
     expect(pruned.prompt).not.toContain("as opened");
-  });
+  }, subprocessTimeout);
 
   test("the base follows the branch the PR targeted at the time, with a merge-base fallback for missing or newer branches", async () => {
     const remote = await pastPullRequest();
@@ -248,7 +248,7 @@ describe("replay", () => {
       provenance: "inferred",
       how: `merge-base: new-history has no commit at or before 2026-11-12T00:00:00.000Z, so the merge base of the head and the PR's current base ${remote.laterBase.slice(0, 12)}, computed at replay time`,
     });
-  });
+  }, subprocessTimeout);
 
   test("a GitHub REST 502 becomes a failed replay record and a warning with the API status", async () => {
     const github = fakeGitHub({ status: 502 });
@@ -283,7 +283,7 @@ describe("replay", () => {
     expect(result.status).toBe("failed");
     expect(result.warning).toContain("head aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa could not be fetched from octo/app:");
     expect(await readdir(runDir)).toEqual([]);
-  });
+  }, subprocessTimeout);
 
   test("a replay deadline aborts an in-flight GitHub read and writes a failed record", async () => {
     const deadline = Promise.withResolvers<void>();
@@ -327,7 +327,7 @@ describe("replay", () => {
       pending.resolve(new Response("", { status: 503 }));
       server.stop(true);
     }
-  });
+  }, subprocessTimeout);
 
   test("aborting a fetch stops git and a remote helper that ignores SIGTERM", async () => {
     const remote = await pastPullRequest();
@@ -377,7 +377,7 @@ wait
       await resolving;
       await source.dispose();
     }
-  });
+  }, subprocessTimeout);
 
   test("an already-aborted Git command stops before launch", async () => {
     const controller = new AbortController();
@@ -417,7 +417,7 @@ wait
     );
     expect(late.status).toBe("stopped");
     expect(late.warning).toContain("the inferred base already contains the head");
-  });
+  }, subprocessTimeout);
 
   test("an exact --base that already contains the head stops the replay with nothing to review, and no review runs", async () => {
     const remote = await pastPullRequest();
@@ -439,7 +439,7 @@ wait
     expect(result.warning).toContain("the base already contains the head, so there is nothing to review");
     expect(engine.calls).not.toContain("review");
     expect(await readdir(runDir)).toEqual([]);
-  });
+  }, subprocessTimeout);
 });
 
 async function expectExpiredReplay(forge: Forge, deadline: Promise<void>): Promise<void> {

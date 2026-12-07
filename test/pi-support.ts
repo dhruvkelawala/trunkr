@@ -13,8 +13,8 @@ export const piPath =
 /** TRUNKR_BWRAP, bwrap on PATH, or the one bundled with the pinned Codex. */
 export const bwrapPath = process.env.TRUNKR_BWRAP || Bun.which("bwrap") || `${dirname(dirname(codexPath))}/codex-resources/bwrap`;
 
-/** Each Pi session starts a Bun process and loads Pi's bundle, which takes a second or two under load. */
-export const piTimeout = 30_000;
+/** Each Pi session starts a Bun process and loads Pi's bundle; multi-pass tests start several sessions and have exceeded 30 s under heavy load (#21). */
+export const piTimeout = 60_000;
 
 export type ModelRequest = { path: string; key: string | null; body: Record<string, any> };
 

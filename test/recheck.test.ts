@@ -1,11 +1,13 @@
 // Recheck and the findings state, through Pipeline.run with a sink that hands back earlier state,
 // as the PR and push sinks will.
-import { describe, expect, test } from "bun:test";
+import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import { findingKey, parseState, renderState, type FindingsState, type StateRecord } from "../src/findings.ts";
 import { localTree } from "../src/local-tree.ts";
 import { Pipeline } from "../src/pipeline.ts";
 import type { Finding } from "../src/report.ts";
-import { checkoutChange, config, fakeClock, fakeEngine, finding, makeRepo, recordingSink, report, tempDir, verdicts } from "./support.ts";
+import { checkoutChange, config, fakeClock, fakeEngine, finding, makeRepo, recordingSink, report, subprocessTimeout, tempDir, verdicts } from "./support.ts";
+
+setDefaultTimeout(subprocessTimeout);
 
 const trunkr = 41898282;
 const earlierHead = "e".repeat(40);

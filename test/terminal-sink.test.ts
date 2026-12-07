@@ -1,10 +1,12 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import { writeFile } from "node:fs/promises";
 import { findingKey, parseState } from "../src/findings.ts";
 import { localTree } from "../src/local-tree.ts";
 import { Pipeline } from "../src/pipeline.ts";
 import { terminalSink } from "../src/terminal-sink.ts";
-import { config, fakeClock, fakeEngine, finding, makeRepo, report, run, tempDir } from "./support.ts";
+import { config, fakeClock, fakeEngine, finding, makeRepo, report, run, subprocessTimeout, tempDir } from "./support.ts";
+
+setDefaultTimeout(subprocessTimeout);
 
 describe("TerminalSink", () => {
   test("writes both tiers to the report and prints notes after fixes", async () => {

@@ -5,7 +5,7 @@ import type { Engine } from "../src/engine.ts";
 import { localTree } from "../src/local-tree.ts";
 import { Pipeline } from "../src/pipeline.ts";
 import { terminalSink } from "../src/terminal-sink.ts";
-import { config, fakeClock, fakeEngine, makeRepo, recordingSink, tempDir } from "./support.ts";
+import { config, fakeClock, fakeEngine, makeRepo, recordingSink, subprocessTimeout, tempDir } from "./support.ts";
 
 const key = "sk-test~~~>>>?key-0123456789";
 const base64 = btoa(key);
@@ -79,7 +79,7 @@ describe("the fail-soft guard", () => {
         for (const text of [result.warning ?? "", reportJson, summary, printed]) expect(text).not.toContain(leak);
       }
       expect(await readdir(runDir, { recursive: true, withFileTypes: true })).toEqual([]);
-    });
+    }, subprocessTimeout);
   }
 
   test("a deadline that fires while the snapshot is being built leaves nothing once the build stops", async () => {
@@ -108,5 +108,5 @@ describe("the fail-soft guard", () => {
 
     expect(result.warning).toBe("review failed: the review passed its 55-minute deadline");
     expect(await readdir(runDir, { recursive: true, withFileTypes: true })).toEqual([]);
-  });
+  }, subprocessTimeout);
 });

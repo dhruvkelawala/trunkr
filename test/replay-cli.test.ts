@@ -1,6 +1,8 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import { commitLink, fakeGitHub, pastPullRequest } from "./fake-forge.ts";
-import { makeRepo, run, savedReview, tempDir, testEnv, trunkrHome } from "./support.ts";
+import { makeRepo, run, savedReview, subprocessTimeout, tempDir, testEnv, trunkrHome } from "./support.ts";
+
+setDefaultTimeout(subprocessTimeout);
 
 const token = "ghp_cli0123456789abcdef";
 

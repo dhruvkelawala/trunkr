@@ -1,6 +1,8 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import { mkdir, writeFile } from "node:fs/promises";
-import { run, tempDir, testEnv, trunkrHome } from "./support.ts";
+import { run, subprocessTimeout, tempDir, testEnv, trunkrHome } from "./support.ts";
+
+setDefaultTimeout(subprocessTimeout);
 
 const pinned = "sha512-opRelA1oqV/o+cByICMYU87oiHuICeCkghHMqsZsDwDz9F6qo8HFhoH4J/wZkr6tBeFor7ryOSwEmpZsusYrbA==";
 

@@ -12,7 +12,7 @@ import { runSandboxed } from "../src/pi/sandbox.ts";
 import { OutputTail } from "../src/pi/tail.ts";
 import { reportSchema } from "../src/report.ts";
 import { listSecretFiles } from "../src/secret-paths.ts";
-import { checkoutChange, dummyKey, localChange, makeRepo, run, tempDir, testEnv } from "./support.ts";
+import { checkoutChange, dummyKey, localChange, makeRepo, run, subprocessTimeout, tempDir, testEnv } from "./support.ts";
 import { bwrapPath, modelEndpoint, piOptions, piTimeout, submitEmpty, toolsInReview, type Call } from "./pi-support.ts";
 
 async function plant(path: string, text = "planted secret"): Promise<string> {
@@ -195,7 +195,7 @@ describe("the bash tool of a Pi review", () => {
     } finally {
       server.stop(true);
     }
-  });
+  }, subprocessTimeout);
 
   test("in CI mode git log, show, diff and blame work with lazy fetch off and the remote unreachable", async () => {
     const repo = await makeRepo();
@@ -307,7 +307,7 @@ describe("the Pi engine's command sandbox", () => {
     } finally {
       server.stop(true);
     }
-  });
+  }, subprocessTimeout);
 
   test("still starts when a denied path has gone since the policy was made", async () => {
     const dir = await realpath(await tempDir());
@@ -323,7 +323,7 @@ describe("the Pi engine's command sandbox", () => {
     expect(result.code).not.toBe(0);
     expect(tail.text()).not.toContain("planted secret");
     expect(tail.text()).not.toContain("bwrap:");
-  });
+  }, subprocessTimeout);
 });
 
 describe("the output tail", () => {

@@ -1,7 +1,9 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import { mkdir, readdir } from "node:fs/promises";
 import { bwrapPath, modelEndpoint, piPath, piTimeout, submit, submitEmpty } from "./pi-support.ts";
-import { dummyKey, finding, makeRepo, report, responsesEndpoint, run, tempDir, testEnv, trunkrHome, verdicts } from "./support.ts";
+import { dummyKey, finding, makeRepo, report, responsesEndpoint, run, subprocessTimeout, tempDir, testEnv, trunkrHome, verdicts } from "./support.ts";
+
+setDefaultTimeout(subprocessTimeout);
 
 async function reviewWith(env: Record<string, string>) {
   const repo = await makeRepo();
@@ -51,6 +53,7 @@ describe("trunkr review's engine settings", () => {
     }
   });
 
+  // Pi retries HTTP 429 with exponential backoff, so this test takes ~15 s even on an idle machine.
   test("runs the Pi engine by default and Codex with TRUNKR_ENGINE=codex, and keeps the key out of what Pi writes", async () => {
     const endpoint = modelEndpoint(() => Response.json({ error: { message: `no quota left for ${dummyKey}` } }, { status: 429 }));
     try {

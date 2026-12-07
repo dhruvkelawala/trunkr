@@ -1,5 +1,7 @@
-import { describe, expect, test } from "bun:test";
-import { makeRepo, run, testEnv, trunkrHome } from "./support.ts";
+import { describe, expect, setDefaultTimeout, test } from "bun:test";
+import { makeRepo, run, subprocessTimeout, testEnv, trunkrHome } from "./support.ts";
+
+setDefaultTimeout(subprocessTimeout);
 
 const zero = "0".repeat(40);
 

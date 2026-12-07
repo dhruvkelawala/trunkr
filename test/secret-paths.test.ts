@@ -1,6 +1,8 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import { listSecretFiles } from "../src/secret-paths.ts";
-import { makeRepo } from "./support.ts";
+import { makeRepo, subprocessTimeout } from "./support.ts";
+
+setDefaultTimeout(subprocessTimeout);
 
 describe("listSecretFiles", () => {
   test("names tracked, untracked and ignored secret files, and nothing else", async () => {

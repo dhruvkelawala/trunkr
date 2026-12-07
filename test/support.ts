@@ -12,6 +12,9 @@ import type { Sink } from "../src/terminal-sink.ts";
 
 export const trunkrHome = `${import.meta.dir}/..`;
 
+/** Per-test timeout for tests that start real subprocesses (git, bun, bubblewrap, Codex or Pi), which can exceed Bun's 5 s default under load. */
+export const subprocessTimeout = 30_000;
+
 export const testEnv: Record<string, string> = {
   PATH: process.env.PATH ?? "/usr/bin:/bin",
   HOME: tmpdir(),
