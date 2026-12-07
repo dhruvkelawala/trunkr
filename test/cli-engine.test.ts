@@ -53,9 +53,9 @@ describe("trunkr review's engine settings", () => {
     }
   });
 
-  // Pi retries HTTP 429 with exponential backoff, so this test takes ~15 s even on an idle machine.
+  // An HTTP 400, not a 429, which Pi retries with backoff for about 15 s.
   test("runs the Pi engine by default and Codex with TRUNKR_ENGINE=codex, and keeps the key out of what Pi writes", async () => {
-    const endpoint = modelEndpoint(() => Response.json({ error: { message: `no quota left for ${dummyKey}` } }, { status: 429 }));
+    const endpoint = modelEndpoint(() => Response.json({ error: { message: `model not served for ${dummyKey}` } }, { status: 400 }));
     try {
       const settings = { TRUNKR_MODEL_URL: endpoint.url, TRUNKR_MODEL: "gpt-6.2-sol", TRUNKR_MODEL_KEY: dummyKey, TRUNKR_PI: piPath, TRUNKR_BWRAP: bwrapPath };
       const pi = await reviewWith(settings);
