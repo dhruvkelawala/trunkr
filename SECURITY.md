@@ -14,6 +14,8 @@ trunkr is advisory. It posts `COMMENT` reviews and neutral check runs, and its j
 
 Anyone who can push to a repository that runs trunkr is trusted, including coding agents that push on someone's behalf. GitHub runs the caller workflow from the pushed commit, and repository writers can read repository secrets, so trunkr does not claim to keep its credentials from writers.
 
+Local review treats the directory named by `--previous` as trusted findings state. Use a trunkr report directory you control. `trunkr answer` records answers there. The review and verify prompts omit the answers.
+
 ### Forks and bots never reach a job that holds secrets
 
 ### Code under review runs only inside the engine's sandbox

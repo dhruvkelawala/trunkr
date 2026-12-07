@@ -238,7 +238,11 @@ function parse(text: string, schema: Schema, what: string): unknown {
 
 export function parseReport(text: string): Omit<Report, "findings"> & { findings: TieredFinding[] } {
   const report = parse(text, savedReportSchema, "review report") as Report;
-  return { ...report, findings: report.findings.map(withTier) };
+  const findings = report.findings.map((finding) => {
+    const fields = Object.entries(finding).filter(([name]) => Object.hasOwn(savedFindingSchema.properties, name));
+    return withTier(Object.fromEntries(fields) as Finding);
+  });
+  return { ...report, findings };
 }
 
 /** One verdict per finding, in the findings' order. Throws InvalidOutput unless every finding has exactly one. */

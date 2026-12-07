@@ -184,10 +184,10 @@ export function fakeClock(expired = false): Clock {
 }
 
 /** A saved review with one finding, for `--saved-report`. */
-export async function savedReview(): Promise<string> {
+export async function savedReview(findings = [finding({ title: "Counter overflows" })]): Promise<string> {
   const dir = await tempDir();
-  await writeFile(`${dir}/report.json`, report([finding({ title: "Counter overflows" })]));
-  await writeFile(`${dir}/verdicts.json`, verdicts([{}]));
+  await writeFile(`${dir}/report.json`, report(findings));
+  await writeFile(`${dir}/verdicts.json`, verdicts(findings.map(() => ({}))));
   return dir;
 }
 

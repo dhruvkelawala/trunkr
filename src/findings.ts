@@ -8,7 +8,9 @@ import { isFinding, withTier, type Finding, type Report, type TieredFinding, typ
 /** A finding with its stable key. The key stays the one it was first reported under. */
 export type KeyedFinding = TieredFinding & { key: string };
 
-export type StateFinding = KeyedFinding & { status: "open" | "fixed"; fixed_in?: string };
+export type NoteAnswer = `filed ${string}` | `ignored: ${string}`;
+
+export type StateFinding = KeyedFinding & { status: "open" | "fixed"; fixed_in?: string; answer?: NoteAnswer };
 
 /** What one run hands the next: the commits it reviewed and every finding it knows of. */
 export type FindingsState = { version: 1; head: string; base: string; findings: StateFinding[] };
@@ -87,6 +89,20 @@ export function matchFindings(current: Finding[], earlier: KeyedFinding[], maxDi
  */
 export const recheckFixed = (verdict: Verdict): boolean => verdict.premise === "fails";
 
+export function isNoteAnswer(value: unknown): value is NoteAnswer {
+  if (typeof value !== "string" || /[\r\n\u2028\u2029]/.test(value)) return false;
+  if (value.startsWith("ignored: ")) return value.slice("ignored: ".length).trim().length > 0;
+  if (!value.startsWith("filed ")) return false;
+  const address = value.slice("filed ".length);
+  if (!address.startsWith("https://") || /\s/.test(address)) return false;
+  try {
+    const url = new URL(address);
+    return !url.username && !url.password && !url.search && !url.hash && /^\/[\w.-]+\/[\w.-]+\/issues\/[1-9]\d*\/?$/.test(url.pathname);
+  } catch {
+    return false;
+  }
+}
+
 /** What changed since the earlier state's head. */
 export type Since = { head: string; new: number; stillOpen: number; fixed: number };
 
@@ -95,7 +111,7 @@ const severityOrder = { critical: 0, high: 1, medium: 2, low: 3 } as const;
 /**
  * The state after a review at `head`: this review's findings, matched to earlier ones so they keep
  * their keys, plus earlier open findings it didn't repeat, which stay open unless `fixedKeys` (from
- * recheck) holds them. Fixes precede notes, worst first within each tier. Earlier fixed findings are kept.
+ * recheck) holds them. Fixes precede notes, worst first within each tier. Answered notes stay in state.
  */
 export function advance(
   earlier: FindingsState | null,
@@ -120,18 +136,24 @@ export function advance(
     if (finding.status === "fixed") keptFixed.push(finding);
     else if (fixedKeys.has(finding.key)) fixed.push({ ...finding, status: "fixed", fixed_in: at.head });
     else {
-      const { status: _status, fixed_in: _fixedIn, ...still } = finding;
+      const { status: _status, fixed_in: _fixedIn, answer: _answer, ...still } = finding;
       open.push(still);
     }
   }
   open.sort((a, b) => Number(a.tier === "note") - Number(b.tier === "note") || severityOrder[a.severity] - severityOrder[b.severity]);
-  const since = earlier && { head: earlier.head, new: fresh.length, stillOpen: open.length - fresh.length, fixed: fixed.length };
+  const answers = new Map(earlier?.findings.map(({ key, answer }) => [key, answer] as const));
+  const reported = open.filter(({ tier, key }) => tier === "fix" || !answers.get(key));
+  const next = open.map((finding): StateFinding => {
+    const answer = answers.get(finding.key);
+    return { ...finding, status: "open", ...(answer === undefined ? {} : { answer }) };
+  });
+  const since = earlier && { head: earlier.head, new: fresh.length, stillOpen: reported.length - fresh.length, fixed: fixed.length };
   const state: FindingsState = {
     version: 1,
     ...at,
-    findings: [...open.map((finding) => ({ ...finding, status: "open" as const })), ...fixed, ...keptFixed],
+    findings: [...next, ...fixed, ...keptFixed],
   };
-  return { open, fixed, since, state };
+  return { open: reported, fixed, since, state };
 }
 
 const severityScore = { critical: 1, high: 2, medium: 3, low: 4 } as const;
@@ -182,8 +204,9 @@ const isSha = (value: unknown): value is string => typeof value === "string" && 
 
 function isStateFinding(value: unknown): value is Omit<StateFinding, "tier"> & Pick<Finding, "tier"> {
   if (!isFinding(value)) return false;
-  const { key, status, fixed_in } = value as Partial<StateFinding>;
+  const { key, status, fixed_in, answer } = value as Partial<StateFinding>;
   if (typeof key !== "string" || !/^[0-9a-f]{12}$/.test(key)) return false;
+  if (answer !== undefined && !isNoteAnswer(answer)) return false;
   if (status === "open") return fixed_in === undefined;
   return status === "fixed" && isSha(fixed_in);
 }

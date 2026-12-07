@@ -17,6 +17,18 @@ It reviews `origin/main..HEAD` plus your staged, unstaged and untracked work, fr
 
 Each finding in `report.json` has a `tier` of `fix` or `note`. trunkr prints notes after fixes and labels them `NOTE`. Confidence uses the fix tier and review coverage. The terminal and summary show the open note count beside it. A saved finding without a tier reads as `fix`.
 
+### Answering notes
+
+Use a note's `key` from `report.json` to record one answer. For a follow-up, file one issue in the reviewed repository with the `edge-case` label and leave it out of the `ready-for-agent` queue. For an ignored note, give a one-line reason.
+
+```sh
+trunkr answer <report-dir> <finding-key> filed <issue-url>
+trunkr answer <report-dir> <finding-key> ignored 'A one-line reason'
+trunkr review --previous <report-dir> --out <next-report-dir>
+```
+
+`answer` records the choice locally. Pass the latest report directory with findings state to each subsequent review so answered notes stay out of the findings. A completed report with `fix_count: 0` means the agent can stop fixing findings and triage any open notes.
+
 ### The model
 
 trunkr's engine is [Pi](https://pi.dev), run under Bun with no Node. It reaches one endpoint: GPT models through the OpenAI Responses API and Claude models through Anthropic Messages at the endpoint's root. The review pass uses `TRUNKR_MODEL`, and the verify pass uses `TRUNKR_VERIFY_MODEL`, which defaults to `claude-opus-5-5`: #23's bake-off chose a Codex review with an Opus 5.5 verify. Pi needs Linux and bubblewrap. Install the pinned Pi, then point trunkr at the endpoint:

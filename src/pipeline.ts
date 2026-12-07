@@ -71,12 +71,14 @@ async function review(
   const prompt = await renderPrompt(change, selection, rules);
   const verify = async (items: Finding[]) => {
     // Only the finding itself goes to the model, never trunkr's key or status.
-    const findings = items.map(({ key: _key, status: _status, fixed_in: _fixedIn, tier: _tier, ...finding }: Finding & Partial<StateFinding>) => finding);
+    const findings = items.map(({ key: _key, status: _status, fixed_in: _fixedIn, tier: _tier, answer: _answer, ...finding }: Finding & Partial<StateFinding>) => finding);
     const prompt = await renderVerifyPrompt(change, rules, findings);
     return parseVerdicts(findings, await timed("verify", () => engine.verify({ prompt, findings, schema: verdictSchema, change }, signal)));
   };
   // Earlier open findings are rechecked at the new head, in a fresh session beside the review.
-  const recheckable = earlier && earlier.head !== change.head ? earlier.findings.filter(({ status }) => status === "open") : [];
+  const recheckable = earlier && earlier.head !== change.head
+    ? earlier.findings.filter(({ status, tier, answer }) => status === "open" && (tier === "fix" || answer === undefined))
+    : [];
   const [report, rechecked] = await Promise.all([
     timed("review", () => engine.review({ prompt, schema: reportSchema, change }, signal)).then(parseReport),
     recheckable.length ? verify(recheckable) : Promise.resolve([]),
@@ -94,6 +96,7 @@ async function review(
     engine: engine.name,
     model: config.model,
     findings: open,
+    fix_count: open.filter(({ tier }) => tier === "fix").length,
     fixed,
     since,
     score: score(open, report.coverage),
@@ -131,9 +134,10 @@ async function run(source: ChangeSource, config: PipelineConfig, engine: Engine,
     }
   };
   const body = async (): Promise<Outcome> => {
+    if (sink.localState) earlier = await sink.localState();
     const preflight = await engine.preflight(work.signal);
     if (!preflight.ok) throw new Error(`engine preflight refused: ${preflight.reason}`);
-    earlier = await readEarlier(sink, work.signal);
+    earlier ??= await readEarlier(sink, work.signal);
     change = await source.resolve(work.signal);
     return review(change, earlier, engine, config, work.signal, timed);
   };
@@ -165,6 +169,7 @@ async function run(source: ChangeSource, config: PipelineConfig, engine: Engine,
       engine: engine.name,
       model: config.model,
       findings: [],
+      fix_count: null,
       fixed: [],
       since: null,
       score: null,

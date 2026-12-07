@@ -15,6 +15,7 @@ export type Outcome = {
   model: string | null;
   /** This review's verified findings and earlier ones still open, fixes before notes. */
   findings: KeyedFinding[];
+  fix_count: number | null;
   /** Earlier findings that recheck found fixed in this run. */
   fixed: StateFinding[];
   /** What changed since the earlier state's head, or null when there was no earlier state. */
@@ -51,6 +52,8 @@ export function openNotes(findings: readonly KeyedFinding[]): string {
   const count = findings.filter(({ tier }) => tier === "note").length;
   return `${count} open note${count === 1 ? "" : "s"}`;
 }
+
+export const openFixes = (count: number) => `${count} open fix${count === 1 ? "" : "es"}`;
 
 /** `- Base: `abc` (inferred: how)`, or `- Description: exact (how)` when the value isn't shown. */
 function sourced<T>(label: string, field: Sourced<T>, show: (value: T) => string | null): string {
@@ -103,7 +106,7 @@ export function format(outcome: Outcome): Formatted {
     lines.push(`- Tokens, ${pass.pass}: ${pass.input_tokens} in (${pass.cached_input_tokens} cached), ${pass.output_tokens} out (${pass.reasoning_output_tokens} reasoning)`);
   }
   if (outcome.status === "complete") {
-    lines.push(`- Findings: ${outcome.findings.length} (${outcome.dropped} dropped by verify)`, "");
+    lines.push(`- Findings: ${openFixes(outcome.fix_count ?? 0)} (${outcome.dropped} dropped by verify)`, "");
     for (const finding of outcome.findings) {
       lines.push(
         `## ${finding.tier === "note" ? "Note · " : ""}${finding.severity}: ${finding.title}`,

@@ -8,12 +8,15 @@ import { engineChoice, refusingEngine, savedReportEngine, type Engine } from "./
 import { piEngine, piPath } from "./pi-engine.ts";
 import { githubForge } from "./forge.ts";
 import { localTree } from "./local-tree.ts";
+import { recordNoteAnswer } from "./note-answers.ts";
 import { Pipeline, systemClock } from "./pipeline.ts";
 import { replay, replayInputError } from "./replay.ts";
 import { listSecretFiles } from "./secret-paths.ts";
 import { terminalSink } from "./terminal-sink.ts";
 
-const usage = `usage: ${displayName} review [--saved-report <dir>] [--out <dir>]
+const usage = `usage: ${displayName} review [--previous <dir>] [--saved-report <dir>] [--out <dir>]
+       ${displayName} answer <report-dir> <finding-key> filed <issue-url>
+       ${displayName} answer <report-dir> <finding-key> ignored <reason>
        ${displayName} replay <owner/repo> <pr> [--head <sha> [--at <time>]] [--base <sha>]
                      [--saved-report <dir>] [--out <dir>]
 
@@ -33,16 +36,18 @@ const deadlineMs = 55 * 60_000;
 
 type Command =
   | { name: "review"; options: Record<string, string> }
-  | { name: "replay"; repo: string; pr: number; options: Record<string, string> };
+  | { name: "replay"; repo: string; pr: number; options: Record<string, string> }
+  | { name: "answer"; dir: string; key: string; answer: string; options: Record<string, string> };
 
 const allowed: Record<Command["name"], string[]> = {
-  review: ["repo", "from", "saved-report", "out"],
+  review: ["repo", "from", "previous", "saved-report", "out"],
   replay: ["from", "saved-report", "out", "head", "at", "base"],
+  answer: ["from"],
 };
 
 function parse(args: string[]): Command | null {
   const [name, ...rest] = args;
-  if (name !== "review" && name !== "replay") return null;
+  if (name !== "review" && name !== "replay" && name !== "answer") return null;
   const positional: string[] = [];
   const options: Record<string, string> = {};
   for (let index = 0; index < rest.length; index += 1) {
@@ -57,6 +62,11 @@ function parse(args: string[]): Command | null {
     index += 1;
   }
   if (name === "review") return positional.length === 0 && options.repo ? { name, options } : null;
+  if (name === "answer") {
+    const [dir, key, kind, value] = positional;
+    if (positional.length !== 4 || !dir || !key || !value || (kind !== "filed" && kind !== "ignored")) return null;
+    return { name, dir, key, answer: kind === "filed" ? `filed ${value}` : `ignored: ${value}`, options };
+  }
 
   const [repo, pr] = positional;
   if (positional.length !== 2 || !repo || !/^[1-9][0-9]*$/.test(pr ?? "")) return null;
@@ -159,7 +169,7 @@ async function githubToken(host: string): Promise<string | null> {
   }
 }
 
-function changeSource(command: Command, runDir: string, token: string | null): ChangeSource {
+function changeSource(command: Exclude<Command, { name: "answer" }>, runDir: string, token: string | null): ChangeSource {
   if (command.name === "review") return localTree({ repo: command.options.repo as string, runDir });
   const { head, at, base } = command.options;
   return replay({
@@ -186,10 +196,25 @@ async function main(args: string[]): Promise<number> {
   }
   const { options } = command;
   const from = options.from ?? process.cwd();
+  if (command.name === "answer") {
+    try {
+      await recordNoteAnswer(resolve(from, command.dir), command.key, command.answer);
+      process.stdout.write(`Recorded answer for ${command.key}.\n`);
+      return 0;
+    } catch (error) {
+      process.stderr.write(`${displayName}: ${error instanceof Error ? error.message : String(error)}\n`);
+      return 2;
+    }
+  }
+  const previous = options.previous ? resolve(from, options.previous) : undefined;
   const saved = options["saved-report"] ? resolve(from, options["saved-report"]) : null;
   const out = options.out ? resolve(from, options.out) : null;
   if (saved && out && (await sameDirectory(saved, out))) {
     process.stderr.write(`${displayName}: --out must not be the --saved-report directory\n`);
+    return 2;
+  }
+  if (previous && out && (await sameDirectory(previous, out))) {
+    process.stderr.write(`${displayName}: --out must not be the --previous directory\n`);
     return 2;
   }
   let token: string | null = null;
@@ -209,7 +234,7 @@ async function main(args: string[]): Promise<number> {
     changeSource(command, runDir, token),
     { deadlineMs, secrets: [key, token].filter((secret): secret is string => !!secret), model: process.env.TRUNKR_MODEL ?? null },
     engine,
-    terminalSink(outDir),
+    terminalSink(outDir, undefined, previous),
     systemClock,
   );
   await rm(runDir, { recursive: true, force: true });

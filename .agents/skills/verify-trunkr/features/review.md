@@ -14,18 +14,19 @@ Run inside a repository, `trunkr review` reviews `origin/main..HEAD` plus staged
 - `review.tiers`: earlier reports default to `fix`. Local output shows notes after fixes.
 - `review.score`: the worst open fix sets the 0–5 confidence score, capped at 3 when coverage is incomplete. The terminal and summary show the open note count beside the score.
 - `review.pi`: review runs the Pi engine by default, and the Codex engine with `TRUNKR_ENGINE=codex`; a Pi preflight failure is reported in Pi's own words.
-- `review.state`: `summary.md` carries the findings state as a hidden `<!-- trunkr:state … -->` comment, the same state `report.json` holds, with each finding's stable key. Local review has no earlier state, so nothing is rechecked; recheck is proved by `test/recheck.test.ts` until the M2 sinks hand back earlier state.
+- `review.state`: `summary.md` carries the same findings state and stable keys as `report.json` in a hidden `<!-- trunkr:state … -->` comment. `--previous` loads that state from a chosen report directory.
+- `review.answers`: `trunkr answer` records a filed issue or a reason to ignore a note. A later review carries forward both answers and skips the notes.
 
 ## How to get to it (user POV)
 
-- `trunkr review [--saved-report <dir>] [--out <dir>]` from anywhere inside the repository (`bin/trunkr` on `PATH`).
+- `trunkr review [--previous <dir>] [--saved-report <dir>] [--out <dir>]` from anywhere inside the repository (`bin/trunkr` on `PATH`).
 - Without `--saved-report`, review uses the Pi engine (or Codex, with `TRUNKR_ENGINE=codex`) from `TRUNKR_MODEL_URL`, `TRUNKR_MODEL` and `TRUNKR_MODEL_KEY`. Through `exec`, only the dummy key is set, so review stops at preflight with `trunkr: warning: review failed: engine preflight refused: TRUNKR_MODEL_URL and TRUNKR_MODEL are not set` and exits 0.
 
 ## Driving it with verify.ts exec
 
 Preconditions: the baseline state in [README.md](README.md).
 
-- **Review the seeded work.** `bun $V exec --run $RUN --cwd $RD/scratch/work -- trunkr review --saved-report $RD/saved --out $C/review > $C/review.txt 2>&1`. It exits 0, and `$C/review.txt` shows `MEDIUM app.ts:1 VERIFY-FINDING the limit goes negative` and `1 finding.`
+- **Review the seeded work.** `bun $V exec --run $RUN --cwd $RD/scratch/work -- trunkr review --saved-report $RD/saved --out $C/review > $C/review.txt 2>&1`. It exits 0, and `$C/review.txt` shows `MEDIUM app.ts:1 VERIFY-FINDING the limit goes negative` and `1 open fix.`
 - **Check the selection.** `jq -e '.selection == {selected:[{path:"app.ts",status:"M"},{path:"helper.ts",status:"A"}],leftOut:[]} and .coverage.status == "complete" and (.findings|length) == 1' $C/review/report.json` prints `true`. `.env` and `build/out.ts` are absent from both lists, because LocalTree never snapshots them.
 - **Check the summary.** `grep -c '^## medium: VERIFY-FINDING' $C/review/summary.md` prints `1`, and `summary.md` lists `app.ts` and `helper.ts` under "Selected (2)".
 - **Check the score.** `grep -Fxc '**Confidence 3/5** · 0 open notes · 1 medium finding open. Tests not run.' $C/review/summary.md` prints `1`.
@@ -58,6 +59,59 @@ sed -n 's/^<!-- trunkr:state \(.*\) -->$/\1/p' "$C/review-tiers/summary.md" |
 ```
 
 The summary shows the full note after the fix. On `2e52433`, the tier check printed `false` and the note came first without a `NOTE` label.
+
+### Answer notes and review again
+
+Seed a report with two notes and review it. Both notes appear, and the terminal prints `0 open fixes.`
+
+```sh
+mkdir "$RD/saved-notes" "$RD/saved-next"
+jq '.findings = [(.findings[0] + {tier:"note", title:"VERIFY-IGNORED unusual limit"}),
+  (.findings[0] + {tier:"note", title:"VERIFY-FILED stale limit", start_line:40, end_line:40})]' \
+  "$RD/saved/report.json" > "$RD/saved-notes/report.json"
+jq '.verdicts += [(.verdicts[0] + {index:1})]' "$RD/saved/verdicts.json" > "$RD/saved-notes/verdicts.json"
+bun "$V" exec --run "$RUN" --cwd "$RD/scratch/work" -- trunkr review \
+  --saved-report "$RD/saved-notes" --out "$C/review-notes" > "$C/review-notes.txt" 2>&1
+```
+
+Record both answers. Each command exits 0 and prints `Recorded answer for` followed by the note key.
+
+```sh
+ignore_key=$(jq -r '.findings[0].key' "$C/review-notes/report.json")
+file_key=$(jq -r '.findings[1].key' "$C/review-notes/report.json")
+bun "$V" exec --run "$RUN" --cwd "$RD" -- trunkr answer "$C/review-notes" "$ignore_key" \
+  ignored 'The counter is bounded' > "$C/answer-ignored.txt" 2>&1
+bun "$V" exec --run "$RUN" --cwd "$RD" -- trunkr answer "$C/review-notes" "$file_key" \
+  filed https://github.com/example/counter/issues/8 > "$C/answer-filed.txt" 2>&1
+```
+
+Start a review without a saved report or a configured model. Preflight refuses, but the result carries the answers. The `jq` check prints `true`.
+
+```sh
+bun "$V" exec --run "$RUN" --cwd "$RD/scratch/work" -- trunkr review \
+  --previous "$C/review-notes" --out "$C/review-refused" > "$C/review-refused.txt" 2>&1
+jq -e '.status == "failed" and .fix_count == null and ([.state.findings[].answer] | length == 2)' \
+  "$C/review-refused/report.json"
+```
+
+Resume from that result in a changed copy of the scratch repo. Move the first note and reword the second to exercise both kinds of matching. The terminal prints `0 open fixes.` and `Confidence 5/5 · 0 open notes.`. The report keeps both answers in its state and lists zero open findings.
+
+```sh
+cp -a "$RD/scratch/work" "$RD/scratch/next"
+printf '\n// second review\n' >> "$RD/scratch/next/app.ts"
+jq '.findings[0] += {start_line:80,end_line:80} |
+    .findings[1] += {title:"VERIFY-FILED limit value is no longer current",start_line:42,end_line:42}' \
+  "$RD/saved-notes/report.json" > "$RD/saved-next/report.json"
+cp "$RD/saved-notes/verdicts.json" "$RD/saved-next/verdicts.json"
+bun "$V" exec --run "$RUN" --cwd "$RD/scratch/next" -- trunkr review \
+  --previous "$C/review-refused" --saved-report "$RD/saved-next" --out "$C/review-after-answers" > "$C/review-after-answers.txt" 2>&1
+jq -e --slurpfile first "$C/review-notes/report.json" \
+  '.head != $first[0].head and .status == "complete" and .fix_count == 0 and .findings == [] and
+    [.state.findings[].answer] == ["ignored: The counter is bounded", "filed https://github.com/example/counter/issues/8"]' \
+  "$C/review-after-answers/report.json"
+```
+
+The `jq` command prints `true`. Check doctor after the review to confirm the original scratch repository kept the same `.git` digest. On `1a0b8d9`, the `answer` command printed usage and exited 2.
 
 ### Engine choice
 

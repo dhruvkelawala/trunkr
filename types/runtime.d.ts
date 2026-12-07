@@ -36,6 +36,7 @@ declare class URL {
   readonly username: string;
   readonly password: string;
   readonly hash: string;
+  readonly search: string;
   toString(): string;
 }
 declare function fetch(
@@ -113,7 +114,7 @@ declare module "node:fs/promises" {
   export function readdir(path: string, options: { recursive?: true; withFileTypes: true }): Promise<Dirent[]>;
   export function readdir(path: string): Promise<string[]>;
   export function readFile(path: string): Promise<Uint8Array>;
-  export function writeFile(path: string, data: string | Uint8Array, options?: { flag: "wx" }): Promise<void>;
+  export function writeFile(path: string, data: string | Uint8Array, options?: { flag?: "wx"; mode?: number }): Promise<void>;
   export function appendFile(path: string, data: string): Promise<void>;
   export function readlink(path: string): Promise<string>;
   export function readlink(path: string, options: { encoding: "buffer" }): Promise<Uint8Array>;
@@ -123,6 +124,7 @@ declare module "node:fs/promises" {
   export function mkdtemp(prefix: string): Promise<string>;
   export function rename(oldPath: string, newPath: string): Promise<void>;
   export function chmod(path: string, mode: number): Promise<void>;
+  export function link(existingPath: string, newPath: string): Promise<void>;
   export function symlink(target: string, path: string): Promise<void>;
   export function rm(path: string, options: { recursive?: true; force: true }): Promise<void>;
   export function symlink(target: string, path: string): Promise<void>;

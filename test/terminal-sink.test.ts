@@ -27,7 +27,7 @@ describe("TerminalSink", () => {
 
     expect(result.findings).toBe(2);
     expect(printed).toMatch(/HIGH src\/app\.ts:3-5 Counter overflows\n  the total wraps\n[\s\S]*NOTE CRITICAL .* Limit can go negative/);
-    expect(printed).toContain("2 findings.\n");
+    expect(printed).toContain("1 open fix.\n");
     expect(printed).toContain("Confidence 2/5 · 1 open note.\n");
     expect(printed).toContain(`Report: ${outDir}/report.json`);
     expect(await Bun.file(`${outDir}/report.json`).exists()).toBe(true);

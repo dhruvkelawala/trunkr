@@ -117,6 +117,21 @@ describe("recheck and findings state", () => {
     expect(outcome.since).toEqual({ head: change.head, new: 0, stillOpen: 4, fixed: 0 });
   });
 
+  test("an answered note skips recheck and can still return as a fix", async () => {
+    const repo = await changedRepo();
+    const note = { ...open(finding({ tier: "note" })), answer: "ignored: Rare input" as const };
+    const state = { ...earlier(), findings: [note] };
+    const sink = sinkWith([{ body: renderState(state), author: trunkr, editor: null }]);
+    const engine = fakeEngine({ review: report([finding()]) });
+
+    await Pipeline.run(localTree({ repo: repo.dir, runDir: await tempDir() }), config(), engine, sink, fakeClock());
+
+    const { outcome } = sink.delivered[0]!;
+    expect(engine.calls).toEqual(["preflight", "review", "verify"]);
+    expect(outcome.findings.map(({ key, tier }) => [key, tier])).toEqual([[note.key, "fix"]]);
+    expect(outcome.state?.findings[0]?.answer).toBe(note.answer);
+  });
+
   test("state that trunkr didn't write, or last edit, is ignored, so nothing is rechecked", async () => {
     const repo = await changedRepo();
     const body = renderState(earlier());
