@@ -87,10 +87,12 @@ function sessionsOf(corpus: Corpus, seed: string, comparison: CalibrationFinding
 
 type SessionEntry = ReturnType<typeof sessionsOf>[number];
 const answerPath = (dir: string, name: JudgeName, id: string) => `${dir}/${name}-${id}.json`;
-const sessionHash = ({ session, snapshot }: SessionEntry, name: JudgeName) => sha256(JSON.stringify({
-  version: 1, session, snapshot, judge: judges[name], schema: calibrationSchema,
-  instructions: calibrationPrompt(session, { base: snapshot.base, checkout: "", tools: "" }),
-}));
+function sessionHash({ session, snapshot: { id, repo, head, partition, base } }: SessionEntry, name: JudgeName) {
+  return sha256(JSON.stringify({
+    version: 1, session, snapshot: { id, repo, head, partition, base }, judge: judges[name], schema: calibrationSchema,
+    instructions: calibrationPrompt(session, { base, checkout: "", tools: "" }),
+  }));
+}
 
 async function savedAnswer(dir: string, name: JudgeName, entry: SessionEntry) {
   const path = answerPath(dir, name, entry.snapshot.id);
@@ -120,7 +122,7 @@ async function judgeAll(dir: string, sessions: SessionEntry[], jobs: number) {
   let next = 0;
   try {
     const jury = makeJudges(key, work);
-    await makeStores(work, sessions.map(({ snapshot }) => snapshot.repo));
+    await makeStores(work, sessions.flatMap(({ snapshot }) => snapshot.source ? [] : [snapshot.repo]));
     async function worker() {
       while (!stop.signal.aborted && next < sessions.length) {
         const entry = sessions[next++]!;

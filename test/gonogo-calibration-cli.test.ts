@@ -61,3 +61,37 @@ test("score requires every frozen replay and includes failed runs in a private b
     guardrail: { passed: true, caught: { baseline: [0, 0], baselineMean: 0, current: [0], currentMean: 0 } },
   });
 });
+
+test("score uses the frozen local range and held-out partition from a calibration manifest", async () => {
+  const home = await tempDir();
+  const dir = `${home}/held-out`;
+  const out = `${dir}/runs/round/run1`;
+  const base = "b".repeat(40);
+  const head = "a".repeat(40);
+  await mkdir(`${out}/out`, { recursive: true });
+  const manifest = JSON.stringify({
+    version: 1, kind: "calibration-ranges",
+    settings: { model: "review-model", effort: "high", verifyEffort: "high", url: "http://127.0.0.1:8317/v1" },
+    snapshots: [{ id: "round", repo: "example/review", head, base, partition: "held-out", source: `${home}/source.git` }],
+  });
+  await writeFile(`${dir}/manifest.json`, manifest);
+  await writeFile(`${dir}/manifest.json.sha256`, sha256(manifest));
+  await writeFile(`${out}/done.json`, JSON.stringify({ status: "complete", trunkr: "revision", inputs: { prompts: {}, source: "source", codex: "codex" } }));
+  const score = async (replayedBase: string) => {
+    await writeFile(`${out}/out/report.json`, JSON.stringify({ status: "complete", head, base: replayedBase, findings: [] }));
+    const child = Bun.spawn([process.execPath, `${import.meta.dir}/../src/gonogo-calibration-cli.ts`, "score", dir, "--runs", "1"], {
+      cwd: home, env: { HOME: home, PATH: process.env.PATH! }, stdin: "ignore", stdout: "pipe", stderr: "pipe",
+    });
+    const [exit, stderr] = await Promise.all([child.exited, new Response(child.stderr).text(), new Response(child.stdout).text()]);
+    return { exit, stderr };
+  };
+  expect(await score(base)).toEqual({ exit: 0, stderr: "" });
+  expect(await Bun.file(`${dir}/report.json`).json()).toMatchObject({ partitions: { "held-out": { snapshots: 1 } } });
+  expect(await score("c".repeat(40))).toEqual({ exit: 1, stderr: "a replay report disagrees with its frozen range\n" });
+  const mixed = JSON.parse(manifest);
+  mixed.snapshots.push({ ...mixed.snapshots[0], id: "tuning-round", partition: "tuning" });
+  const mixedBody = JSON.stringify(mixed);
+  await writeFile(`${dir}/manifest.json`, mixedBody);
+  await writeFile(`${dir}/manifest.json.sha256`, sha256(mixedBody));
+  expect(await score(base)).toEqual({ exit: 1, stderr: "score tuning and held-out ranges in separate manifests\n" });
+});

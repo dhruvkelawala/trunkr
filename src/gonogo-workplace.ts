@@ -15,19 +15,22 @@ export async function makeStores(dir: string, repos: string[]): Promise<void> {
 }
 
 /** A detached checkout with its own Git objects and no remote. */
-export async function checkoutFor(dir: string, snapshot: Pick<GateSnapshot, "id" | "repo" | "head">, base: string | null): Promise<string> {
-  const store = storeOf(dir, snapshot.repo);
+export async function checkoutFor(dir: string, snapshot: Pick<GateSnapshot, "id" | "repo" | "head"> & { source?: string }, base: string | null): Promise<string> {
+  const store = snapshot.source ?? storeOf(dir, snapshot.repo);
   const shas = [...new Set([snapshot.head, ...(base ? [base] : [])])];
   const auth = ["-c", "credential.helper=", "-c", "credential.helper=!gh auth git-credential"];
-  for (const sha of shas) {
-    const have = await git(["cat-file", "-e", `${sha}^{commit}`], { cwd: dir, env: { GIT_DIR: store } }).then(() => true, () => false);
-    if (!have) await git([...auth, "fetch", "-q", "--no-tags", "--no-write-fetch-head", `https://github.com/${snapshot.repo}.git`, sha], { cwd: dir, env: { GIT_DIR: store } });
+  if (!snapshot.source) {
+    for (const sha of shas) {
+      const have = await git(["cat-file", "-e", `${sha}^{commit}`], { cwd: dir, env: { GIT_DIR: store } }).then(() => true, () => false);
+      if (!have) await git([...auth, "fetch", "-q", "--no-tags", "--no-auto-maintenance", "--no-write-fetch-head", `https://github.com/${snapshot.repo}.git`, sha], { cwd: dir, env: { GIT_DIR: store } });
+    }
   }
   const checkout = `${dir}/checkouts/${snapshot.id}`;
   await rm(checkout, { recursive: true, force: true });
   await mkdir(checkout, { recursive: true });
   await git(["init", "-q", checkout], { cwd: dir });
-  await git(["fetch", "-q", "--no-tags", store, ...shas], { cwd: checkout });
+  await git(["fetch", "-q", "--no-tags", "--no-auto-maintenance",
+    "--upload-pack=git -c uploadpack.allowAnySHA1InWant=true upload-pack", store, ...shas], { cwd: checkout });
   await git(["-c", "advice.detachedHead=false", "checkout", "-q", "--detach", snapshot.head], { cwd: checkout });
   return checkout;
 }

@@ -18,8 +18,8 @@ export function replayRange({ repo, source, head, base, at, runDir }: Range): Ch
     await git(["init", "-q", "--bare", "--initial-branch=trunkr", store], options);
     const env = { GIT_DIR: store, GIT_NO_LAZY_FETCH: "1", GIT_NO_REPLACE_OBJECTS: "1" };
     await git([
-      "-c", "uploadpack.allowAnySHA1InWant=true",
-      "fetch", "-q", "--no-tags", "--no-auto-maintenance", "--no-write-fetch-head", source,
+      "fetch", "-q", "--no-tags", "--no-auto-maintenance", "--no-write-fetch-head",
+      "--upload-pack=git -c uploadpack.allowAnySHA1InWant=true upload-pack", source,
       `+${head}:refs/trunkr/head`, `+${base}:refs/trunkr/base`,
     ], { ...options, env });
     const mergeBase = (await git(["merge-base", base, head], { ...options, env })).trim();

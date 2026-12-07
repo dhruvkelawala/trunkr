@@ -1,7 +1,7 @@
 import { lstat, mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import type { CalibrationFinding } from "./gonogo-calibration.ts";
-import { parseManifest, toReplay, type Cohort, type GateSnapshot } from "./gonogo-corpus.ts";
+import { parseManifest, toReplay, type Cohort, type GateSnapshot, type Manifest } from "./gonogo-corpus.ts";
 import { runFindings, sameInputs, type RunInputs, type RunReport } from "./gonogo-runs.ts";
 import { git } from "./git.ts";
 import { sha256 } from "./selector-gate.ts";
@@ -11,6 +11,7 @@ export class CalibrationError extends Error {}
 export type CalibrationSnapshot = Pick<GateSnapshot, "id" | "repo" | "head"> & {
   partition: Cohort | "tuning" | "held-out";
   base: string | null;
+  source?: string;
 };
 
 const cohorts: Cohort[] = ["deciding", "inferred", "not-reviewed"];
@@ -58,7 +59,31 @@ export async function judgingDirectory(dir: string) {
 }
 
 type CompletedReplay = { status: string; trunkr?: string; inputs?: RunInputs };
-type ReplayReport = RunReport & { base?: string; findings: (RunReport["findings"][number] & { tier?: "fix" | "note" })[] };
+type ReplayReport = RunReport & { base?: string; head?: string; findings: (RunReport["findings"][number] & { tier?: "fix" | "note" })[] };
+
+function calibrationManifest(body: string): { snapshots: CalibrationSnapshot[]; settings: Manifest["settings"] } {
+  const raw = JSON.parse(body) as { kind?: string; version?: number; snapshots?: CalibrationSnapshot[]; settings?: Manifest["settings"] } | null;
+  if (raw?.kind !== "calibration-ranges") {
+    const manifest = parseManifest(body);
+    const snapshots = toReplay(manifest, cohorts).map(({ id, repo, head, cohort: partition, base }) => ({ id, repo, head, partition, base: base.sha }));
+    return { snapshots, settings: manifest.settings };
+  }
+  if (raw.version !== 1 || !Array.isArray(raw.snapshots) || !raw.settings ||
+      ["model", "effort", "verifyEffort", "url"].some((key) => typeof (raw.settings as Record<string, unknown>)[key] !== "string")) {
+    throw new CalibrationError("invalid calibration range manifest");
+  }
+  for (const snapshot of raw.snapshots) {
+    if (!snapshot || (snapshot.partition !== "tuning" && snapshot.partition !== "held-out") ||
+        typeof snapshot.source !== "string" || !snapshot.source.startsWith("/") ||
+        typeof snapshot.base !== "string" || !commit.test(snapshot.base)) {
+      throw new CalibrationError("a frozen range needs a local source, a base, and a tuning or held-out partition");
+    }
+  }
+  if (new Set(raw.snapshots.map(({ partition }) => partition)).size > 1) {
+    throw new CalibrationError("score tuning and held-out ranges in separate manifests");
+  }
+  return { snapshots: raw.snapshots, settings: raw.settings };
+}
 
 export async function loadCalibration(dir: string, repetitions: 1 | 2) {
   const body = await text(`${dir}/manifest.json`);
@@ -66,15 +91,17 @@ export async function loadCalibration(dir: string, repetitions: 1 | 2) {
   if (manifestSha256 !== (await text(`${dir}/manifest.json.sha256`)).split(/\s/)[0]) {
     throw new CalibrationError("the calibration manifest does not match its frozen checksum");
   }
-  const manifest = parseManifest(body);
+  const manifest = calibrationManifest(body);
   const snapshots: CalibrationSnapshot[] = [];
   const findings: CalibrationFinding[] = [];
   const runNumbers = repetitions === 1 ? [1] as const : [1, 2] as const;
   const finished: CompletedReplay[] = [];
   const ids = new Set<string>();
   let failed = 0;
-  for (const snapshot of toReplay(manifest, cohorts)) {
-    if (!plainId.test(snapshot.id) || !repoName.test(snapshot.repo) || !commit.test(snapshot.head) || ids.has(snapshot.id)) {
+  let baseDisagreements = 0;
+  for (const snapshot of manifest.snapshots) {
+    if (typeof snapshot.id !== "string" || !plainId.test(snapshot.id) || typeof snapshot.repo !== "string" ||
+        !repoName.test(snapshot.repo) || typeof snapshot.head !== "string" || !commit.test(snapshot.head) || ids.has(snapshot.id)) {
       throw new CalibrationError("the corpus contains an invalid or duplicate snapshot");
     }
     ids.add(snapshot.id);
@@ -87,6 +114,9 @@ export async function loadCalibration(dir: string, repetitions: 1 | 2) {
       const reportPath = `${path}/out/report.json`;
       const report = await exists(reportPath) ? await json<ReplayReport>(reportPath) : null;
       if ((report?.status ?? "failed") !== done.status) throw new CalibrationError("a replay report disagrees with its completion record");
+      if (report?.status === "complete" && snapshot.source && (report.base !== snapshot.base || report.head !== snapshot.head)) {
+        throw new CalibrationError("a replay report disagrees with its frozen range");
+      }
       const output = runFindings(snapshot.id, run, report);
       if (output.failed) failed++;
       if (report?.status === "complete" && report.base) bases.add(report.base);
@@ -96,18 +126,24 @@ export async function loadCalibration(dir: string, repetitions: 1 | 2) {
         findings.push({ ...finding, severity: raw.severity, tier: raw.tier ?? "fix" });
       }
     }
-    const base = [...bases][0] ?? snapshot.base.sha;
-    if (bases.size > 1 || (base && !commit.test(base))) throw new CalibrationError("a snapshot has inconsistent replay bases");
-    snapshots.push({ id: snapshot.id, repo: snapshot.repo, head: snapshot.head, partition: snapshot.cohort, base });
+    if ([...bases].some((base) => !commit.test(base)) || (snapshot.base && !commit.test(snapshot.base))) {
+      throw new CalibrationError("a replay or snapshot has an invalid base");
+    }
+    if (bases.size > 1) baseDisagreements++;
+    const base = bases.size === 1 ? [...bases][0]! : snapshot.base;
+    const { id, repo, head, partition, source } = snapshot;
+    snapshots.push({ id, repo, head, partition, base, ...(source ? { source } : {}) });
   }
   const versions = sameInputs(finished);
   const commits = [...new Set(finished.map(({ trunkr }) => trunkr))];
   if (!versions.identical || commits.length !== 1 || !commits[0]) {
     throw new CalibrationError("calibration needs one recorded trunkr revision and identical inputs across its replays");
   }
-  const corpusSha256 = sha256(JSON.stringify(snapshots.map(({ id, repo, head, partition }) => ({ id, repo, head, partition }))));
+  const corpusSha256 = sha256(JSON.stringify(snapshots.map(({ id, repo, head, partition, base, source }) => ({
+    id, repo, head, partition, ...(source ? { base } : {}),
+  }))));
   return {
     manifestSha256, corpusSha256, snapshots, findings, runNumbers: [...runNumbers],
-    replays: { runs: finished.length, failed, trunkr: commits[0], inputs: finished[0]!.inputs, settings: manifest.settings },
+    replays: { runs: finished.length, failed, baseDisagreements, trunkr: commits[0], inputs: finished[0]!.inputs, settings: manifest.settings },
   };
 }
