@@ -326,7 +326,7 @@ trunkr is an open-source (Apache-2.0), advisory-only AI code reviewer. It treats
 - **Checkout:**
   - always `persist-credentials: false`, so no token lands in `.git/config` for the sandbox to read
   - `fetch-depth: 0` with **no** partial-clone filter. A blobless clone would need to fetch blobs lazily, which fails once checkout credentials are removed and inside the networkless sandbox; three council members reproduced the failure.
-  - the Boat canary measures visaroy's full clone time and disk use on `boat-small`
+  - the Boat canary measured trunkr's full checkout time and disk use on `boat-small`. Visaroy's full checkout measurement is still pending.
   - a workflow test enforces `persist-credentials: false` and no filter
   - a boundary test runs the pipeline with the remote unreachable
 - **No cache in a job that holds credentials.** No `actions/cache` and no caching setup action restores anything there. A workflow test enforces this.
@@ -348,7 +348,7 @@ trunkr is an open-source (Apache-2.0), advisory-only AI code reviewer. It treats
     - `review-push`: subject `repo:<owner>/<repo>:ref:refs/heads/<default>` (the subject for both a push and a dispatch on the default branch) and `job_workflow_ref` matching `…/review-push.yml@*`
     - each workflow's eligibility check, which runs before Tailscale connects, admits only its own events
   - The `@*` wildcard means trunkr upgrades need no console edit. The cost is trusting any ref of the private trunkr repo, which only Dhruv writes to.
-  - Tailscale documents custom claim matching with wildcards, which council members checked; the M2 canary proves it live.
+  - Council members checked Tailscale's documented wildcard claim matching. The live M2 federation check is still pending.
   - The tailnet policy grants the tag only the endpoint's port.
 - **Advisory always.** trunkr's check runs are never added to required branch-protection checks. The README says so.
 - **Self-reference.** A reusable workflow can't pin its own repo's action by its own commit. Each tag updates `review-pr` and `review-push` to call the composite action at that same tag, and a CI check confirms the two match. M2 uses pre-release tags (`v0.0.x`). GitHub's immutable releases are turned on, so a tag can't be moved under a caller.
@@ -369,7 +369,11 @@ trunkr is an open-source (Apache-2.0), advisory-only AI code reviewer. It treats
   - Secrets: `TRUNKR_MODEL_KEY` (a per-repo CLIProxyAPI client-profile key) and `TRUNKR_APP_PRIVATE_KEY`.
 
 ### M2 setup and prerequisites (split between Dhruv and the agent)
-1. **Boat canary, the first M2 task.** A workflow on `boat-small` installs the pinned Codex package (whose `bwrap` Pi's tools also use) and Pi, and runs Lakitu's `check-sandbox` probe after the userns sysctl. It runs git reads inside the sandbox on a private repo with a full clone, and then one real review with the default engine against the endpoint, whose preflight checks both the review model and the Opus 5.5 verify model. If the sandbox can't start on Boat, the fallback is `ubuntu-latest` for the review job. This is unverified so far: Boat's docs show a full VM and sudo examples, but nothing about this sysctl.
+1. **Boat canary, the first M2 task.** The [manual workflow](../.github/workflows/boat-canary.yml) runs on `boat-small`. If a sandbox can't start on Boat, Dhruv decides whether to use `ubuntu-latest` for the review job.
+   - The 2026-12-07 canary passed in 33 seconds. The full checkout of private trunkr took 1.397 seconds and used 2,236 KiB, including 808 KiB in `.git`. [Boat canary run](https://github.com/dhruvkelawala/trunkr/actions/runs/47905701086)
+   - Pinned Codex 0.173.0 and Pi 1.7.0 installed in about 10.4 and 0.7 seconds, respectively. The user namespace setting `kernel.apparmor_restrict_unprivileged_userns` was already `0`, and Lakitu's `check-sandbox` probe passed in under a second.
+   - `git log`, `git show`, `git diff` and `git blame` passed in both sandboxes, taking about 0.9 seconds in Codex and 1.2 seconds in Pi with Codex's bundled bubblewrap.
+   - The real review skipped because `TRUNKR_MODEL_URL` and `TRUNKR_MODEL_KEY` were missing. Pi's live preflight for `gpt-6.2-sol` and `claude-opus-5-5` and the real review remain unverified until the workflow can reach the endpoint after steps 3 and 4.
 2. **Private workflow sharing.** On the private trunkr repo, set `actions/permissions/access` to `user`, so Dhruv's other private repos can call its workflows. Personal repos default to `none`.
 2a. **Retention.** Raise Actions retention to 400 days on each enrolled repo, so the check runs holding push records outlive long pauses.
 2b. **Enrolment.** After 2a, once everything above works, run `trunkr enroll` on while-you-were-out. It sets `TRUNKR_PUSH_ENROLLED` and dispatches `review-push` with `enroll: true`.
@@ -602,7 +606,7 @@ trunkr is an open-source (Apache-2.0), advisory-only AI code reviewer. It treats
   - The PR object in a saved `PullRequestReviewEvent` shows the PR as it was later, not at the review: its head differs from the review's `commit_id` in 14 of the 15 saved Codex review events, and its base reached `main` only after the review in 5 of them. An unbroken chain of saved push events gives the review-time tip of `main` for 5 of the 15. Checked on 2026-12-02.
   - Codex CLI accepts only `wire_api = "responses"` (openai/codex#41816, discussion #7782).
   - `resolveReviewThread` needs Contents: write (github/gh-aw#35726).
-  - Boat runners are full Linux VMs; the $20 plan includes 200 starts a day. Whether the Codex sandbox's userns sysctl works there is **unverified**, and the M2 canary checks it.
+  - Boat runners are full Linux VMs. The $20 plan includes 200 starts a day. The 2026-12-07 M2 canary passed on `boat-small` with the user namespace restriction already disabled.
   - Codex's Linux sandbox needs `bwrap`, which only the `codex-package-*` asset bundles. Three council members confirmed this on rust-v0.172.0.
   - Bun loads `.env` from the current directory unless `--no-env-file` is passed, and `bun build` has `--no-compile-autoload-dotenv` and `--no-compile-autoload-bunfig`. Checked locally on Bun 1.4.4.
   - `oven-sh/setup-bun` caches by default (`no-cache: false`).
