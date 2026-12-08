@@ -36,6 +36,8 @@ export type Change = {
   head: string;
   mergeBase: string;
   paths: ChangedPath[];
+  /** A deletion-only PR reviews its removed source files at the merge base. */
+  reviewDeletedFiles?: true;
   text: { body: string; origin: Provenance };
   /** The environment git needs to read this change, for trunkr and for an engine to hand its sandbox. `GIT_ATTR_SOURCE` is the policy commit. */
   git: { GIT_DIR: string; GIT_ATTR_SOURCE: string; GIT_INDEX_FILE?: string; GIT_WORK_TREE?: string };

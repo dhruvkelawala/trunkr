@@ -78,7 +78,7 @@ export async function makeRepo(
   await run(["git", "init", "-q", "--initial-branch=main", origin.dir], { cwd: parent });
   for (const [path, text] of Object.entries(files)) await origin.write(path, text);
   await origin.git("add", "-A");
-  await origin.git("commit", "-q", "-m", "base");
+  await origin.git("-c", "commit.gpgsign=false", "commit", "-q", "-m", "base");
   await run(["git", "clone", "-q", origin.dir, `${parent}/work`], { cwd: parent });
   const repo = repoAt(`${parent}/work`);
   await repo.git("checkout", "-q", "-b", "work");

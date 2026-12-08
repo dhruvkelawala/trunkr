@@ -20,13 +20,13 @@ export type Selection = { selected: ChangedPath[]; leftOut: LeftOut[] };
 
 const sniffBytes = 8192;
 
-/** Paths whose blob at `head` has a NUL byte in its first 8 KB. Only that much of each blob is read; attributes play no part. */
-async function binaryPaths(change: Change, paths: string[]): Promise<Set<string>> {
+/** Paths whose blob at `commit` has a NUL byte in its first 8 KB. */
+async function binaryPaths(change: Change, commit: string, paths: string[]): Promise<Set<string>> {
   if (paths.length === 0) return new Set();
   const options = { cwd: change.git.GIT_DIR, env: { GIT_DIR: change.git.GIT_DIR, GIT_ATTR_SOURCE: change.git.GIT_ATTR_SOURCE } };
   const listing = await git(["cat-file", "--batch-check=%(objectname) %(objecttype)", "-z"], {
     ...options,
-    input: paths.map((path) => `${change.head}:${path}\0`).join(""),
+    input: paths.map((path) => `${commit}:${path}\0`).join(""),
   });
   const blobs = listing
     .split("\n")
@@ -50,7 +50,12 @@ async function binaryPaths(change: Change, paths: string[]): Promise<Set<string>
  */
 export async function select(change: Change, policy: Policy): Promise<Selection> {
   const present = change.paths.filter((path) => path.status !== "D").map((path) => path.path);
-  const [binary, ignored] = await Promise.all([binaryPaths(change, present), policy.ignored(present)]);
+  const deleted = change.reviewDeletedFiles ? change.paths.filter(({ status }) => status === "D").map(({ path }) => path) : [];
+  const [binary, deletedBinary, ignored] = await Promise.all([
+    binaryPaths(change, change.head, present),
+    binaryPaths(change, change.mergeBase, deleted),
+    policy.ignored([...present, ...deleted]),
+  ]);
   const userExcluded = anyGlob(policy.exclude, { ignoreCase: true });
   const userIncluded = anyGlob(policy.include, { ignoreCase: true });
 
@@ -58,8 +63,8 @@ export async function select(change: Change, policy: Policy): Promise<Selection>
     const { path } = changed;
     if (isSecretPath(path) || (changed.from !== undefined && isSecretPath(changed.from))) return "secret path";
     if (isSetupPath(path) || (changed.from !== undefined && isSetupPath(changed.from))) return null;
-    if (changed.status === "D") return "deleted";
-    if (binary.has(path)) return "binary";
+    if (changed.status === "D" && !change.reviewDeletedFiles) return "deleted";
+    if (binary.has(path) || deletedBinary.has(path)) return "binary";
     if (ignored.has(path)) return "gitignore";
     if (userExcluded(path)) return "user exclude";
     if (userIncluded(path)) return null;

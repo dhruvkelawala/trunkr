@@ -7,6 +7,18 @@ export type PullRequest = {
   headRefOid: string;
 };
 
+export type LivePullRequest = PullRequest & {
+  headRepo: string | null;
+  baseRepo: string | null;
+  authorType: string | null;
+  state: string;
+  draft: boolean;
+};
+
+export interface LivePullReader {
+  getLivePullRequest(repo: string, number: number, signal?: AbortSignal): Promise<LivePullRequest>;
+}
+
 /** One version of the PR description. `text` is null when GitHub no longer holds it. */
 export type Edit = { at: string; text: string | null; deleted: boolean };
 export type Rename = { at: string; before: string; after: string };
@@ -137,7 +149,7 @@ export function githubForge({
   apiUrl = "https://api.github.com",
   gitUrl = "https://github.com",
   graphqlUrl = graphqlBeside(apiUrl),
-}: { token?: string | null; fetch?: typeof fetch; apiUrl?: string; gitUrl?: string; graphqlUrl?: string } = {}): Forge {
+}: { token?: string | null; fetch?: typeof fetch; apiUrl?: string; gitUrl?: string; graphqlUrl?: string } = {}): Forge & LivePullReader {
   const headers: Record<string, string> = {
     Accept: "application/vnd.github+json",
     "X-GitHub-Api-Version": "2022-11-28",
@@ -179,23 +191,43 @@ export function githubForge({
     }
   }
 
+  async function pullRequest(repo: string, number: number, signal?: AbortSignal) {
+    const { owner, name } = splitRepo(repo);
+    const pull = (await read(`/repos/${owner}/${name}/pulls/${number}`, signal)) as {
+      title: string;
+      body: string | null;
+      created_at: string;
+      base: { ref: string; sha: string; repo?: { full_name: string } | null };
+      head: { sha: string; repo?: { full_name: string } | null };
+      user?: { type: string } | null;
+      state: string;
+      draft: boolean;
+    };
+    const summary: PullRequest = {
+      title: pull.title,
+      body: pull.body ?? "",
+      createdAt: pull.created_at,
+      baseRefName: pull.base.ref,
+      baseRefOid: pull.base.sha,
+      headRefOid: pull.head.sha,
+    };
+    return { pull, summary };
+  }
+
   return {
     async getPullRequest(repo, number, signal) {
-      const { owner, name } = splitRepo(repo);
-      const pull = (await read(`/repos/${owner}/${name}/pulls/${number}`, signal)) as {
-        title: string;
-        body: string | null;
-        created_at: string;
-        base: { ref: string; sha: string };
-        head: { sha: string };
-      };
+      return (await pullRequest(repo, number, signal)).summary;
+    },
+
+    async getLivePullRequest(repo, number, signal) {
+      const { pull, summary } = await pullRequest(repo, number, signal);
       return {
-        title: pull.title,
-        body: pull.body ?? "",
-        createdAt: pull.created_at,
-        baseRefName: pull.base.ref,
-        baseRefOid: pull.base.sha,
-        headRefOid: pull.head.sha,
+        ...summary,
+        headRepo: pull.head.repo?.full_name ?? null,
+        baseRepo: pull.base.repo?.full_name ?? null,
+        authorType: pull.user?.type ?? null,
+        state: pull.state,
+        draft: pull.draft,
       };
     },
 
