@@ -42,8 +42,8 @@ export async function privateDirectory(path: string) {
   return dir;
 }
 
-export async function judgingDirectory(dir: string) {
-  const path = `${dir}/judging`;
+export async function judgingDirectory(dir: string, stage: "calibration" | "caught" = "calibration") {
+  const path = `${dir}/judging${stage === "caught" ? "/caught" : ""}`;
   await mkdir(path, { recursive: true });
   const info = await lstat(path);
   if (!info.isDirectory() || await privateDirectory(path) !== path) throw new CalibrationError("the judging directory must be a local directory");
@@ -59,15 +59,19 @@ export async function judgingDirectory(dir: string) {
 }
 
 type CompletedReplay = { status: string; trunkr?: string; inputs?: RunInputs };
-type ReplayReport = RunReport & { base?: string; head?: string; findings: (RunReport["findings"][number] & { tier?: "fix" | "note" })[] };
+type ReplayReport = RunReport & { base?: string; head?: string; reason?: string; findings: (RunReport["findings"][number] & { tier?: "fix" | "note" })[] };
 
-function calibrationManifest(body: string): { snapshots: CalibrationSnapshot[]; settings: Manifest["settings"] } {
+function calibrationManifest(body: string, decidingOnly: boolean): {
+  snapshots: CalibrationSnapshot[]; settings: Manifest["settings"]; gate: GateSnapshot[];
+} {
   const raw = JSON.parse(body) as { kind?: string; version?: number; snapshots?: CalibrationSnapshot[]; settings?: Manifest["settings"] } | null;
   if (raw?.kind !== "calibration-ranges") {
     const manifest = parseManifest(body);
-    const snapshots = toReplay(manifest, cohorts).map(({ id, repo, head, cohort: partition, base }) => ({ id, repo, head, partition, base: base.sha }));
-    return { snapshots, settings: manifest.settings };
+    const replayed = toReplay(manifest, decidingOnly ? ["deciding"] : cohorts);
+    const snapshots = replayed.map(({ id, repo, head, cohort: partition, base }) => ({ id, repo, head, partition, base: base.sha }));
+    return { snapshots, settings: manifest.settings, gate: replayed.filter(({ cohort }) => cohort === "deciding") };
   }
+  if (decidingOnly) throw new CalibrationError("the deciding cohort belongs to a go/no-go manifest");
   if (raw.version !== 1 || !Array.isArray(raw.snapshots) || !raw.settings ||
       ["model", "effort", "verifyEffort", "url"].some((key) => typeof (raw.settings as Record<string, unknown>)[key] !== "string")) {
     throw new CalibrationError("invalid calibration range manifest");
@@ -82,22 +86,23 @@ function calibrationManifest(body: string): { snapshots: CalibrationSnapshot[]; 
   if (new Set(raw.snapshots.map(({ partition }) => partition)).size > 1) {
     throw new CalibrationError("score tuning and held-out ranges in separate manifests");
   }
-  return { snapshots: raw.snapshots, settings: raw.settings };
+  return { snapshots: raw.snapshots, settings: raw.settings, gate: [] };
 }
 
-export async function loadCalibration(dir: string, repetitions: 1 | 2) {
+export async function loadCalibration(dir: string, repetitions: 1 | 2, decidingOnly = false) {
   const body = await text(`${dir}/manifest.json`);
   const manifestSha256 = sha256(body);
   if (manifestSha256 !== (await text(`${dir}/manifest.json.sha256`)).split(/\s/)[0]) {
     throw new CalibrationError("the calibration manifest does not match its frozen checksum");
   }
-  const manifest = calibrationManifest(body);
+  const manifest = calibrationManifest(body, decidingOnly);
   const snapshots: CalibrationSnapshot[] = [];
   const findings: CalibrationFinding[] = [];
   const runNumbers = repetitions === 1 ? [1] as const : [1, 2] as const;
   const finished: CompletedReplay[] = [];
   const ids = new Set<string>();
   let failed = 0;
+  const nothingToReview: { snapshot: string; run: number }[] = [];
   let baseDisagreements = 0;
   for (const snapshot of manifest.snapshots) {
     if (typeof snapshot.id !== "string" || !plainId.test(snapshot.id) || typeof snapshot.repo !== "string" ||
@@ -114,11 +119,18 @@ export async function loadCalibration(dir: string, repetitions: 1 | 2) {
       const reportPath = `${path}/out/report.json`;
       const report = await exists(reportPath) ? await json<ReplayReport>(reportPath) : null;
       if ((report?.status ?? "failed") !== done.status) throw new CalibrationError("a replay report disagrees with its completion record");
-      if (report?.status === "complete" && snapshot.source && (report.base !== snapshot.base || report.head !== snapshot.head)) {
+      if (report?.status === "complete" && ((report.head && report.head !== snapshot.head) ||
+          (snapshot.source && (report.base !== snapshot.base || report.head !== snapshot.head)))) {
         throw new CalibrationError("a replay report disagrees with its frozen range");
       }
       const output = runFindings(snapshot.id, run, report);
-      if (output.failed) failed++;
+      if (output.failed) {
+        if (/^the (?:inferred )?base already contains the head, so there is nothing to review(?:;|$)/.test(report?.reason ?? "")) {
+          nothingToReview.push({ snapshot: snapshot.id, run });
+        } else {
+          failed++;
+        }
+      }
       if (report?.status === "complete" && report.base) bases.add(report.base);
       for (const [index, finding] of output.findings.entries()) {
         const raw = report!.findings[index]!;
@@ -143,7 +155,7 @@ export async function loadCalibration(dir: string, repetitions: 1 | 2) {
     id, repo, head, partition, ...(source ? { base } : {}),
   }))));
   return {
-    manifestSha256, corpusSha256, snapshots, findings, runNumbers: [...runNumbers],
-    replays: { runs: finished.length, failed, baseDisagreements, trunkr: commits[0], inputs: finished[0]!.inputs, settings: manifest.settings },
+    manifestSha256, corpusSha256, snapshots, findings, gate: manifest.gate, runNumbers: [...runNumbers], nothingToReview,
+    replays: { runs: finished.length, failed, nothingToReview: nothingToReview.length, baseDisagreements, trunkr: commits[0], inputs: finished[0]!.inputs, settings: manifest.settings },
   };
 }

@@ -1,11 +1,8 @@
 import { blindFindings, labelSchema, listed, readLabels, type LabelSession, type Workplace } from "./gonogo-bakeoff.ts";
-import type { Label } from "./gonogo-score.ts";
+import type { Label, TrunkrFinding } from "./gonogo-score.ts";
 import { strictError, type Finding } from "./report.ts";
 
-export type CalibrationFinding = Omit<LabelSession["findings"][number], "id"> & {
-  id: string;
-  snapshot: string;
-  run: number;
+export type CalibrationFinding = TrunkrFinding & {
   severity: Finding["severity"];
   tier: "fix" | "note";
 };
@@ -13,8 +10,9 @@ export type CalibrationFinding = Omit<LabelSession["findings"][number], "id"> & 
 const choices = ["yes", "later", "no", "not-applicable"] as const;
 type WorthFixing = typeof choices[number];
 type Assessment = { group: string; label: Label; worthFixing: WorthFixing };
-type Assessments = Record<string, Assessment>;
-export type CalibrationJudgements = { opus: Assessments; neon: Assessments };
+export type Assessments = Record<string, Assessment>;
+type RealityJudgements = { opus: Assessments; neon: Assessments };
+export type CalibrationJudgements = RealityJudgements & { fable: Assessments };
 
 export function calibrationSession(snapshot: string, findings: CalibrationFinding[], seed: string): LabelSession {
   return { snapshot, ...blindFindings(snapshot, findings, seed), elsewhere: [] };
@@ -85,80 +83,58 @@ function groupsOf(findings: CalibrationFinding[], judges: Assessments[]): Map<st
   return groups;
 }
 
-export function confirmedDefects(findings: CalibrationFinding[], { opus, neon }: CalibrationJudgements): CalibrationFinding[][] {
+export function confirmedDefects(findings: CalibrationFinding[], { opus, neon }: RealityJudgements): CalibrationFinding[][] {
   return [...groupsOf(findings, [opus, neon]).values()];
 }
 
 const mean = (counts: number[]) => counts.reduce((sum, count) => sum + count, 0) / counts.length;
 
-export function guardrail(
+export const isSevereFix = ({ tier, severity }: CalibrationFinding) => tier === "fix" && (severity === "critical" || severity === "high");
+
+export function severeGuardrail(
   findings: CalibrationFinding[],
-  runs: number[],
   reference: CalibrationFinding[][],
-  referenceRuns: number[],
-  { opus, neon }: CalibrationJudgements,
+  { opus, neon }: RealityJudgements,
 ) {
   const candidates = groupsOf(findings, [opus, neon]);
-  const matches = reference.map((defect) => [...new Set(defect.map(({ id }) =>
-    JSON.stringify([verdict(opus, id).group, verdict(neon, id).group]),
-  ))].filter((key) => candidates.has(key)));
-  const severe = { passed: false, protected: 0, missing: 0, movedToNote: 0 };
-  reference.forEach((defect, index) => {
-    if (!defect.some(({ severity, tier }) => tier === "fix" && (severity === "critical" || severity === "high"))) return;
+  const severe = { passed: true, protected: 0, missing: 0, movedToNote: 0 };
+  for (const defect of reference) {
+    if (!defect.some(isSevereFix)) continue;
     severe.protected++;
-    const found = matches[index]!.flatMap((key) => candidates.get(key)!);
+    const found = defect.flatMap(({ id }) =>
+      candidates.get(JSON.stringify([verdict(opus, id).group, verdict(neon, id).group])) ?? [],
+    );
     if (!found.length) severe.missing++;
     else if (!found.some(({ tier }) => tier === "fix")) severe.movedToNote++;
-  });
-  severe.passed = severe.missing === 0 && severe.movedToNote === 0;
-  const baseline = referenceRuns.map((run) => reference.filter((defect) => defect.some((member) => member.run === run)).length);
-  const baselineMean = mean(baseline);
-  const current = runs.map((run) => uniqueMatches(matches.map((keys) =>
-    keys.filter((key) => candidates.get(key)!.some((member) => member.run === run)),
-  )));
-  const currentMean = mean(current);
-  const caught = { passed: currentMean >= baselineMean - 1, baseline, baselineMean, current, currentMean };
-  return { severe, caught, passed: severe.passed && caught.passed };
-}
-
-/** Count the most reference defects that can be covered using each current defect at most once. */
-function uniqueMatches(matches: string[][]): number {
-  const assigned = new Map<string, number>();
-  function assign(reference: number, visited: Set<string>): boolean {
-    for (const candidate of matches[reference]!) {
-      if (visited.has(candidate)) continue;
-      visited.add(candidate);
-      const previous = assigned.get(candidate);
-      if (previous === undefined || assign(previous, visited)) {
-        assigned.set(candidate, reference);
-        return true;
-      }
-    }
-    return false;
   }
-  matches.forEach((_, index) => assign(index, new Set()));
-  return assigned.size;
+  severe.passed = severe.missing === 0 && severe.movedToNote === 0;
+  return severe;
 }
 
-function metrics(findings: CalibrationFinding[], runs: number[], judges: Assessments[]) {
+export function precisionOf(findings: CalibrationFinding[], judges: Assessments[]) {
   const fix = findings.filter(({ tier }) => tier === "fix");
-  const notes = findings.filter(({ tier }) => tier === "note");
   const worthFixing = fix.filter(({ id }) => judges.every((judge) => verdict(judge, id).worthFixing === "yes")).length;
+  return { findings: fix.length, worthFixing, precision: fix.length ? worthFixing / fix.length : null };
+}
+
+export function calibrationMetrics(findings: CalibrationFinding[], runs: number[], judges: Assessments[]) {
+  const notes = findings.filter(({ tier }) => tier === "note");
   const groups = [...groupsOf(findings, judges).values()];
   const perRun = runs.map((run) => groups.filter((group) => group.some((finding) => finding.run === run)).length);
   return {
-    fixTier: { findings: fix.length, worthFixing, precision: fix.length ? worthFixing / fix.length : null },
+    fixTier: precisionOf(findings, judges),
     noteTier: { findings: notes.length, real: notes.filter(({ id }) => judges.every((judge) => verdict(judge, id).label === "real")).length },
     confirmedDefects: { perRun, mean: mean(perRun) },
+    confirmedSevereDefects: groups.filter((group) => group.some(({ severity }) => severity === "high" || severity === "critical")).length,
   };
 }
 
-export function calibrationScore(findings: CalibrationFinding[], runs: number[], { opus, neon }: CalibrationJudgements) {
+function agreementOf(findings: CalibrationFinding[], first: Assessments, second: Assessments) {
   const agreement = { label: { agreed: 0, asked: 0 }, worthFixing: { agreed: 0, asked: 0 }, sameDefect: { agreed: 0, asked: 0 } };
   const bySnapshot = new Map<string, [Assessment, Assessment][]>();
   for (const finding of findings) {
-    const a = verdict(opus, finding.id);
-    const b = verdict(neon, finding.id);
+    const a = verdict(first, finding.id);
+    const b = verdict(second, finding.id);
     agreement.label.asked++;
     if (a.label === b.label) agreement.label.agreed++;
     if (a.label === "real" && b.label === "real") {
@@ -173,10 +149,16 @@ export function calibrationScore(findings: CalibrationFinding[], runs: number[],
     past.push([a, b]);
     bySnapshot.set(finding.snapshot, past);
   }
+  return agreement;
+}
+
+export function calibrationScore(findings: CalibrationFinding[], runs: number[], { opus, neon, fable }: CalibrationJudgements) {
   return {
-    both: metrics(findings, runs, [opus, neon]),
-    opus: metrics(findings, runs, [opus]),
-    neon: metrics(findings, runs, [neon]),
-    agreement,
+    both: { ...calibrationMetrics(findings, runs, [opus, neon]), fixTier: precisionOf(findings, [opus, fable]) },
+    opus: calibrationMetrics(findings, runs, [opus]),
+    neon: calibrationMetrics(findings, runs, [neon]),
+    fable: calibrationMetrics(findings, runs, [fable]),
+    agreement: agreementOf(findings, opus, neon),
+    opusFableAgreement: agreementOf(findings, opus, fable),
   };
 }
