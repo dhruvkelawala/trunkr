@@ -2,6 +2,11 @@ name: Boat canary
 
 on:
   workflow_dispatch:
+    inputs:
+      endpoint_host:
+        description: Tailnet host to check port 8445 on, when TRUNKR_MODEL_URL isn't set yet
+        required: false
+        default: ''
 
 permissions:
   contents: read
@@ -15,6 +20,10 @@ jobs:
     if: github.ref == 'refs/heads/main'
     runs-on: boat-small
     timeout-minutes: 15
+    permissions:
+      contents: read
+      # Tailscale's workload identity federation signs in with the job's OIDC token.
+      id-token: write
     steps:
       - name: Start checkout timer
         id: timer
@@ -85,6 +94,50 @@ jobs:
 
       - name: Read Git history inside Pi's bubblewrap
         run: bun --no-env-file --config=/dev/null test/boat-canary-git.ts pi
+
+      - name: Join the tailnet
+        uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4.4.0
+        with:
+          oauth-client-id: ${{ vars.TRUNKR_TS_CANARY_CLIENT_ID }}
+          audience: ${{ vars.TRUNKR_TS_CANARY_AUDIENCE }}
+          tags: tag:trunkr-ci
+
+      - name: Check the tailnet path to the endpoint
+        # Join, peer and ping must pass. Port 8445 is reported, not required, until step 4 serves it.
+        env:
+          TRUNKR_MODEL_URL: ${{ vars.TRUNKR_MODEL_URL }}
+          ENDPOINT_HOST: ${{ inputs.endpoint_host }}
+        run: |
+          set -euo pipefail
+          if ! self_ip=$(tailscale ip -4) || [[ -z "$self_ip" ]]; then
+            echo 'The runner has no tailnet address: the join failed.' | tee -a "$GITHUB_STEP_SUMMARY" >&2
+            exit 1
+          fi
+          echo 'Joined the tailnet.' | tee -a "$GITHUB_STEP_SUMMARY"
+          if [[ -n "$TRUNKR_MODEL_URL" ]]; then
+            host=$(bun --no-env-file --config=/dev/null -e '
+              try { console.log(new URL(process.env.TRUNKR_MODEL_URL).hostname); }
+              catch { console.error("TRUNKR_MODEL_URL is not a valid URL."); process.exit(1); }')
+          else
+            host=$ENDPOINT_HOST
+          fi
+          if [[ ! "$host" =~ ^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$ ]]; then
+            echo 'No valid endpoint host to check: set TRUNKR_MODEL_URL or pass the endpoint_host input.' | tee -a "$GITHUB_STEP_SUMMARY" >&2
+            exit 1
+          fi
+          # The node sees only the peers the tailnet policy grants it, so a missing peer means a policy problem.
+          if ! peer_ip=$(tailscale ip -4 -- "$host") || [[ -z "$peer_ip" || "$peer_ip" == "$self_ip" ]]; then
+            echo 'The endpoint host is not a peer this node can see: check the tailnet policy grant.' | tee -a "$GITHUB_STEP_SUMMARY" >&2
+            exit 1
+          fi
+          # A reply relayed through DERP counts; the check is reachability, not a direct path.
+          if ! tailscale ping --until-direct=false -c 5 --timeout 5s "$peer_ip" >/dev/null; then
+            echo 'The endpoint host is a visible peer but did not answer tailscale ping.' | tee -a "$GITHUB_STEP_SUMMARY" >&2
+            exit 1
+          fi
+          # shellcheck disable=SC2016 # $1 expands in the inner shell.
+          if timeout 10 bash -c 'exec 3<>"/dev/tcp/$1/8445"' _ "$peer_ip" 2>/dev/null; then port_result=open; else port_result='not reachable'; fi
+          echo "The endpoint host is a visible peer and answered tailscale ping; port 8445 is $port_result." | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Run a real review with the default engine
         env:
