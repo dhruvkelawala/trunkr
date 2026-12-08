@@ -13,16 +13,21 @@ import { strictSchema } from "./report.ts";
 import { listSecretFiles } from "./secret-paths.ts";
 
 export type JudgeUsage = { input_tokens: number; cached_input_tokens: number; output_tokens: number; reasoning_output_tokens: number };
-export type JudgeAnswer = { answer: unknown; ms: number; usage: JudgeUsage | null };
+export type JudgeDiagnostics = { attempts: number; multipleSubmitTurns: number; unexpectedReadTurns: number };
+export type JudgeAnswer = { answer: unknown; ms: number; usage: JudgeUsage | null; diagnostics?: JudgeDiagnostics };
 export class JudgeModelMismatch extends Error {}
-export class JudgeToolError extends Error {}
+export class JudgeToolError extends Error {
+  constructor(message: string, readonly diagnostics?: JudgeDiagnostics, readonly exhausted = false) {
+    super(message);
+  }
+}
 
 export type Judge = {
   model: string;
   effort: string;
   /** The tool instruction a prompt ends with, for a judge working on `checkout`. */
   tools(checkout: string): string;
-  ask(input: { prompt: string; schema: object; checkout: string; base?: string | null }, signal?: AbortSignal): Promise<JudgeAnswer>;
+  ask(input: { prompt: string; schema: object; checkout: string; base?: string | null; validate?: (answer: unknown) => void }, signal?: AbortSignal): Promise<JudgeAnswer>;
 };
 
 type Common = { baseUrl: string; key: string; model: string; effort: string; /** Where each session's own folder is made. */ workRoot: string };

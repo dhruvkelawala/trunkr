@@ -1,11 +1,13 @@
+import { isDeepStrictEqual } from "node:util";
 import { git, gitPrefix } from "./git.ts";
-import { JudgeModelMismatch, JudgeToolError, type Judge, type JudgeUsage } from "./gonogo-judges.ts";
+import { JudgeModelMismatch, JudgeToolError, type Judge, type JudgeDiagnostics, type JudgeUsage } from "./gonogo-judges.ts";
 import { isSecretPath } from "./selection-tables.ts";
 
 const model = "gemini-4-neon";
 const effort = "high";
 const submit = "submit_calibration";
 const turnLimit = 24;
+const submissionLimit = 3;
 const textLimit = 256 * 1024;
 const declarations = [
   { name: "list_files", description: "List tracked source files whose path contains the query.", parameters: {
@@ -26,6 +28,24 @@ type Reply = {
   candidates?: { content?: Content }[];
   usageMetadata?: { promptTokenCount?: number; cachedContentTokenCount?: number; candidatesTokenCount?: number; thoughtsTokenCount?: number };
 };
+
+function submittedAnswer(calls: Call[], diagnostics: JudgeDiagnostics, validate?: (answer: unknown) => void) {
+  diagnostics.attempts++;
+  const submissions = calls.filter(({ name }) => name === submit);
+  if (submissions.length > 1) diagnostics.multipleSubmitTurns++;
+  if (submissions.length !== calls.length) {
+    diagnostics.unexpectedReadTurns++;
+    return undefined;
+  }
+  const answer = submissions[0]?.args;
+  if (answer === undefined || !submissions.every(({ args }) => isDeepStrictEqual(args, answer))) return undefined;
+  try {
+    validate?.(answer);
+    return answer;
+  } catch {
+    return undefined;
+  }
+}
 
 async function checkoutTools(checkout: string, base: string | null, signal: AbortSignal) {
   const options = { cwd: checkout, signal };
@@ -66,15 +86,15 @@ export function neonJudge({ baseUrl, key }: { baseUrl: string; key: string }): J
     model,
     effort,
     tools: () => "Use list_files, read_file and read_diff to inspect the checkout. Call submit_calibration with your final answer.",
-    async ask({ prompt, schema, checkout, base = null }, signal = AbortSignal.timeout(45 * 60_000)) {
+    async ask({ prompt, schema, checkout, base = null, validate }, signal = AbortSignal.timeout(45 * 60_000)) {
       const started = Date.now();
       const tool = await checkoutTools(checkout, base, signal);
       const contents: Content[] = [{ role: "user", parts: [{ text: prompt }] }];
       const usage: JudgeUsage = { input_tokens: 0, cached_input_tokens: 0, output_tokens: 0, reasoning_output_tokens: 0 };
+      const diagnostics: JudgeDiagnostics = { attempts: 0, multipleSubmitTurns: 0, unexpectedReadTurns: 0 };
       const submitAnswer = { name: submit, description: "Submit the final calibration answer.", parameters: schema };
-      for (let turn = 1; turn <= turnLimit; turn++) {
-        const finalTurn = turn === turnLimit;
-        const functionDeclarations = finalTurn ? [submitAnswer] : [...declarations, submitAnswer];
+      const toolError = (message: string) => new JudgeToolError(message, { ...diagnostics, attempts: diagnostics.attempts + 1 });
+      async function askModel(functionDeclarations: object[]) {
         const response = await fetch(endpoint.toString(), {
           method: "POST",
           redirect: "error",
@@ -87,7 +107,7 @@ export function neonJudge({ baseUrl, key }: { baseUrl: string; key: string }): J
           }),
           signal,
         });
-        if (!response.ok) throw new JudgeToolError(`CLIProxyAPI returned HTTP ${response.status}`);
+        if (!response.ok) throw toolError(`CLIProxyAPI returned HTTP ${response.status}`);
         const reply = await response.json() as Reply;
         if (reply.modelVersion !== model) throw new JudgeModelMismatch("CLIProxyAPI did not report the requested Neon model");
         const tokens = reply.usageMetadata;
@@ -97,18 +117,31 @@ export function neonJudge({ baseUrl, key }: { baseUrl: string; key: string }): J
         usage.reasoning_output_tokens += tokens?.thoughtsTokenCount ?? 0;
         const content = reply.candidates?.[0]?.content;
         const calls = content?.parts.flatMap(({ functionCall }) => functionCall ? [functionCall] : []) ?? [];
-        if (!content || !calls.length) throw new JudgeToolError("Neon returned no usable tool call");
-        if (calls.length === 1 && calls[0]!.name === submit) {
-          return { answer: calls[0]!.args, ms: Date.now() - started, usage };
+        return { content, calls };
+      }
+      const success = (answer: unknown) => ({ answer, diagnostics, ms: Date.now() - started, usage });
+      for (let turn = 1; turn < turnLimit; turn++) {
+        const { content, calls } = await askModel([...declarations, submitAnswer]);
+        if (!content || !calls.length || calls.some(({ name }) => name === submit)) {
+          const answer = submittedAnswer(calls, diagnostics, validate);
+          if (answer !== undefined) return success(answer);
+          break;
         }
-        if (finalTurn) break;
-        if (calls.some(({ id }) => !id)) throw new JudgeToolError("Neon returned a read tool call without the request id");
+        if (calls.some(({ id }) => !id)) throw toolError("Neon returned a read tool call without the request id");
         const parts = await Promise.all(calls.map(async (call) => ({
           functionResponse: { name: call.name, id: call.id, response: await tool(call) },
         })));
         contents.push(content, { role: "user", parts });
       }
-      throw new JudgeToolError("Neon did not submit an answer on its last tool turn");
+      contents.at(-1)!.parts.push({
+        text: "Read-only inspection has ended. Call submit_calibration once with the complete judgement. Use the uncertainty labels already described if evidence is insufficient.",
+      });
+      while (diagnostics.attempts < submissionLimit) {
+        const { calls } = await askModel([submitAnswer]);
+        const answer = submittedAnswer(calls, diagnostics, validate);
+        if (answer !== undefined) return success(answer);
+      }
+      throw new JudgeToolError("Neon did not provide a valid judgement after two finalization retries", diagnostics, true);
     },
   };
 }

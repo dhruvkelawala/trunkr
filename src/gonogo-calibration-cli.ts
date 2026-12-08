@@ -5,7 +5,7 @@ import {
   type CalibrationFinding, type CalibrationJudgements,
 } from "./gonogo-calibration.ts";
 import { CalibrationError, json, judgingDirectory, loadCalibration, privateDirectory, writeCalibrationJson } from "./gonogo-calibration-data.ts";
-import { claudeJudge, JudgeModelMismatch, JudgeToolError, type Judge } from "./gonogo-judges.ts";
+import { claudeJudge, JudgeModelMismatch, JudgeToolError, type Judge, type JudgeDiagnostics } from "./gonogo-judges.ts";
 import { neonJudge } from "./gonogo-neon-judge.ts";
 import { checkoutFor, makeStores } from "./gonogo-workplace.ts";
 import { sha256 } from "./selector-gate.ts";
@@ -20,7 +20,7 @@ const judges = {
 
 type Corpus = Awaited<ReturnType<typeof loadCalibration>>;
 type Session = ReturnType<typeof calibrationSession>;
-type Saved = { sessionSha256: string; answer: unknown };
+type Saved = { sessionSha256: string; answer?: unknown; diagnostics?: JudgeDiagnostics; exhausted?: boolean };
 type Reference = { version: 1; corpusSha256: string; runNumbers: number[]; defects: CalibrationFinding[][] };
 
 function options(args: string[]) {
@@ -94,11 +94,49 @@ function sessionHash({ session, snapshot: { id, repo, head, partition, base } }:
   }));
 }
 
-async function savedAnswer(dir: string, name: JudgeName, entry: SessionEntry) {
+async function savedEntry(dir: string, name: JudgeName, entry: SessionEntry) {
   const path = answerPath(dir, name, entry.snapshot.id);
   if (!await Bun.file(path).exists()) return null;
   const saved = await json<Saved>(path);
-  return saved.sessionSha256 === sessionHash(entry, name) ? readCalibration(entry.session, saved.answer) : null;
+  return saved.sessionSha256 === sessionHash(entry, name) ? saved : null;
+}
+
+const emptyDiagnostics = (): JudgeDiagnostics => ({ attempts: 0, multipleSubmitTurns: 0, unexpectedReadTurns: 0 });
+
+function countAttempts(total: JudgeDiagnostics, next: JudgeDiagnostics) {
+  total.attempts += next.attempts;
+  total.multipleSubmitTurns += next.multipleSubmitTurns;
+  total.unexpectedReadTurns += next.unexpectedReadTurns;
+}
+
+async function collectJudgements(dir: string, sessions: SessionEntry[]) {
+  const summary = () => ({
+    ...emptyDiagnostics(), required: sessions.length, completed: 0, completionRate: null as number | null,
+    exhausted: 0, savedWithoutDiagnostics: 0,
+  });
+  const judging = { opus: summary(), neon: summary() };
+  const judgements: CalibrationJudgements = { opus: {}, neon: {} };
+  for (const name of judgeNames) {
+    const track = judging[name];
+    for (const entry of sessions) {
+      const saved = await savedEntry(dir, name, entry);
+      if (saved?.diagnostics) countAttempts(track, saved.diagnostics);
+      if (saved?.exhausted) track.exhausted++;
+      if (saved?.answer === undefined) continue;
+      Object.assign(judgements[name], readCalibration(entry.session, saved.answer));
+      track.completed++;
+      if (!saved.diagnostics) track.savedWithoutDiagnostics++;
+    }
+    if (track.required) track.completionRate = track.completed / track.required;
+  }
+  return { judgements, judging };
+}
+
+function holdScoringOnExhaustion(judging: Record<JudgeName, { exhausted: number }>) {
+  for (const name of judgeNames) {
+    const { exhausted } = judging[name];
+    if (exhausted) throw new CalibrationError(`${name} has ${exhausted} judgement${exhausted === 1 ? "" : "s"} that exhausted finalization retries; scoring is held`);
+  }
 }
 
 function makeJudges(key: string, workRoot: string): Record<JudgeName, Judge> {
@@ -118,7 +156,7 @@ async function judgeAll(dir: string, sessions: SessionEntry[], jobs: number) {
   const work = await mkdtemp(`${dir}/work-`);
   const stop = new AbortController();
   let failure: unknown;
-  let completed = 0;
+  let processed = 0;
   let next = 0;
   try {
     const jury = makeJudges(key, work);
@@ -126,11 +164,16 @@ async function judgeAll(dir: string, sessions: SessionEntry[], jobs: number) {
     async function worker() {
       while (!stop.signal.aborted && next < sessions.length) {
         const entry = sessions[next++]!;
-        const { session, snapshot } = entry;
+        const { snapshot } = entry;
         let checkout: string | undefined;
         try {
           const pending: JudgeName[] = [];
-          for (const name of judgeNames) if (!await savedAnswer(dir, name, entry)) pending.push(name);
+          for (const name of judgeNames) {
+            const saved = await savedEntry(dir, name, entry);
+            if (saved?.exhausted) continue;
+            if (saved?.answer === undefined) pending.push(name);
+            else readCalibration(entry.session, saved.answer);
+          }
           if (pending.length) {
             checkout = await checkoutFor(work, { ...snapshot, id: crypto.randomUUID() }, snapshot.base)
               .catch(() => { throw new CalibrationError("could not prepare a read-only snapshot checkout"); });
@@ -145,7 +188,7 @@ async function judgeAll(dir: string, sessions: SessionEntry[], jobs: number) {
             }));
           }
           if (!stop.signal.aborted) {
-            process.stderr.write(`\r${++completed}/${sessions.length} snapshots judged`);
+            process.stderr.write(`\r${++processed}/${sessions.length} snapshots processed`);
           }
         } catch (error) {
           failure ??= error;
@@ -160,46 +203,59 @@ async function judgeAll(dir: string, sessions: SessionEntry[], jobs: number) {
     await rm(work, { recursive: true, force: true });
     process.stderr.write("\n");
   }
+  const { judging } = await collectJudgements(dir, sessions);
+  const progress = { snapshotsProcessed: processed, judging };
+  await writeCalibrationJson(`${dir}/progress.json`, progress);
+  print(progress);
   if (failure) throw failure;
-  print({ snapshotsJudged: completed });
+  holdScoringOnExhaustion(judging);
 }
 
 async function judgeSnapshot(judge: Judge, name: JudgeName, entry: SessionEntry, checkout: string, dir: string, stop: AbortSignal) {
   const path = answerPath(dir, name, entry.snapshot.id);
+  const sessionSha256 = sessionHash(entry, name);
+  const diagnostics = (await savedEntry(dir, name, entry))?.diagnostics ?? emptyDiagnostics();
   const where = { checkout, base: entry.snapshot.base, tools: judge.tools(checkout) };
   const prompt = calibrationPrompt(entry.session, where);
-  for (let attempt = 0; attempt < 3 && !stop.aborted; attempt++) {
+  const validate = (answer: unknown) => { readCalibration(entry.session, answer); };
+  const attempts = name === "neon" ? 1 : 3;
+  const oneAttempt = { ...emptyDiagnostics(), attempts: 1 };
+  for (let attempt = 0; attempt < attempts && !stop.aborted; attempt++) {
     const signal = AbortSignal.any([stop, AbortSignal.timeout(45 * 60_000)]);
-    const result = await judge.ask({ prompt, schema: calibrationSchema, checkout, base: where.base }, signal).catch((error: unknown) => {
+    const result = await judge.ask({ prompt, schema: calibrationSchema, checkout, base: where.base, validate }, signal).catch(async (error: unknown) => {
+      const toolError = error instanceof JudgeToolError ? error : undefined;
+      countAttempts(diagnostics, toolError?.diagnostics ?? oneAttempt);
+      await writeCalibrationJson(path, { sessionSha256, diagnostics, ...(toolError?.exhausted ? { exhausted: true } : {}) });
+      if (toolError?.exhausted) return null;
       if (error instanceof JudgeModelMismatch || error instanceof JudgeToolError) {
         throw new CalibrationError(`${name} ${judge.model} (${judge.effort}): ${error.message}`);
       }
       const status = String(error).match(/claude exited \d+/)?.[0];
       throw new CalibrationError(`${name} ${judge.model} (${judge.effort}) could not complete a session${status ? ` (${status})` : ""}`);
     });
+    if (!result) return;
+    countAttempts(diagnostics, result.diagnostics ?? oneAttempt);
     try {
-      readCalibration(entry.session, result.answer);
+      validate(result.answer);
     } catch {
+      await writeCalibrationJson(path, { sessionSha256, diagnostics });
       continue;
     }
     // Persist the choices without model commentary, which can quote private code or credentials.
     const answer = { defects: (result.answer as { defects: object[] }).defects.map((defect) => ({ ...defect, reason: "" })) };
-    await writeCalibrationJson(path, { sessionSha256: sessionHash(entry, name), answer });
+    await writeCalibrationJson(path, { sessionSha256, answer, diagnostics });
     return;
   }
-  if (!stop.aborted) throw new CalibrationError(`${name} returned three invalid calibration answers`);
+  if (!stop.aborted) throw new CalibrationError(`${name} returned invalid calibration answers`);
 }
 
 const print = (value: unknown) => process.stdout.write(`${JSON.stringify(value, null, 2)}\n`);
 
 async function scoreAll(dir: string, path: string, corpus: Corpus, sessions: SessionEntry[], baseline: Awaited<ReturnType<typeof baselineOf>> | null) {
-  const judgements: CalibrationJudgements = { opus: {}, neon: {} };
+  const { judgements, judging } = await collectJudgements(path, sessions);
+  holdScoringOnExhaustion(judging);
   for (const name of judgeNames) {
-    for (const entry of sessions) {
-      const saved = await savedAnswer(path, name, entry);
-      if (!saved) throw new CalibrationError(`a ${name} judgement is missing or stale; run judge with the same baseline first`);
-      Object.assign(judgements[name], saved);
-    }
+    if (judging[name].completed !== judging[name].required) throw new CalibrationError(`a ${name} judgement is missing or stale; finish judging before scoring`);
   }
   const { findings, runNumbers, replays, snapshots, corpusSha256, manifestSha256 } = corpus;
   const score = calibrationScore(findings, runNumbers, judgements);
@@ -209,7 +265,7 @@ async function scoreAll(dir: string, path: string, corpus: Corpus, sessions: Ses
     return [partition, { snapshots: ids.size, ...calibrationScore(findings.filter(({ snapshot }) => ids.has(snapshot)), runNumbers, judgements) }];
   }));
   const reference: Reference = { version: 1, corpusSha256, runNumbers, defects: confirmedDefects(findings, judgements) };
-  const summary = { replays, judges, score, guardrail: comparison, partitions };
+  const summary = { replays, judges, judging, score, guardrail: comparison, partitions };
   await writeCalibrationJson(`${dir}/report.json`, { ...summary, manifestSha256, baseline: baseline?.file ?? null, reference });
   print(summary);
 }

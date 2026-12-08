@@ -74,6 +74,64 @@ test("Neon must submit its judgement on the last turn if it keeps reading", asyn
     });
     expect(turns).toBe(24);
     expect(result.answer).toEqual({ verdict: "checked" });
+    expect(result.diagnostics).toEqual({ attempts: 1, multipleSubmitTurns: 0, unexpectedReadTurns: 0 });
+  } finally {
+    server.stop(true);
+  }
+});
+
+test("Neon retries with the same context and accepts multiple submissions only when they agree", async () => {
+  const repo = await makeRepo({ "example.ts": "export const value = 1;\n" });
+  const requests: { contents: unknown }[] = [];
+  const submission = (args: unknown) => ({ functionCall: { name: "submit_calibration", args } });
+  const server = Bun.serve({
+    port: 0, hostname: "127.0.0.1",
+    async fetch(request) {
+      requests.push(await request.json());
+      const choices = [
+        [submission({ verdict: "left" }), submission({ verdict: "right" })],
+        [{ functionCall: { name: "read_file", id: "unexpected", args: { path: "example.ts" } } }],
+        [submission({ verdict: "checked", metadata: { a: 1, b: 2 } }),
+          submission({ metadata: { b: 2, a: 1 }, verdict: "checked" })],
+      ];
+      return Response.json({
+        modelVersion: "gemini-4-neon",
+        candidates: [{ content: { role: "model", parts: choices[requests.length - 1] ?? [] } }],
+      });
+    },
+  });
+  try {
+    const result = await neonJudge({ baseUrl: `http://127.0.0.1:${server.port}`, key: dummyKey }).ask({
+      checkout: repo.dir, prompt: "Check the code.", schema: {},
+    });
+    expect(result.answer).toEqual({ verdict: "checked", metadata: { a: 1, b: 2 } });
+    expect(result.diagnostics).toEqual({ attempts: 3, multipleSubmitTurns: 2, unexpectedReadTurns: 1 });
+    expect(JSON.stringify(requests[1]?.contents)).toContain("Read-only inspection has ended");
+    expect(requests[1]?.contents).toEqual(requests[2]?.contents);
+    expect(requests.length).toBe(3);
+  } finally {
+    server.stop(true);
+  }
+});
+
+test("Neon stops after two finalization retries when every answer conflicts", async () => {
+  const repo = await makeRepo();
+  let attempts = 0;
+  const server = Bun.serve({
+    port: 0, hostname: "127.0.0.1",
+    fetch() {
+      attempts++;
+      return Response.json({ modelVersion: "gemini-4-neon", candidates: [{ content: {
+        role: "model", parts: ["first", "second"].map((verdict) => ({ functionCall: { name: "submit_calibration", args: { verdict } } })),
+      } }] });
+    },
+  });
+  try {
+    const result = await neonJudge({ baseUrl: `http://127.0.0.1:${server.port}`, key: dummyKey })
+      .ask({ checkout: repo.dir, prompt: "Check the code.", schema: {} })
+      .catch((error: unknown) => error);
+    expect(attempts).toBe(3);
+    expect(result).toMatchObject({ exhausted: true, diagnostics: { attempts: 3, multipleSubmitTurns: 3, unexpectedReadTurns: 0 } });
   } finally {
     server.stop(true);
   }

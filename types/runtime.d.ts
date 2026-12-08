@@ -172,6 +172,9 @@ declare module "node:crypto" {
   }
   export function createHash(algorithm: "sha256"): Hash;
 }
+declare module "node:util" {
+  export function isDeepStrictEqual(a: unknown, b: unknown): boolean;
+}
 
 declare module "node:os" {
   export function tmpdir(): string;
