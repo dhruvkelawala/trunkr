@@ -13,13 +13,47 @@ import { strictSchema } from "./report.ts";
 import { listSecretFiles } from "./secret-paths.ts";
 
 export type JudgeUsage = { input_tokens: number; cached_input_tokens: number; output_tokens: number; reasoning_output_tokens: number };
-export type JudgeDiagnostics = { attempts: number; multipleSubmitTurns: number; unexpectedReadTurns: number };
+export type JudgeDiagnostics = { attempts: number; multipleSubmitTurns: number; unexpectedReadTurns: number; infrastructureRetries?: number };
 export type JudgeAnswer = { answer: unknown; ms: number; usage: JudgeUsage | null; diagnostics?: JudgeDiagnostics };
 export class JudgeModelMismatch extends Error {}
+export type JudgeFailureReason =
+  | "finalization-exhausted" | "invalid-answer" | "invalid-native-response" | "read-tool-error"
+  | "proxy-rate-limit" | "proxy-server-error" | "proxy-request-error" | "transport-reset" | "transport-timeout"
+  | "model-mismatch" | "session-error" | "previous-session-error" | "checkout-unavailable";
+
 export class JudgeToolError extends Error {
-  constructor(message: string, readonly diagnostics?: JudgeDiagnostics, readonly exhausted = false) {
+  constructor(message: string, readonly reason: JudgeFailureReason, readonly diagnostics: JudgeDiagnostics) {
     super(message);
   }
+}
+
+export function transportFailure(text: string): JudgeFailureReason | undefined {
+  if (/(?:HTTP |API Error:? |status(?: code)?[: ]+)429\b/i.test(text)) return "proxy-rate-limit";
+  if (/(?:HTTP |API Error:? |status(?: code)?[: ]+)(?:5[0-9]{2})\b/i.test(text)) return "proxy-server-error";
+  if (/ETIMEDOUT|TimeoutError|(?:connection|request|fetch|network|socket) (?:has )?timed out/i.test(text)) return "transport-timeout";
+  if (/ECONNRESET|ECONNREFUSED|EPIPE|connection (?:was )?(?:closed|reset|refused)|socket hang up|failed to connect/i.test(text)) return "transport-reset";
+  return undefined;
+}
+
+export function waitForJudgeRetry(ms: number, signal: AbortSignal) {
+  if (signal.aborted) return Promise.resolve();
+  return new Promise<void>((resolve) => {
+    function done() {
+      clearTimeout(timer);
+      signal.removeEventListener("abort", done);
+      resolve();
+    }
+    const timer = setTimeout(done, ms);
+    signal.addEventListener("abort", done, { once: true });
+  });
+}
+
+function claudeTransportFailure(text: string) {
+  const reason = transportFailure(text);
+  if (!reason) return undefined;
+  return new JudgeToolError("Claude CLI transport failed before a model answer", reason, {
+    attempts: 0, multipleSubmitTurns: 0, unexpectedReadTurns: 0,
+  });
 }
 
 export type Judge = {
@@ -39,6 +73,7 @@ function spawnText(command: string, args: string[], options: { cwd: string; env:
     const child = spawn(command, args, { cwd: options.cwd, env: options.env, stdio: ["pipe", "pipe", "pipe"] });
     const stop = () => child.kill("SIGKILL");
     options.signal?.addEventListener("abort", stop, { once: true });
+    if (options.signal?.aborted) stop();
     let stdout = "";
     let stderr = "";
     child.stdin.on("error", () => {});
@@ -121,9 +156,19 @@ export function claudeJudge(options: Common & { claude: string; bwrap: string; h
         try {
           result = JSON.parse(ran.stdout);
         } catch {
+          const transport = claudeTransportFailure(ran.stderr || ran.stdout);
+          if (transport) throw transport;
           throw new Error(`claude exited ${ran.code} without a JSON result: ${lastLines(ran.stderr || ran.stdout)}`);
         }
-        if (ran.code !== 0 || result.is_error || result.structured_output === undefined) throw new Error(`claude exited ${ran.code}: ${lastLines(result.result ?? ran.stderr)}`);
+        if (ran.code !== 0 || result.is_error || result.structured_output === undefined) {
+          const text = result.result ?? ran.stderr;
+          const reportedModels = Object.keys(result.modelUsage ?? {});
+          if (!reportedModels.length && !result.usage?.output_tokens) {
+            const transport = claudeTransportFailure(text);
+            if (transport) throw transport;
+          }
+          throw new Error(`claude exited ${ran.code}: ${lastLines(text)}`);
+        }
         if (options.requireReportedModel && (!result.modelUsage || !Object.hasOwn(result.modelUsage, options.model))) {
           throw new JudgeModelMismatch("Claude CLI did not report the requested model");
         }

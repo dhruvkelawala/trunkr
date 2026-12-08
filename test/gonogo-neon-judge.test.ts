@@ -131,7 +131,56 @@ test("Neon stops after two finalization retries when every answer conflicts", as
       .ask({ checkout: repo.dir, prompt: "Check the code.", schema: {} })
       .catch((error: unknown) => error);
     expect(attempts).toBe(3);
-    expect(result).toMatchObject({ exhausted: true, diagnostics: { attempts: 3, multipleSubmitTurns: 3, unexpectedReadTurns: 0 } });
+    expect(result).toMatchObject({ reason: "finalization-exhausted", diagnostics: { attempts: 3, multipleSubmitTurns: 3, unexpectedReadTurns: 0 } });
+  } finally {
+    server.stop(true);
+  }
+});
+
+test("a pre-answer proxy error retries without spending a submission attempt", async () => {
+  const repo = await makeRepo();
+  const contexts: unknown[] = [];
+  const server = Bun.serve({
+    port: 0, hostname: "127.0.0.1",
+    async fetch(request) {
+      contexts.push((await request.json()).contents);
+      if (contexts.length === 1) return new Response("", { status: 503, headers: { "retry-after": "0" } });
+      const content = contexts.length === 2
+        ? { role: "model" }
+        : { role: "model", parts: [{ functionCall: { name: "submit_calibration", args: { verdict: "checked" } } }] };
+      return Response.json({ modelVersion: "gemini-4-neon", candidates: [{ content }] });
+    },
+  });
+  try {
+    const result = await neonJudge({ baseUrl: `http://127.0.0.1:${server.port}`, key: dummyKey })
+      .ask({ checkout: repo.dir, prompt: "Check the code.", schema: {} });
+    expect(result.answer).toEqual({ verdict: "checked" });
+    expect(result.diagnostics).toEqual({ attempts: 2, multipleSubmitTurns: 0, unexpectedReadTurns: 0, infrastructureRetries: 1 });
+    expect(contexts[0]).toEqual(contexts[1]);
+    expect(JSON.stringify(contexts[2])).toContain("Read-only inspection has ended");
+  } finally {
+    server.stop(true);
+  }
+});
+
+test("a real checkout read error after Neon answers is a failed judgement attempt", async () => {
+  const repo = await makeRepo({ "example.ts": "export const value = 0;\n" });
+  let requests = 0;
+  const server = Bun.serve({
+    port: 0, hostname: "127.0.0.1",
+    fetch() {
+      requests++;
+      return Response.json({ modelVersion: "gemini-4-neon", candidates: [{ content: {
+        role: "model", parts: [{ functionCall: { name: "read_diff", id: "read-1", args: { path: "example.ts" } } }],
+      } }] });
+    },
+  });
+  try {
+    const result = await neonJudge({ baseUrl: `http://127.0.0.1:${server.port}`, key: dummyKey })
+      .ask({ checkout: repo.dir, base: "a".repeat(40), prompt: "Check the code.", schema: {} })
+      .catch((error: unknown) => error);
+    expect(requests).toBe(1);
+    expect(result).toMatchObject({ reason: "read-tool-error", diagnostics: { attempts: 1 } });
   } finally {
     server.stop(true);
   }

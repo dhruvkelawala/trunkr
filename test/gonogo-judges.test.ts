@@ -76,6 +76,25 @@ describe("the Claude judge", () => {
     }
     expect(error).toContain("Claude CLI did not report the requested model");
   }, 30_000);
+
+  for (const scenario of [
+    { result: "API Error: 503", modelUsage: {}, outputTokens: 0, transport: true },
+    { result: "API Error: 503", modelUsage: { "claude-opus-5-5": {} }, outputTokens: 12, transport: false },
+    { result: "Error: tool Grep timed out reading a file", modelUsage: {}, outputTokens: 0, transport: false },
+  ]) test(`Claude classifies ${scenario.result} with ${scenario.outputTokens} output tokens`, async () => {
+    const home = await tempDir();
+    const repo = await makeRepo();
+    const claude = `${home}/claude`;
+    const reply = { is_error: true, result: scenario.result, modelUsage: scenario.modelUsage, usage: { output_tokens: scenario.outputTokens } };
+    await writeFile(claude, `#!/bin/sh\ncat <<'REPLY'\n${JSON.stringify(reply)}\nREPLY\n`, { mode: 0o700 });
+    const judge = claudeJudge({
+      claude, bwrap: "bwrap", baseUrl: "http://127.0.0.1:9", key: dummyKey,
+      model: "claude-opus-5-5", effort: "high", workRoot: home, requireReportedModel: true,
+    });
+    const error = await judge.ask({ prompt: "Check the code.", schema, checkout: repo.dir }).catch((error: unknown) => error);
+    if (scenario.transport) expect(error).toMatchObject({ reason: "proxy-server-error", diagnostics: { attempts: 0 } });
+    else expect(String(error)).toContain("claude exited");
+  }, 30_000);
 });
 
 describe("the Codex judge", () => {

@@ -3,7 +3,7 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { calibrationPrompt, calibrationSchema, calibrationSession } from "../src/gonogo-calibration.ts";
 import { runFindings } from "../src/gonogo-runs.ts";
 import { sha256 } from "../src/selector-gate.ts";
-import { dummyKey, finding, tempDir } from "./support.ts";
+import { dummyKey, finding, makeRepo, tempDir } from "./support.ts";
 
 test("score requires every frozen replay and includes failed runs in a private baseline report", async () => {
   const home = await tempDir();
@@ -155,5 +155,60 @@ test("calibration preserves cached answers and reports partial completion when a
     },
   });
   expect(await command("score")).toEqual({ exit: 1, stderr: "neon has 1 judgement that exhausted finalization retries; scoring is held\n" });
+  expect(await Bun.file(`${dir}/report.json`).exists()).toBe(false);
+});
+
+for (const scenario of [
+  { checkoutUnavailable: true, snapshots: 4, opus: { completed: 0, failed: 3 }, neon: { completed: 0, failed: 2, failureReasons: { "checkout-unavailable": 2 } } },
+  { checkoutUnavailable: false, snapshots: 6, opus: { failed: 0 }, neon: { completed: 0, failed: 5, attempts: 0, failureReasons: { "checkout-unavailable": 5 } } },
+]) test(scenario.checkoutUnavailable ? "calibration stops after five judgement failures across judges" : "calibration stops after five failures on one judge route", async () => {
+  const home = await tempDir();
+  const dir = `${home}/held-out`;
+  const bin = `${home}/bin`;
+  await mkdir(bin, { recursive: true });
+  await mkdir(dir, { recursive: true });
+  const repo = await makeRepo({ "app.ts": "export const value = 1;\n" });
+  const head = (await repo.git("rev-parse", "HEAD")).trim();
+  const base = head;
+  const source = scenario.checkoutUnavailable ? `${home}/unavailable.git` : repo.dir;
+  // Unavailable Neon evidence prevents any model request, while the stand-in Claude can answer.
+  await writeFile(`${bin}/git`, `#!/bin/sh
+if [ "$3" = ls-files ] && [ "$4" = --stage ]; then exit 1; fi
+exec "${Bun.which("git")}" "$@"
+`, { mode: 0o700 });
+  await writeFile(`${bin}/claude`, `#!/bin/sh
+cat <<'ANSWER'
+{"modelUsage":{"claude-opus-5-5":{}},"structured_output":{"defects":[{"findings":["F1"],"label":"real","worth_fixing":"yes","reason":"Checked."}]}}
+ANSWER
+`, { mode: 0o700 });
+  const snapshots = Array.from({ length: scenario.snapshots }, (_, index) => ({
+    id: `round-${index}`, repo: "example/review", head, base, partition: "held-out", source,
+  }));
+  const manifest = JSON.stringify({
+    version: 1, kind: "calibration-ranges",
+    settings: { model: "review-model", effort: "high", verifyEffort: "high", url: "http://127.0.0.1:8317/v1" },
+    snapshots,
+  });
+  await writeFile(`${dir}/manifest.json`, manifest);
+  await writeFile(`${dir}/manifest.json.sha256`, sha256(manifest));
+  for (const { id } of snapshots) {
+    const out = `${dir}/runs/${id}/run1`;
+    await mkdir(`${out}/out`, { recursive: true });
+    await writeFile(`${out}/done.json`, JSON.stringify({ status: "complete", trunkr: "revision", inputs: { prompts: {}, source: "source", codex: "codex" } }));
+    await writeFile(`${out}/out/report.json`, JSON.stringify({ status: "complete", head, base, findings: [finding()] }));
+  }
+  const child = Bun.spawn([process.execPath, `${import.meta.dir}/../src/gonogo-calibration-cli.ts`, "judge", dir, "--runs", "1", "--jobs", "1"], {
+    cwd: home, env: { HOME: home, PATH: `${bin}:${process.env.PATH!}`, TRUNKR_CLAUDE: `${bin}/claude`, TRUNKR_MODEL_KEY: dummyKey },
+    stdin: "ignore", stdout: "pipe", stderr: "pipe",
+  });
+  const [code, stderr] = await Promise.all([child.exited, new Response(child.stderr).text(), new Response(child.stdout).text()]);
+  expect(code).toBe(1);
+  expect(stderr).toContain("five consecutive judgements failed; probable outage");
+  const progress = JSON.parse(await Bun.file(`${dir}/judging/progress.json`).text());
+  expect(progress).toMatchObject({
+    probableOutage: true,
+    judging: { opus: scenario.opus, neon: scenario.neon },
+  });
+  if (!scenario.checkoutUnavailable) expect(progress.judging.opus.completed).toBeGreaterThan(3);
   expect(await Bun.file(`${dir}/report.json`).exists()).toBe(false);
 });
