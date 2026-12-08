@@ -1,0 +1,105 @@
+import { expect, test } from "bun:test";
+import { parseState } from "../src/findings.ts";
+import { githubPrForge } from "../src/pr-forge.ts";
+import { makeRepo, run, savedReview, subprocessTimeout, tempDir, testEnv, trunkrHome } from "./support.ts";
+
+const target = { repo: "octo/app", number: 7, head: "a".repeat(40) };
+const identity = { id: 17, login: "trunkr-octo[bot]", type: "Bot" };
+const bot = { databaseId: 17, login: "trunkr-octo", __typename: "Bot" };
+const page = (nodes: unknown[], endCursor: string | null = null) => ({ nodes, pageInfo: { hasNextPage: endCursor !== null, endCursor } });
+
+test("GitHub identity matches the exact REST bot login and the suffixless GraphQL bot by database ID", async () => {
+  const requests: string[] = [];
+  const comment = (id: number, author: unknown, editor: unknown = null, lastEditedAt: string | null = null) =>
+    ({ fullDatabaseId: String(id), body: "fixture", author, editor, lastEditedAt });
+  const fake = async (url: string, init: { body?: string; method: string }) => {
+    requests.push(`${init.method} ${new URL(url).pathname}`);
+    if (init.method === "GET") return Response.json(identity);
+    const { variables } = JSON.parse(init.body ?? "{}");
+    const comments = variables.cursor === null ? page([
+      comment(5_000_000_001, bot),
+      comment(5_000_000_002, { ...bot, __typename: "User" }),
+      comment(5_000_000_003, { ...bot, login: "trunkr-octo-lookalike" }),
+    ], "next") : page([
+      comment(5_000_000_004, null),
+      comment(5_000_000_005, bot, { ...bot, login: "other-app" }),
+      comment(5_000_000_006, bot, { ...bot, login: identity.login }, "2026-11-03T00:00:00Z"),
+      comment(5_000_000_007, bot, null, "2026-11-03T00:00:00Z"),
+    ]);
+    return Response.json({ data: { repository: { pullRequest: { comments } } } });
+  };
+  const signal = new AbortController().signal;
+  const forge = githubPrForge({ target, token: "inert-token", appSlug: "trunkr-octo", fetch: fake as unknown as typeof fetch });
+  const self = await forge.identity(signal);
+  const owned = (await forge.summaries(signal)).filter(({ author, editor }) => author === self && (editor === null || editor === self));
+  expect(owned.map(({ id }) => id)).toEqual([5_000_000_001, 5_000_000_006]);
+  expect(requests).toEqual(["GET /users/trunkr-octo%5Bbot%5D", "POST /graphql", "POST /graphql"]);
+
+  for (const wrong of [{ ...identity, type: "User" }, { ...identity, login: "trunkr-octo" }]) {
+    const forge = githubPrForge({ target, token: "inert-token", appSlug: "trunkr-octo", fetch: (() => Response.json(wrong)) as unknown as typeof fetch });
+    expect(await forge.identity(signal).catch(String)).toMatch(/posting identity/);
+  }
+});
+
+test("the GitHub transport submits a COMMENT review pinned to the reviewed commit", async () => {
+  const requests: unknown[] = [];
+  const fake = async (url: string, init: { body?: string; method: string }) => {
+    requests.push({ path: new URL(url).pathname, method: init.method, body: JSON.parse(init.body ?? "{}") as unknown });
+    return Response.json({ id: 11 });
+  };
+  const forge = githubPrForge({ target, token: "inert-token", fetch: fake as unknown as typeof fetch });
+  await forge.createReview(target.head, [{ path: "lib.ts", line: 4, side: "RIGHT", body: "fixture" }], new AbortController().signal);
+  expect(requests).toEqual([{
+    path: "/repos/octo/app/pulls/7/reviews", method: "POST",
+    body: { event: "COMMENT", commit_id: target.head, comments: [{ path: "lib.ts", line: 4, side: "RIGHT", body: "fixture" }] },
+  }]);
+});
+
+test("the CLI writes the dry-run output to GITHUB_STEP_SUMMARY and sends only GitHub reads", async () => {
+  const repo = await makeRepo({ "src/app.ts": "export const a = 1;\n" });
+  const base = (await repo.git("rev-parse", "HEAD")).trim();
+  await repo.write("src/app.ts", "export const a = 2;\n");
+  await repo.git("-c", "commit.gpgsign=false", "commit", "-qam", "change the counter");
+  const head = (await repo.git("rev-parse", "HEAD")).trim();
+  const event = {
+    action: "review_requested", number: 7, sender: { type: "User" },
+    pull_request: {
+      draft: false, user: { type: "User" }, state: "open", title: "Change the counter", created_at: "2026-11-01T00:00:00Z",
+      head: { sha: head, repo: { full_name: target.repo } }, base: { sha: base, ref: "main", repo: { full_name: target.repo } },
+    },
+  };
+  const runDir = await tempDir();
+  const eventFile = `${runDir}/event.json`;
+  const summaryFile = `${runDir}/summary.md`;
+  await Bun.write(eventFile, JSON.stringify(event));
+  const saved = await savedReview();
+  const writes: string[] = [];
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
+    const path = new URL(request.url).pathname;
+    if (request.method === "GET" && path === "/repos/octo/app/pulls/7") return Response.json(event.pull_request);
+    if (request.method === "GET" && path === "/users/github-actions%5Bbot%5D") return Response.json({ ...identity, login: "github-actions[bot]" });
+    if (request.method === "POST" && path === "/graphql") {
+      const { query } = await request.json() as { query: string };
+      if (query.startsWith("query(")) return Response.json({ data: { repository: { pullRequest: { comments: page([]), reviewThreads: page([]) } } } });
+    }
+    writes.push(`${request.method} ${path}`);
+    return new Response("unexpected request", { status: 405 });
+  } });
+  try {
+    const { code, stderr } = await run([`${trunkrHome}/bin/trunkr`, "review-pr", "--dry-run", "--saved-report", saved], {
+      cwd: repo.dir,
+      env: {
+        ...testEnv, HOME: runDir, GITHUB_EVENT_NAME: "pull_request", GITHUB_REPOSITORY: target.repo, GITHUB_EVENT_PATH: eventFile,
+        GITHUB_STEP_SUMMARY: summaryFile, GITHUB_TOKEN: "inert-token", GITHUB_API_URL: `http://127.0.0.1:${server.port}`,
+      },
+    });
+    expect(code).toBe(0);
+    expect(stderr).toBe("");
+    expect(writes).toEqual([]);
+    const summary = await Bun.file(summaryFile).text();
+    expect(summary).toContain("Would post inline at `src/app.ts:1`");
+    expect(parseState(summary)?.head).toBe(head);
+  } finally {
+    server.stop(true);
+  }
+}, subprocessTimeout);

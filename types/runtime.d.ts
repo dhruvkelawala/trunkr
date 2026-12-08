@@ -31,6 +31,7 @@ declare class Request {
 declare class URL {
   constructor(url: string, base?: string);
   readonly pathname: string;
+  readonly origin: string;
   readonly hostname: string;
   readonly protocol: string;
   readonly username: string;

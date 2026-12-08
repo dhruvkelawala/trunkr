@@ -32,6 +32,8 @@ export type PipelineConfig = {
   secrets: readonly string[];
   model: string | null;
   frequencyChecks?: boolean;
+  /** A sink's admission check for a completed outcome. */
+  validateOutcome?(outcome: Outcome): void;
 };
 
 export type RunResult = {
@@ -160,6 +162,7 @@ async function run(source: ChangeSource, config: PipelineConfig, engine: Engine,
   };
   try {
     outcome = await Promise.race([running, deadline]);
+    config.validateOutcome?.(outcome);
   } catch (error) {
     const stopped = error instanceof StopReview;
     const message = messageOf(error);

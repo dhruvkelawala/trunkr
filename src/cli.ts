@@ -2,7 +2,7 @@ import { lstat, mkdir, mkdtemp, readdir, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, resolve } from "node:path";
 import { displayName } from "./brand.ts";
-import type { ChangeSource } from "./change.ts";
+import { StopReview, type ChangeSource } from "./change.ts";
 import { codexEngine } from "./codex-engine.ts";
 import { engineChoice, refusingEngine, savedReportEngine, type Engine } from "./engine.ts";
 import { piEngine, piPath } from "./pi-engine.ts";
@@ -10,6 +10,11 @@ import { githubForge } from "./forge.ts";
 import { localTree } from "./local-tree.ts";
 import { recordNoteAnswer } from "./note-answers.ts";
 import { Pipeline, systemClock } from "./pipeline.ts";
+import { appendPrSummary, prDeadline, prEvent } from "./pr-command.ts";
+import { githubPrForge } from "./pr-forge.ts";
+import { prSink } from "./pr-sink.ts";
+import { pullRequest } from "./pull-request.ts";
+import { redact } from "./redact.ts";
 import { replay, replayInputError } from "./replay.ts";
 import { replayRange } from "./replay-range.ts";
 import { frequencyChecksEnabled } from "./report.ts";
@@ -41,19 +46,21 @@ const deadlineMs = 55 * 60_000;
 
 type Command =
   | { name: "review"; options: Record<string, string> }
+  | { name: "review-pr"; options: Record<string, string> }
   | { name: "replay"; repo: string; pr: number; options: Record<string, string> }
   | { name: "replay"; source: string; head: string; base: string; options: Record<string, string> }
   | { name: "answer"; dir: string; key: string; answer: string; options: Record<string, string> };
 
 const allowed: Record<Command["name"], string[]> = {
   review: ["repo", "from", "previous", "saved-report", "out"],
+  "review-pr": ["repo", "from", "saved-report"],
   replay: ["repo", "from", "saved-report", "out", "head", "at", "base"],
   answer: ["from"],
 };
 
 function parse(args: string[]): Command | null {
   const [name, ...rest] = args;
-  if (name !== "review" && name !== "replay" && name !== "answer") return null;
+  if (name !== "review" && name !== "review-pr" && name !== "replay" && name !== "answer") return null;
   const positional: string[] = [];
   const options: Record<string, string> = {};
   for (let index = 0; index < rest.length; index += 1) {
@@ -62,12 +69,16 @@ function parse(args: string[]): Command | null {
       positional.push(arg);
       continue;
     }
+    if (name === "review-pr" && arg === "--dry-run") {
+      options["dry-run"] = "true";
+      continue;
+    }
     const value = rest[index + 1];
     if (!allowed[name].includes(arg.slice(2)) || value === undefined) return null;
     options[arg.slice(2)] = value;
     index += 1;
   }
-  if (name === "review") return positional.length === 0 && options.repo ? { name, options } : null;
+  if (name === "review" || name === "review-pr") return positional.length === 0 && options.repo ? { name, options } : null;
   if (name === "answer") {
     const [dir, key, kind, value] = positional;
     if (positional.length !== 4 || !dir || !key || !value || (kind !== "filed" && kind !== "ignored")) return null;
@@ -87,7 +98,7 @@ function parse(args: string[]): Command | null {
 const engineSettings = ["TRUNKR_MODEL_URL", "TRUNKR_MODEL", "TRUNKR_MODEL_KEY"] as const;
 
 /** The engine the model settings and TRUNKR_ENGINE name, or a refusal saying what is wrong with them. */
-async function engineFor(repo: string | null, runDir: string, env: Record<string, string | undefined>): Promise<Engine> {
+async function engineFor(repo: string | null, runDir: string, env: Record<string, string | undefined>, runner: "local" | "ci" = "local"): Promise<Engine> {
   const missing = engineSettings.filter((name) => !env[name]);
   if (missing.length === engineSettings.length) {
     return refusingEngine(`no engine is configured: set ${engineSettings.join(", ")}, or pass --saved-report <dir>`);
@@ -98,7 +109,7 @@ async function engineFor(repo: string | null, runDir: string, env: Record<string
   const codex = env.TRUNKR_CODEX || Bun.which("codex") || "codex";
   const shared = {
     runDir,
-    runner: "local" as const,
+    runner,
     baseUrl: env.TRUNKR_MODEL_URL as string,
     model: env.TRUNKR_MODEL as string,
     key: env.TRUNKR_MODEL_KEY as string,
@@ -179,7 +190,7 @@ async function githubToken(host: string): Promise<string | null> {
   }
 }
 
-function changeSource(command: Exclude<Command, { name: "answer" }>, runDir: string, token: string | null): ChangeSource {
+function changeSource(command: Exclude<Command, { name: "answer" | "review-pr" }>, runDir: string, token: string | null): ChangeSource {
   if (command.name === "review") return localTree({ repo: command.options.repo as string, runDir });
   const { head, at, base } = command.options;
   if ("source" in command) {
@@ -202,6 +213,50 @@ function changeSource(command: Exclude<Command, { name: "answer" }>, runDir: str
   });
 }
 
+async function reviewPr(options: Record<string, string>, from: string): Promise<0> {
+  const env = process.env;
+  const appendSummary = (text: string) => appendPrSummary(env, text);
+  const token = env.GITHUB_TOKEN;
+  const secrets = [env.TRUNKR_MODEL_KEY, token].filter((secret): secret is string => !!secret);
+  const warn = (text: string) => process.stderr.write(`${displayName}: warning: ${text}\n`);
+  let runDir: string | undefined;
+  try {
+    const target = await prEvent(env);
+    if (!token) throw new Error("GITHUB_TOKEN is not set");
+    if (githubHost() === null) throw new Error("GITHUB_API_URL and GITHUB_SERVER_URL name different hosts");
+    const checkout = resolve(from, options.repo as string);
+    const reviewDrafts = env.TRUNKR_REVIEW_DRAFTS === "true";
+    const dryRun = options["dry-run"] === "true";
+    const forge = githubPrForge({
+      target, token,
+      ...(env.TRUNKR_APP_SLUG ? { appSlug: env.TRUNKR_APP_SLUG } : {}),
+      ...(env.GITHUB_API_URL ? { apiUrl: env.GITHUB_API_URL } : {}),
+      ...(env.GITHUB_GRAPHQL_URL ? { graphqlUrl: env.GITHUB_GRAPHQL_URL } : {}),
+    });
+    const source = pullRequest({ target, checkout, forge, reviewDrafts });
+    const sink = prSink({
+      source, forge, target, secrets, appendSummary, dryRun, reviewDrafts,
+      resolveThreads: !!env.TRUNKR_APP_SLUG && env.TRUNKR_RESOLVE_THREADS === "true",
+    });
+    runDir = await newCacheFolder(env, "runs");
+    const engine = options["saved-report"] ? savedReportEngine(resolve(from, options["saved-report"])) :
+      await engineFor(checkout, runDir, env, "ci").catch((error: unknown) => refusingEngine(String(error)));
+    const result = await Pipeline.run(source, {
+      deadlineMs: prDeadline(env.TRUNKR_TIMEOUT_MINUTES), secrets, model: env.TRUNKR_MODEL ?? null,
+      frequencyChecks: frequencyChecksEnabled(env), validateOutcome: sink.validateOutcome,
+    }, engine, sink, systemClock);
+    if (result.warning) warn(result.warning);
+  } catch (error) {
+    const reason = redact(error instanceof Error ? error.message : String(error), secrets);
+    warn(reason);
+    const status = error instanceof StopReview ? "Stopped" : "Failed";
+    await appendSummary(`**${status}:** ${reason.replaceAll("<", "&lt;").replaceAll("@", "&#64;")}`).catch(() => {});
+  } finally {
+    if (runDir) await rm(runDir, { recursive: true, force: true }).catch((error: unknown) => warn(redact(String(error), secrets)));
+  }
+  return 0;
+}
+
 async function main(args: string[]): Promise<number> {
   const command = parse(args);
   if (!command) {
@@ -210,6 +265,7 @@ async function main(args: string[]): Promise<number> {
   }
   const { options } = command;
   const from = options.from ?? process.cwd();
+  if (command.name === "review-pr") return reviewPr(options, from);
   if (command.name === "answer") {
     try {
       await recordNoteAnswer(resolve(from, command.dir), command.key, command.answer);

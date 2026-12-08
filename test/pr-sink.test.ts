@@ -1,0 +1,245 @@
+import { describe, expect, test } from "bun:test";
+import { parseState, renderState } from "../src/findings.ts";
+import { GitHubRequestError, type LivePullRequest } from "../src/forge.ts";
+import { Pipeline } from "../src/pipeline.ts";
+import { GitHubWriteError, type InlineComment, type PrComment, type PrThread } from "../src/pr-forge.ts";
+import { prSink } from "../src/pr-sink.ts";
+import { pullRequest } from "../src/pull-request.ts";
+import { config, fakeClock, fakeEngine, finding, makeRepo, report, subprocessTimeout, verdicts } from "./support.ts";
+
+const self = 17;
+const repoName = "octo/app";
+const sourceCode = (value: number) => `export const a = ${value};\nexport const unchanged = 1;\n`;
+const key = "inert-model-secret-012345";
+
+async function fixture() {
+  const repo = await makeRepo({ "src/app.ts": sourceCode(1) });
+  async function commit(value: number) {
+    await repo.write("src/app.ts", sourceCode(value));
+    await repo.git("-c", "commit.gpgsign=false", "commit", "-qam", "change the counter");
+    return (await repo.git("rev-parse", "HEAD")).trim();
+  }
+  const base = (await repo.git("rev-parse", "HEAD")).trim();
+  const head = await commit(2);
+  const pull: LivePullRequest = {
+    title: "Change the counter", body: "", createdAt: "2026-11-01T00:00:00Z", baseRefName: "main", baseRefOid: base,
+    headRefOid: head, state: "open", authorType: "User", baseRepo: repoName, headRepo: repoName, draft: false,
+  };
+  const summaries: PrComment[] = [];
+  const threads: PrThread[] = [];
+  const reviews: { head: string; comments: InlineComment[] }[] = [];
+  const writes: string[] = [];
+  let afterWrite = (_name: string) => {};
+  let beforeWrite = (_name: string) => {};
+  let beforeThreads = () => {};
+  function write(name: string, change: () => void) {
+    writes.push(name);
+    beforeWrite(name);
+    change();
+    afterWrite(name);
+  }
+  const forge = {
+    async getLivePullRequest() { return { ...pull }; },
+    async identity() { return self; },
+    async summaries() { return summaries.map((comment) => ({ ...comment })); },
+    async threads() {
+      beforeThreads();
+      return threads.map((thread) => ({ ...thread, root: thread.root && { ...thread.root } }));
+    },
+    async createReview(head: string, comments: InlineComment[]) {
+      write("review", () => {
+        reviews.push({ head, comments });
+        for (const comment of comments) {
+          const id = threads.length + 1;
+          threads.push({ id: `thread-${id}`, resolved: false, replies: false, root: { id, body: comment.body, author: self, editor: null } });
+        }
+      });
+    },
+    async writeSummary(id: number | null, body: string) {
+      write(id === null ? "create summary" : "edit summary", () => {
+        const existing = summaries.find((comment) => comment.id === id);
+        if (existing) Object.assign(existing, { body, editor: self });
+        else summaries.push({ id: summaries.length + 1, body, author: self, editor: null });
+      });
+    },
+    async editFinding(id: number, body: string) {
+      write("edit finding", () => Object.assign(threads.find((thread) => thread.root?.id === id)!.root!, { body, editor: self }));
+    },
+    async resolveThread(id: string) {
+      write("resolve thread", () => { threads.find((thread) => thread.id === id)!.resolved = true; });
+    },
+  };
+  const previews: string[] = [];
+  return {
+    repo, pull, head, base, summaries, threads, reviews, writes, previews, commit,
+    before(hook: typeof beforeWrite) { beforeWrite = hook; },
+    after(hook: typeof afterWrite) { afterWrite = hook; },
+    readThreads(hook: () => void) { beforeThreads = hook; },
+    run(engine = fakeEngine({ review: report([finding()]) }), options: { dryRun?: boolean; resolveThreads?: boolean } = {}) {
+      const target = { repo: repoName, number: 7, head: pull.headRefOid };
+      const source = pullRequest({ target, checkout: repo.dir, forge });
+      const sink = prSink({ target, source, forge, secrets: [key], appendSummary: async (body) => { previews.push(body); }, ...options });
+      return Pipeline.run(source, config({ secrets: [key], validateOutcome: sink.validateOutcome }), engine, sink, fakeClock());
+    },
+  };
+}
+
+describe("PR review delivery", () => {
+  test("posts one advisory review on changed lines, keeps notes in state and edits one summary on rerun", async () => {
+    const f = await fixture();
+    await f.repo.write(".github/workflows/review.yml", "name: Review\n");
+    await f.repo.git("add", ".github/workflows/review.yml");
+    await f.repo.git("-c", "commit.gpgsign=false", "commit", "-qm", "change the workflow");
+    f.pull.headRefOid = (await f.repo.git("rev-parse", "HEAD")).trim();
+    const engine = () => fakeEngine({ review: report([
+      finding(),
+      finding({ start_line: 2, end_line: 2, category: "data", title: "Unchanged location" }),
+      finding({ tier: "note", category: "performance", title: "Rare note" }),
+    ], 2) });
+
+    expect((await f.run(engine())).status).toBe("complete");
+    expect(f.reviews.map(({ head, comments }) => ({ head, sites: comments.map(({ path, line, side }) => ({ path, line, side })) }))).toEqual([
+      { head: f.pull.headRefOid, sites: [{ path: "src/app.ts", line: 1, side: "RIGHT" }] },
+    ]);
+    expect(f.threads[0]?.root?.body).toContain("Prompt for AI agents");
+    expect(f.threads[0]?.root?.body).toContain(f.pull.headRefOid);
+    expect(f.summaries[0]?.body).toContain("2 of 2 selected files reviewed");
+    expect(f.summaries[0]?.body).toContain("Confidence 2/5");
+    expect(f.summaries[0]?.body).toContain(".github/workflows/review.yml");
+    expect(f.summaries[0]?.body).toContain("Review setup changed");
+    expect(f.summaries[0]?.body).toContain("Unchanged location");
+    expect(parseState(f.summaries[0]!.body)?.findings.map(({ tier }) => tier)).toEqual(["fix", "fix", "note"]);
+    await f.run(engine());
+    expect(f.writes).toEqual(["review", "create summary", "edit summary"]);
+    expect(f.summaries.length).toBe(1);
+  }, subprocessTimeout);
+
+  test("dry run renders the would-be review to the step summary and makes zero forge writes", async () => {
+    const f = await fixture();
+    expect((await f.run(undefined, { dryRun: true })).exitCode).toBe(0);
+    expect(f.writes).toEqual([]);
+    expect(f.previews[0]).toContain("Would post inline");
+    expect(f.previews[0]).toContain("src/app.ts:1");
+    expect(f.previews[0]).toContain("Off by one in the counter");
+    expect(parseState(f.previews[0]!)?.head).toBe(f.head);
+  }, subprocessTimeout);
+
+  test("a finding on deleted source is placed on the left side of the PR diff", async () => {
+    const f = await fixture();
+    await f.repo.git("rm", "-q", "src/app.ts");
+    await f.repo.git("-c", "commit.gpgsign=false", "commit", "-qm", "remove the counter");
+    f.pull.headRefOid = (await f.repo.git("rev-parse", "HEAD")).trim();
+    await f.run();
+    expect(f.reviews.flatMap(({ comments }) => comments.map(({ line, side }) => ({ line, side })))).toEqual([{ line: 1, side: "LEFT" }]);
+  }, subprocessTimeout);
+
+  test("rechecks earlier findings at a new head and applies a fixed banner by default without resolving the thread", async () => {
+    const f = await fixture();
+    await f.run();
+    f.pull.headRefOid = await f.commit(1);
+    const engine = fakeEngine({ review: report([]), verify: verdicts([{}]).replace('"premise":"holds"', '"premise":"fails"') });
+
+    await f.run(engine);
+    expect(f.writes).toEqual(["review", "create summary", "edit finding", "edit summary"]);
+    expect(f.threads[0]?.root?.body).toContain(`Fixed in \`${f.pull.headRefOid}\``);
+    expect(f.threads[0]?.resolved).toBe(false);
+    expect(parseState(f.summaries[0]!.body)?.findings[0]?.status).toBe("fixed");
+  }, subprocessTimeout);
+
+  test("a human-edited summary is ignored and its state is rebuilt from trunkr's inline comments", async () => {
+    const f = await fixture();
+    await f.run();
+    const old = parseState(f.summaries[0]!.body)!;
+    f.summaries[0]!.editor = 99;
+    f.summaries[0]!.body = `<!-- trunkr:summary -->\n${renderState({ ...old, findings: [] })}`;
+    f.pull.headRefOid = await f.commit(3);
+    const engine = fakeEngine({ review: report([]), verify: verdicts([{}]).replace('"premise":"holds"', '"premise":"fails"') });
+
+    await f.run(engine, { resolveThreads: true });
+    expect(f.summaries.length).toBe(2);
+    expect(f.threads[0]?.resolved).toBe(true);
+    expect(f.threads[0]?.root?.body).toContain(`Fixed in \`${f.pull.headRefOid}\``);
+  }, subprocessTimeout);
+
+  test("retries a 503 and checks for an already accepted review before retrying a create", async () => {
+    const f = await fixture();
+    let summaryAttempts = 0;
+    f.before((name) => {
+      if (name === "create summary" && summaryAttempts++ === 0) throw new GitHubWriteError(503, "create summary");
+    });
+    f.after((name) => {
+      if (name !== "review") return;
+      f.readThreads(() => {
+        f.readThreads(() => {});
+        throw new GitHubRequestError("GitHub threads read failed (HTTP 502)", 502);
+      });
+      throw new GitHubWriteError(502, "create review");
+    });
+
+    const result = await f.run();
+    expect(result.warning).toBe(null);
+    expect(f.writes).toEqual(["review", "create summary", "create summary"]);
+    expect(f.reviews.length).toBe(1);
+    expect(f.summaries[0]?.body).toContain("Confidence 2/5");
+  }, subprocessTimeout);
+
+  test("checks the head again after posting inline, before editing the PR summary", async () => {
+    const f = await fixture();
+    f.after((name) => { if (name === "review") f.pull.headRefOid = "c".repeat(40); });
+
+    const result = await f.run();
+    expect(result.exitCode).toBe(0);
+    expect(result.warning).toContain("head has moved");
+    expect(f.writes).toEqual(["review"]);
+    expect(f.previews[0]).toContain("**Stopped:** the pull request head has moved");
+  }, subprocessTimeout);
+
+  test("keeps verified findings in the completed summary when GitHub rejects inline placement", async () => {
+    const f = await fixture();
+    f.before((name) => { if (name === "review") throw new GitHubWriteError(422, "create review"); });
+    const result = await f.run();
+    expect(result.status).toBe("complete");
+    expect(f.reviews).toEqual([]);
+    expect(f.summaries[0]?.body).toContain("GitHub rejected the inline locations");
+    expect(f.summaries[0]?.body).toContain("Confidence 2/5");
+    expect(parseState(f.summaries[0]!.body)?.findings[0]?.title).toBe("Off by one in the counter");
+  }, subprocessTimeout);
+
+  test("keeps the reviewed base stamp when the base branch advances at the same PR head", async () => {
+    const f = await fixture();
+    await f.repo.git("switch", "-qc", "base", f.base);
+    await f.repo.write("base.md", "Later base change\n");
+    await f.repo.git("add", "base.md");
+    await f.repo.git("-c", "commit.gpgsign=false", "commit", "-qm", "advance the base");
+    const newBase = (await f.repo.git("rev-parse", "HEAD")).trim();
+    await f.repo.git("switch", "-q", "work");
+    f.after((name) => { if (name === "review") f.pull.baseRefOid = newBase; });
+    const result = await f.run();
+    expect(result.warning).toBe(null);
+    expect(f.writes).toEqual(["review", "create summary"]);
+    expect(f.summaries[0]?.body).toContain(`Head \`${f.head}\` · base \`${f.base}\``);
+  }, subprocessTimeout);
+
+  test("a permanent write failure attempts a failed summary and redacts raw and encoded secrets", async () => {
+    const f = await fixture();
+    f.before((name) => { if (name === "review") throw new Error(`refused ${key} ${btoa(key)}`); });
+
+    const result = await f.run();
+    expect(result.exitCode).toBe(0);
+    expect(result.warning).toContain("[redacted] [redacted]");
+    expect(f.writes).toEqual(["review", "create summary"]);
+    expect(f.summaries[0]?.body).toContain("**Failed:**");
+    expect(f.summaries[0]?.body).toContain(f.head);
+    expect(f.summaries[0]?.body).not.toContain(key);
+    expect(f.summaries[0]?.body).not.toContain(btoa(key));
+  }, subprocessTimeout);
+
+  test("zero files read with a nonempty selection fails even when the report claims nothing was selected", async () => {
+    const f = await fixture();
+    const result = await f.run(fakeEngine({ review: report([], 0) }));
+    expect(result.status).toBe("failed");
+    expect(result.warning).toContain("zero files");
+    expect(f.summaries[0]?.body).toContain("**Failed:**");
+    expect(f.reviews).toEqual([]);
+  }, subprocessTimeout);
+});

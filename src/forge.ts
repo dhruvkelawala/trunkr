@@ -19,6 +19,12 @@ export interface LivePullReader {
   getLivePullRequest(repo: string, number: number, signal?: AbortSignal): Promise<LivePullRequest>;
 }
 
+export class GitHubRequestError extends Error {
+  constructor(message: string, readonly status: number) {
+    super(message);
+  }
+}
+
 /** One version of the PR description. `text` is null when GitHub no longer holds it. */
 export type Edit = { at: string; text: string | null; deleted: boolean };
 export type Rename = { at: string; before: string; after: string };
@@ -164,7 +170,7 @@ export function githubForge({
       ? { method: "POST", headers: { ...headers, "Content-Type": "application/json" }, body: JSON.stringify({ query: query.document, variables: query.variables }) }
       : { method: "GET", headers };
     const response = await fetchImpl(url, signal ? { ...init, signal } : init);
-    if (!response.ok) throw new Error(`GitHub ${init.method} ${path} failed (${response.status})`);
+    if (!response.ok) throw new GitHubRequestError(`GitHub ${init.method} ${path} failed (${response.status})`, response.status);
     return response.json();
   }
 
