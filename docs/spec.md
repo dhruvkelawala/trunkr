@@ -378,7 +378,7 @@ trunkr is an open-source (Apache-2.0), advisory-only AI code reviewer. It treats
 - Secrets: `model-key` (required) and `app-private-key` (optional).
 - Dhruv's repos:
   - Variables: `TRUNKR_MODEL_URL` (the Mini's tailnet HTTPS name on port 8445, `/v1`), `TRUNKR_MODEL`, `TRUNKR_RUNS_ON=boat-small`, `TRUNKR_ENABLED`, `TRUNKR_APP_CLIENT_ID`, `TRUNKR_PUSH_ENROLLED` (set only by `trunkr enroll`), and a Tailscale client ID and audience per workflow: `TRUNKR_TS_PR_CLIENT_ID`/`TRUNKR_TS_PR_AUDIENCE` and `TRUNKR_TS_PUSH_CLIENT_ID`/`TRUNKR_TS_PUSH_AUDIENCE`.
-  - Secrets: `TRUNKR_MODEL_KEY` (a per-repo CLIProxyAPI client-profile key) and `TRUNKR_APP_PRIVATE_KEY`.
+  - Secrets: `TRUNKR_MODEL_KEY` (a per-repo CLIProxyAPI client-profile key, not limited by provider; see M2 setup step 4) and `TRUNKR_APP_PRIVATE_KEY`.
 
 ### M2 setup and prerequisites (split between Dhruv and the agent)
 1. **Boat canary, the first M2 task.** The [manual workflow](../.github/workflows/boat-canary.yml) runs on `boat-small`. If a sandbox can't start on Boat, Dhruv decides whether to use `ubuntu-latest` for the review job.
@@ -394,8 +394,14 @@ trunkr is an open-source (Apache-2.0), advisory-only AI code reviewer. It treats
    - one federated identity per repo and workflow (PR mode, push mode), with the claim rules above
 4. **The agent does these, showing each change first and verifying it after:**
    - `tailscale serve` on port 8445 to CLIProxyAPI's `127.0.0.1:8317`
-   - one CLIProxyAPI client profile and key per repo, with the review model (Codex) and the verify model (Claude Opus 5.5) only
+   - one CLIProxyAPI client profile and key per repo. A key isn't limited by provider: every profile sets Codex, Claude and Antigravity to `automatic`, and the CI keys share the same account pool as Dhruv's own clients.
+     - Why: the Mini's CLIProxyAPI build (sumo-v8.0.79-20261123.1) has only the `automatic` and `only` modes. `only` pins a provider to one account, and a profile that leaves out Antigravity gets `automatic` filled in. No setting blocks one provider for a key, and no setting limits a key to certain models. On 2026-12-08 Dhruv accepted this, because port 8445 is served only inside the tailnet, so a key leaked from GitHub is useless without a tailnet device. CI nodes join as `tag:trunkr-ci`, which the policy grants port 8445 on the Mini and nothing else. This doesn't limit which of Dhruv's own devices reach 8445.
+     - The proxy accepts a profile key only after the raw key is in its `access.api-keys` list.
    - the repo secrets and variables, through `gh`
+   - Done on 2026-12-08:
+     - `tailscale serve` exposes only `/v1` on 8445, because requests arriving through serve look local to CLIProxyAPI. Through serve, `/v1/models` with no key or a wrong key returns 401. The root path and the management API return 404.
+     - The four profiles and keys exist. Each key file on the Mini is mode 600.
+     - `TRUNKR_MODEL_KEY` and `TRUNKR_MODEL_URL` are set on trunkr, visaroy, lore and while-you-were-out. Each key was piped from its file and never printed.
 
 ### Licensing
 - Apache-2.0.

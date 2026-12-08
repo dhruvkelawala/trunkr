@@ -103,7 +103,9 @@ jobs:
           tags: tag:trunkr-ci
 
       - name: Check the tailnet path to the endpoint
-        # Join, peer and ping must pass. Port 8445 is reported, not required, until step 4 serves it.
+        # Join, peer and ping must pass. With TRUNKR_MODEL_URL set, port 8445 must be open, port 443 blocked by the
+        # tailnet policy, a request with no key or a wrong key refused, and the root and management paths not served.
+        # With only endpoint_host, 8445 is reported.
         env:
           TRUNKR_MODEL_URL: ${{ vars.TRUNKR_MODEL_URL }}
           ENDPOINT_HOST: ${{ inputs.endpoint_host }}
@@ -115,9 +117,17 @@ jobs:
           fi
           echo 'Joined the tailnet.' | tee -a "$GITHUB_STEP_SUMMARY"
           if [[ -n "$TRUNKR_MODEL_URL" ]]; then
-            host=$(bun --no-env-file --config=/dev/null -e '
-              try { console.log(new URL(process.env.TRUNKR_MODEL_URL).hostname); }
-              catch { console.error("TRUNKR_MODEL_URL is not a valid URL."); process.exit(1); }')
+            # Prints the host and the port, which must be https and 8445.
+            read -r host url_port < <(bun --no-env-file --config=/dev/null -e '
+              try {
+                const url = new URL(process.env.TRUNKR_MODEL_URL);
+                if (url.protocol !== "https:") throw 0;
+                console.log(url.hostname, url.port || "443");
+              } catch { console.error("TRUNKR_MODEL_URL is not a valid https URL."); process.exit(1); }') || true
+            if [[ "${url_port:-}" != 8445 ]]; then
+              echo 'TRUNKR_MODEL_URL must be an https URL on port 8445.' | tee -a "$GITHUB_STEP_SUMMARY" >&2
+              exit 1
+            fi
           else
             host=$ENDPOINT_HOST
           fi
@@ -135,9 +145,65 @@ jobs:
             echo 'The endpoint host is a visible peer but did not answer tailscale ping.' | tee -a "$GITHUB_STEP_SUMMARY" >&2
             exit 1
           fi
-          # shellcheck disable=SC2016 # $1 expands in the inner shell.
-          if timeout 10 bash -c 'exec 3<>"/dev/tcp/$1/8445"' _ "$peer_ip" 2>/dev/null; then port_result=open; else port_result='not reachable'; fi
+          port_open() {
+            # shellcheck disable=SC2016 # $1 and $2 expand in the inner shell.
+            timeout 10 bash -c 'exec 3<>"/dev/tcp/$1/$2"' _ "$peer_ip" "$1" 2>/dev/null
+          }
+          if port_open 8445; then port_result=open; else port_result='not reachable'; fi
           echo "The endpoint host is a visible peer and answered tailscale ping; port 8445 is $port_result." | tee -a "$GITHUB_STEP_SUMMARY"
+          if [[ -z "$TRUNKR_MODEL_URL" ]]; then
+            exit 0
+          fi
+          if [[ "$port_result" != open ]]; then
+            echo 'TRUNKR_MODEL_URL is set, but port 8445 is not reachable.' | tee -a "$GITHUB_STEP_SUMMARY" >&2
+            exit 1
+          fi
+          # The grant to tag:trunkr-ci covers port 8445 only. Tailscale drops a packet its policy denies, so a blocked
+          # port times out; a quick refusal means the packet got through and only the Mini turned it away.
+          if port_open 443; then
+            port_443=open
+          else
+            case $? in
+              124) port_443=blocked ;;
+              *) port_443=refused ;;
+            esac
+          fi
+          if [[ "$port_443" != blocked ]]; then
+            echo "Port 443 on the endpoint host was $port_443 rather than timing out: the tailnet grant is wider than port 8445." | tee -a "$GITHUB_STEP_SUMMARY" >&2
+            exit 1
+          fi
+          echo 'Port 443 on the endpoint host is blocked by the tailnet policy (the connection timed out).' | tee -a "$GITHUB_STEP_SUMMARY"
+          # Each request goes to the peer just probed, and ignores any curlrc or proxy setting on the runner.
+          http_status() {
+            curl -q -s -o /dev/null -w '%{http_code}' --noproxy '*' --max-time 15 \
+              --resolve "$host:8445:$peer_ip" "${@:2}" --url "$1" || true
+          }
+          expect_status() {
+            local label=$1 got=$2
+            shift 2
+            local want
+            for want in "$@"; do
+              if [[ "$got" == "$want" ]]; then
+                checked+=("$label: HTTP $got")
+                return 0
+              fi
+            done
+            if [[ "$got" == 000 ]]; then got='no HTTP response'; else got="HTTP $got"; fi
+            echo "$label got $got, not HTTP ${*}." | tee -a "$GITHUB_STEP_SUMMARY" >&2
+            exit 1
+          }
+          checked=()
+          models_url="${TRUNKR_MODEL_URL%/}/models"
+          wrong_key="trunkr-canary-wrong-$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')"
+          expect_status 'The model list with no key' "$(http_status "$models_url")" 401 403
+          expect_status 'The model list with a wrong key' \
+            "$(printf 'Authorization: Bearer %s\n' "$wrong_key" | http_status "$models_url" -H @-)" 401 403
+          # Serve exposes only /v1, because requests through serve look local to CLIProxyAPI.
+          origin="https://$host:8445"
+          expect_status 'The root path' "$(http_status "$origin/")" 404
+          expect_status 'The v0 management API' "$(http_status "$origin/v0/management/config")" 404
+          expect_status 'The v8 management API' "$(http_status "$origin/v8/management/config")" 404
+          printf '%s.\n' "${checked[@]}" | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Run a real review with the default engine
         env:
