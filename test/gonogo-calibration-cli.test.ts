@@ -102,6 +102,44 @@ test("score uses the frozen local range and held-out partition from a calibratio
   expect(await score(base)).toEqual({ exit: 1, stderr: "score tuning and held-out ranges in separate manifests\n" });
 });
 
+test("judge can collect only Fable at medium effort", async () => {
+  const home = await tempDir();
+  const dir = `${home}/tuning`;
+  const out = `${dir}/runs/round/run1`;
+  const repo = await makeRepo();
+  const head = (await repo.git("rev-parse", "HEAD")).trim();
+  await mkdir(`${out}/out`, { recursive: true });
+  const manifest = JSON.stringify({
+    version: 1, kind: "calibration-ranges",
+    settings: { model: "review-model", effort: "high", verifyEffort: "high", url: "http://127.0.0.1:8317/v1" },
+    snapshots: [{ id: "round", repo: "example/review", head, base: head, partition: "tuning", source: repo.dir }],
+  });
+  await writeFile(`${dir}/manifest.json`, manifest);
+  await writeFile(`${dir}/manifest.json.sha256`, sha256(manifest));
+  await writeFile(`${out}/done.json`, JSON.stringify({ status: "complete", trunkr: "revision", inputs: { prompts: {}, source: "source", codex: "codex" } }));
+  await writeFile(`${out}/out/report.json`, JSON.stringify({ status: "complete", head, base: head, findings: [finding()] }));
+  const claude = `${home}/claude-bin/claude`;
+  await mkdir(`${home}/claude-bin`, { recursive: true });
+  await writeFile(claude, `#!/bin/sh
+case "$*" in
+  *"--model claude-fable-5-2 --effort medium"*) ;;
+  *) exit 1 ;;
+esac
+cat <<'ANSWER'
+{"modelUsage":{"claude-fable-5-2":{}},"structured_output":{"defects":[{"findings":["F1"],"label":"real","worth_fixing":"yes","reason":"Checked."}]}}
+ANSWER
+`, { mode: 0o700 });
+  const child = Bun.spawn([process.execPath, `${import.meta.dir}/../src/gonogo-calibration-cli.ts`, "judge", dir, "--runs", "1", "--judge", "fable"], {
+    cwd: home, env: { HOME: home, PATH: process.env.PATH!, TRUNKR_CLAUDE: claude, TRUNKR_MODEL_KEY: dummyKey }, stdin: "ignore", stdout: "pipe", stderr: "pipe",
+  });
+  const [exit, stdout, stderr] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
+  expect({ exit, stderr }).toMatchObject({ exit: 0 });
+  expect(JSON.parse(stdout)).toMatchObject({ judging: { fable: { required: 1, completed: 1 } } });
+  expect(await Bun.file(`${dir}/judging/fable-round.json`).exists()).toBe(true);
+  expect(await Bun.file(`${dir}/judging/opus-round.json`).exists()).toBe(false);
+  expect(await Bun.file(`${dir}/judging/neon-round.json`).exists()).toBe(false);
+});
+
 test("calibration preserves cached answers and reports partial completion when a judgement exhausted its retries", async () => {
   const home = await tempDir();
   const dir = `${home}/tuning`;

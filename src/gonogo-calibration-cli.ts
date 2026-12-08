@@ -2,7 +2,7 @@ import { mkdtemp, realpath, rm } from "node:fs/promises";
 import { dirname } from "node:path";
 import {
   calibrationPrompt, calibrationSchema, calibrationScore, calibrationSession, confirmedDefects, guardrail, readCalibration,
-  type CalibrationFinding, type CalibrationJudgements,
+  type CalibrationFinding,
 } from "./gonogo-calibration.ts";
 import { CalibrationError, json, judgingDirectory, loadCalibration, privateDirectory, writeCalibrationJson } from "./gonogo-calibration-data.ts";
 import { claudeJudge, JudgeModelMismatch, JudgeToolError, waitForJudgeRetry, type Judge, type JudgeDiagnostics, type JudgeFailureReason } from "./gonogo-judges.ts";
@@ -11,12 +11,14 @@ import { checkoutFor, makeStores } from "./gonogo-workplace.ts";
 import { sha256 } from "./selector-gate.ts";
 
 const endpoint = "http://127.0.0.1:8317";
-const judgeNames = ["opus", "neon"] as const;
-type JudgeName = typeof judgeNames[number];
 const judges = {
   opus: { model: "claude-opus-5-5", effort: "high", route: "Claude CLI over Anthropic Messages" },
   neon: { model: "gemini-4-neon", effort: "high", route: "Gemini generateContent with thinkingLevel HIGH" },
+  fable: { model: "claude-fable-5-2", effort: "medium", route: "Claude CLI over Anthropic Messages" },
 };
+type JudgeName = keyof typeof judges;
+const judgeNames: JudgeName[] = ["opus", "neon"];
+const isJudgeName = (name: string): name is JudgeName => Object.hasOwn(judges, name);
 
 type Corpus = Awaited<ReturnType<typeof loadCalibration>>;
 type Session = ReturnType<typeof calibrationSession>;
@@ -39,6 +41,7 @@ function options(args: string[]) {
   let jobs = 3;
   let repetitions: 1 | 2 = 2;
   let baseline: string | undefined;
+  let names = judgeNames;
   const seen = new Set<string>();
   for (let i = 0; i < rest.length; i += 2) {
     const flag = rest[i]!;
@@ -47,10 +50,11 @@ function options(args: string[]) {
     seen.add(flag);
     if (flag === "--baseline" && value.startsWith("/")) baseline = value;
     else if (flag === "--runs" && (value === "1" || value === "2")) repetitions = value === "1" ? 1 : 2;
+    else if (flag === "--judge" && command === "judge" && isJudgeName(value)) names = [value];
     else if (flag === "--jobs" && command === "judge" && /^[1-9][0-9]*$/.test(value) && Number.isSafeInteger(Number(value))) jobs = Number(value);
     else throw new CalibrationError(usage);
   }
-  return { command, directory, baseline, repetitions, jobs };
+  return { command, directory, baseline, repetitions, jobs, names };
 }
 
 const usage = "usage: bun src/gonogo-calibration-cli.ts judge <dir> [--baseline <report.json>] [--runs 1|2] [--jobs <n>]\n" +
@@ -122,15 +126,15 @@ function failureOf(saved: Saved | null): JudgeFailureReason | undefined {
   return saved.failureReason ?? (saved.diagnostics ? "previous-session-error" : undefined);
 }
 
-async function collectJudgements(dir: string, sessions: SessionEntry[]) {
+async function collectJudgements(dir: string, sessions: SessionEntry[], names: JudgeName[]) {
   const summary = () => ({
     ...emptyDiagnostics(), required: sessions.length, completed: 0, completionRate: null as number | null,
     failed: 0, exhausted: 0, savedWithoutDiagnostics: 0,
     failureReasons: {} as Partial<Record<JudgeFailureReason, number>>,
   });
-  const judging = { opus: summary(), neon: summary() };
-  const judgements: CalibrationJudgements = { opus: {}, neon: {} };
-  for (const name of judgeNames) {
+  const judging = { opus: summary(), neon: summary(), fable: summary() };
+  const judgements: Record<JudgeName, ReturnType<typeof readCalibration>> = { opus: {}, neon: {}, fable: {} };
+  for (const name of names) {
     const track = judging[name];
     for (const entry of sessions) {
       const saved = await savedEntry(dir, name, entry);
@@ -151,8 +155,8 @@ async function collectJudgements(dir: string, sessions: SessionEntry[]) {
   return { judgements, judging };
 }
 
-function holdScoringOnFailure(judging: Record<JudgeName, { exhausted: number; failed: number }>) {
-  for (const name of judgeNames) {
+function holdScoringOnFailure(judging: Record<JudgeName, { exhausted: number; failed: number }>, names: JudgeName[]) {
+  for (const name of names) {
     const { failed, exhausted } = judging[name];
     if (!failed) continue;
     const count = `${name} has ${failed} judgement${failed === 1 ? "" : "s"}`;
@@ -162,17 +166,19 @@ function holdScoringOnFailure(judging: Record<JudgeName, { exhausted: number; fa
 }
 
 function makeJudges(key: string, workRoot: string): Record<JudgeName, Judge> {
+  const claude = (name: "opus" | "fable") => claudeJudge({
+    ...judges[name], baseUrl: endpoint, key, workRoot, requireReportedModel: true,
+    claude: process.env.TRUNKR_CLAUDE || Bun.which("claude") || "claude",
+    bwrap: process.env.TRUNKR_BWRAP || Bun.which("bwrap") || "bwrap",
+  });
   return {
-    opus: claudeJudge({
-      ...judges.opus, baseUrl: endpoint, key, workRoot, requireReportedModel: true,
-      claude: process.env.TRUNKR_CLAUDE || Bun.which("claude") || "claude",
-      bwrap: process.env.TRUNKR_BWRAP || Bun.which("bwrap") || "bwrap",
-    }),
+    opus: claude("opus"),
+    fable: claude("fable"),
     neon: neonJudge({ baseUrl: endpoint, key }),
   };
 }
 
-async function judgeAll(dir: string, sessions: SessionEntry[], jobs: number) {
+async function judgeAll(dir: string, sessions: SessionEntry[], jobs: number, names: JudgeName[]) {
   const key = process.env.TRUNKR_MODEL_KEY;
   if (!key) throw new CalibrationError("TRUNKR_MODEL_KEY is not set");
   const work = await mkdtemp(`${dir}/work-`);
@@ -181,7 +187,7 @@ async function judgeAll(dir: string, sessions: SessionEntry[], jobs: number) {
   let processed = 0;
   let next = 0;
   let consecutiveFailures = 0;
-  const judgeFailures = { opus: 0, neon: 0 };
+  const judgeFailures = { opus: 0, neon: 0, fable: 0 };
   let probableOutage = false;
   function recordOutcome(name: JudgeName, completed: boolean | null) {
     if (completed === null || stop.signal.aborted) return;
@@ -203,7 +209,7 @@ async function judgeAll(dir: string, sessions: SessionEntry[], jobs: number) {
         let checkout: string | undefined;
         try {
           const pending: JudgeName[] = [];
-          for (const name of judgeNames) {
+          for (const name of names) {
             const saved = await savedEntry(dir, name, entry);
             if (failureOf(saved)) continue;
             if (saved?.answer === undefined) pending.push(name);
@@ -247,12 +253,13 @@ async function judgeAll(dir: string, sessions: SessionEntry[], jobs: number) {
     await rm(work, { recursive: true, force: true });
     process.stderr.write("\n");
   }
-  const { judging } = await collectJudgements(dir, sessions);
-  const progress = { snapshotsProcessed: processed, probableOutage, judging };
-  await writeCalibrationJson(`${dir}/progress.json`, progress);
+  const { judging } = await collectJudgements(dir, sessions, names);
+  const progress = { snapshotsProcessed: processed, probableOutage, judging: Object.fromEntries(names.map((name) => [name, judging[name]])) };
+  const progressFile = names.length === 1 ? `progress-${names[0]}.json` : "progress.json";
+  await writeCalibrationJson(`${dir}/${progressFile}`, progress);
   print(progress);
   if (failure) throw failure;
-  holdScoringOnFailure(judging);
+  holdScoringOnFailure(judging, names);
 }
 
 async function judgeSnapshot(judge: Judge, name: JudgeName, entry: SessionEntry, checkout: string, dir: string, stop: AbortSignal) {
@@ -275,7 +282,7 @@ async function judgeSnapshot(judge: Judge, name: JudgeName, entry: SessionEntry,
     let result;
     try {
       result = await judge.ask(input, signal).catch(async (error: unknown) => {
-        if (name !== "opus" || !(error instanceof JudgeToolError) || error.diagnostics.attempts !== 0 || signal.aborted) throw error;
+        if (name === "neon" || !(error instanceof JudgeToolError) || error.diagnostics.attempts !== 0 || signal.aborted) throw error;
         await waitForJudgeRetry(8_000, signal);
         if (signal.aborted) throw error;
         diagnostics.infrastructureRetries++;
@@ -307,8 +314,8 @@ async function judgeSnapshot(judge: Judge, name: JudgeName, entry: SessionEntry,
 const print = (value: unknown) => process.stdout.write(`${JSON.stringify(value, null, 2)}\n`);
 
 async function scoreAll(dir: string, path: string, corpus: Corpus, sessions: SessionEntry[], baseline: Awaited<ReturnType<typeof baselineOf>> | null) {
-  const { judgements, judging } = await collectJudgements(path, sessions);
-  holdScoringOnFailure(judging);
+  const { judgements, judging } = await collectJudgements(path, sessions, judgeNames);
+  holdScoringOnFailure(judging, judgeNames);
   for (const name of judgeNames) {
     if (judging[name].completed !== judging[name].required) throw new CalibrationError(`a ${name} judgement is missing or stale; finish judging before scoring`);
   }
@@ -320,7 +327,7 @@ async function scoreAll(dir: string, path: string, corpus: Corpus, sessions: Ses
     return [partition, { snapshots: ids.size, ...calibrationScore(findings.filter(({ snapshot }) => ids.has(snapshot)), runNumbers, judgements) }];
   }));
   const reference: Reference = { version: 1, corpusSha256, runNumbers, defects: confirmedDefects(findings, judgements) };
-  const summary = { replays, judges, judging, score, guardrail: comparison, partitions };
+  const summary = { replays, judges: { opus: judges.opus, neon: judges.neon }, judging: { opus: judging.opus, neon: judging.neon }, score, guardrail: comparison, partitions };
   await writeCalibrationJson(`${dir}/report.json`, { ...summary, manifestSha256, baseline: baseline?.file ?? null, reference });
   print(summary);
 }
@@ -333,7 +340,7 @@ async function main() {
   const baseline = args.baseline ? await baselineOf(args.baseline, dir, corpus) : null;
   const { path, seed } = await judgingDirectory(dir);
   const sessions = sessionsOf(corpus, seed, baseline?.defects.flat() ?? []);
-  if (args.command === "judge") await judgeAll(path, sessions, args.jobs);
+  if (args.command === "judge") await judgeAll(path, sessions, args.jobs, args.names);
   else await scoreAll(dir, path, corpus, sessions, baseline);
 }
 
