@@ -5,7 +5,7 @@ import {
   type CalibrationFinding, type CalibrationJudgements,
 } from "./gonogo-calibration.ts";
 import { CalibrationError, json, judgingDirectory, loadCalibration, privateDirectory, writeCalibrationJson } from "./gonogo-calibration-data.ts";
-import { claudeJudge, JudgeModelMismatch, type Judge } from "./gonogo-judges.ts";
+import { claudeJudge, JudgeModelMismatch, JudgeToolError, type Judge } from "./gonogo-judges.ts";
 import { neonJudge } from "./gonogo-neon-judge.ts";
 import { checkoutFor, makeStores } from "./gonogo-workplace.ts";
 import { sha256 } from "./selector-gate.ts";
@@ -171,8 +171,10 @@ async function judgeSnapshot(judge: Judge, name: JudgeName, entry: SessionEntry,
   for (let attempt = 0; attempt < 3 && !stop.aborted; attempt++) {
     const signal = AbortSignal.any([stop, AbortSignal.timeout(45 * 60_000)]);
     const result = await judge.ask({ prompt, schema: calibrationSchema, checkout, base: where.base }, signal).catch((error: unknown) => {
-      if (error instanceof JudgeModelMismatch) throw new CalibrationError(`${name} ${judge.model} (${judge.effort}): ${error.message}`);
-      const status = String(error).match(/Neon CLIProxyAPI request returned HTTP \d{3}|claude exited \d+/)?.[0];
+      if (error instanceof JudgeModelMismatch || error instanceof JudgeToolError) {
+        throw new CalibrationError(`${name} ${judge.model} (${judge.effort}): ${error.message}`);
+      }
+      const status = String(error).match(/claude exited \d+/)?.[0];
       throw new CalibrationError(`${name} ${judge.model} (${judge.effort}) could not complete a session${status ? ` (${status})` : ""}`);
     });
     try {

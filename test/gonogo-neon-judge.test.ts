@@ -48,3 +48,33 @@ test("Neon receives high effort and signed tool history, with text only from all
     server.stop(true);
   }
 });
+
+test("Neon must submit its judgement on the last turn if it keeps reading", async () => {
+  const repo = await makeRepo({ "example.ts": "export const value = 1;\n" });
+  const model = "gemini-4-neon";
+  let turns = 0;
+  const server = Bun.serve({
+    port: 0, hostname: "127.0.0.1",
+    async fetch(request) {
+      const { tools } = await request.json();
+      turns++;
+      const finalOnly = tools[0].functionDeclarations.map(({ name }: { name: string }) => name).join() === "submit_calibration";
+      const functionCall = finalOnly
+        ? { name: "submit_calibration", args: { verdict: "checked" } }
+        : { name: "list_files", id: `read-${turns}`, args: { query: "example" } };
+      return Response.json({ modelVersion: model, candidates: [{ content: { role: "model", parts: [{ functionCall }] } }] });
+    },
+  });
+  try {
+    const judge = neonJudge({ baseUrl: `http://127.0.0.1:${server.port}`, key: dummyKey });
+    const result = await judge.ask({
+      checkout: repo.dir,
+      prompt: "Check the code.",
+      schema: { type: "object", properties: { verdict: { type: "string" } }, required: ["verdict"] },
+    });
+    expect(turns).toBe(24);
+    expect(result.answer).toEqual({ verdict: "checked" });
+  } finally {
+    server.stop(true);
+  }
+});

@@ -15,6 +15,7 @@ import { listSecretFiles } from "./secret-paths.ts";
 export type JudgeUsage = { input_tokens: number; cached_input_tokens: number; output_tokens: number; reasoning_output_tokens: number };
 export type JudgeAnswer = { answer: unknown; ms: number; usage: JudgeUsage | null };
 export class JudgeModelMismatch extends Error {}
+export class JudgeToolError extends Error {}
 
 export type Judge = {
   model: string;

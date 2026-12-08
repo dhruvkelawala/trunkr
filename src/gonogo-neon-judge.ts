@@ -1,10 +1,11 @@
 import { git, gitPrefix } from "./git.ts";
-import { JudgeModelMismatch, type Judge, type JudgeUsage } from "./gonogo-judges.ts";
+import { JudgeModelMismatch, JudgeToolError, type Judge, type JudgeUsage } from "./gonogo-judges.ts";
 import { isSecretPath } from "./selection-tables.ts";
 
 const model = "gemini-4-neon";
 const effort = "high";
 const submit = "submit_calibration";
+const turnLimit = 24;
 const textLimit = 256 * 1024;
 const declarations = [
   { name: "list_files", description: "List tracked source files whose path contains the query.", parameters: {
@@ -18,7 +19,7 @@ const declarations = [
   } },
 ];
 
-type Call = { name: string; id: string; args?: Record<string, unknown> };
+type Call = { name: string; id?: string; args?: Record<string, unknown> };
 type Content = { role: string; parts: { functionCall?: Call; [key: string]: unknown }[] };
 type Reply = {
   modelVersion?: string;
@@ -70,8 +71,10 @@ export function neonJudge({ baseUrl, key }: { baseUrl: string; key: string }): J
       const tool = await checkoutTools(checkout, base, signal);
       const contents: Content[] = [{ role: "user", parts: [{ text: prompt }] }];
       const usage: JudgeUsage = { input_tokens: 0, cached_input_tokens: 0, output_tokens: 0, reasoning_output_tokens: 0 };
-      const functions = [...declarations, { name: submit, description: "Submit the final calibration answer.", parameters: schema }];
-      for (let turn = 0; turn < 24; turn++) {
+      const submitAnswer = { name: submit, description: "Submit the final calibration answer.", parameters: schema };
+      for (let turn = 1; turn <= turnLimit; turn++) {
+        const finalTurn = turn === turnLimit;
+        const functionDeclarations = finalTurn ? [submitAnswer] : [...declarations, submitAnswer];
         const response = await fetch(endpoint.toString(), {
           method: "POST",
           redirect: "error",
@@ -79,12 +82,12 @@ export function neonJudge({ baseUrl, key }: { baseUrl: string; key: string }): J
           body: JSON.stringify({
             contents,
             generationConfig: { thinkingConfig: { thinkingLevel: "HIGH" } },
-            tools: [{ functionDeclarations: functions }],
+            tools: [{ functionDeclarations }],
             toolConfig: { functionCallingConfig: { mode: "ANY" } },
           }),
           signal,
         });
-        if (!response.ok) throw new Error(`Neon CLIProxyAPI request returned HTTP ${response.status}`);
+        if (!response.ok) throw new JudgeToolError(`CLIProxyAPI returned HTTP ${response.status}`);
         const reply = await response.json() as Reply;
         if (reply.modelVersion !== model) throw new JudgeModelMismatch("CLIProxyAPI did not report the requested Neon model");
         const tokens = reply.usageMetadata;
@@ -94,16 +97,18 @@ export function neonJudge({ baseUrl, key }: { baseUrl: string; key: string }): J
         usage.reasoning_output_tokens += tokens?.thoughtsTokenCount ?? 0;
         const content = reply.candidates?.[0]?.content;
         const calls = content?.parts.flatMap(({ functionCall }) => functionCall ? [functionCall] : []) ?? [];
-        if (!content || !calls.length || calls.some(({ id }) => !id)) throw new Error("Neon returned no usable tool call");
+        if (!content || !calls.length) throw new JudgeToolError("Neon returned no usable tool call");
         if (calls.length === 1 && calls[0]!.name === submit) {
           return { answer: calls[0]!.args, ms: Date.now() - started, usage };
         }
+        if (finalTurn) break;
+        if (calls.some(({ id }) => !id)) throw new JudgeToolError("Neon returned a read tool call without the request id");
         const parts = await Promise.all(calls.map(async (call) => ({
           functionResponse: { name: call.name, id: call.id, response: await tool(call) },
         })));
         contents.push(content, { role: "user", parts });
       }
-      throw new Error("Neon used all 24 turns without submitting an answer");
+      throw new JudgeToolError("Neon did not submit an answer on its last tool turn");
     },
   };
 }
