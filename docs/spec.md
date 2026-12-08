@@ -354,8 +354,10 @@ trunkr is an open-source (Apache-2.0), advisory-only AI code reviewer. It treats
   - an artifact validated against the run ID and SHA is the only path into a job that holds credentials
 - **Tailscale is optional.** It joins through workload identity federation (client ID plus audience, no secret) and tags the node `tag:trunkr-ci`.
   - Tailscale's custom claim rules map each claim to one pattern with `*` wildcards and no alternatives, so one identity can't admit exactly `push` and `workflow_dispatch`. There is one federated identity per repo and workflow, and none binds `event_name`:
-    - `review-pr`: subject `repo:<owner>/<repo>:pull_request` and `job_workflow_ref` matching `dhruvkelawala/trunkr/.github/workflows/review-pr.yml@*`
-    - `review-push`: subject `repo:<owner>/<repo>:ref:refs/heads/<default>` (the subject for both a push and a dispatch on the default branch) and `job_workflow_ref` matching `…/review-push.yml@*`
+    - Each subject starts with the repo's own `sub_claim_prefix` (`gh api repos/<owner>/<repo>/actions/oidc/customization/sub`), written `<prefix>` below. A repo with immutable subject claims has a prefix holding the owner and repo IDs, such as `repo:dhruvkelawala@50968441/trunkr@1480752982`; a repo without them has `repo:<owner>/<repo>` (https://github.blog/changelog/2026-04-23-immutable-subject-claims-for-github-actions-oidc-tokens/). Checked on 2026-12-08: trunkr, lore and while-you-were-out use immutable subjects, and visaroy doesn't.
+    - `review-pr`: subject `<prefix>:pull_request` and `job_workflow_ref` matching `dhruvkelawala/trunkr/.github/workflows/review-pr.yml@*`
+    - `review-push`: subject `<prefix>:ref:refs/heads/<default>` (the subject for both a push and a dispatch on the default branch) and `job_workflow_ref` matching `…/review-push.yml@*`
+    - the Boat canary (M2 setup, step 1): trunkr's subject `<prefix>:ref:refs/heads/main` and `job_workflow_ref` matching `dhruvkelawala/trunkr/.github/workflows/boat-canary.yml@*`, through the variables `TRUNKR_TS_CANARY_CLIENT_ID` and `TRUNKR_TS_CANARY_AUDIENCE`
     - each workflow's eligibility check, which runs before Tailscale connects, admits only its own events
   - The `@*` wildcard means trunkr upgrades need no console edit. The cost is trusting any ref of the private trunkr repo, which only Dhruv writes to.
   - Council members checked Tailscale's documented wildcard claim matching. The live M2 federation check is still pending.
