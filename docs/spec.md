@@ -385,7 +385,12 @@ trunkr is an open-source (Apache-2.0), advisory-only AI code reviewer. It treats
    - The 2026-12-07 canary passed in 33 seconds. The full checkout of private trunkr took 1.397 seconds and used 2,236 KiB, including 808 KiB in `.git`. [Boat canary run](https://github.com/dhruvkelawala/trunkr/actions/runs/47905701086)
    - Pinned Codex 0.173.0 and Pi 1.7.0 installed in about 10.4 and 0.7 seconds, respectively. The user namespace setting `kernel.apparmor_restrict_unprivileged_userns` was already `0`, and Lakitu's `check-sandbox` probe passed in under a second.
    - `git log`, `git show`, `git diff` and `git blame` passed in both sandboxes, taking about 0.9 seconds in Codex and 1.2 seconds in Pi with Codex's bundled bubblewrap.
-   - The real review skipped because `TRUNKR_MODEL_URL` and `TRUNKR_MODEL_KEY` were missing. Pi's live preflight for `gpt-6.2-sol` and `claude-opus-5-5` and the real review remain unverified until the workflow can reach the endpoint after steps 3 and 4.
+   - The real review skipped because `TRUNKR_MODEL_URL` and `TRUNKR_MODEL_KEY` were missing.
+   - The 2026-12-08 canary, after steps 3 and 4, passed in about 2 minutes 10 seconds. [Boat canary run](https://github.com/dhruvkelawala/trunkr/actions/runs/48140207284)
+     - The runner joined the tailnet as `tag:trunkr-ci`, saw the Mini as a peer, and got an answer to `tailscale ping`.
+     - Port 8445 was open. Port 443 on the Mini timed out, so the tailnet policy blocks it.
+     - The model list returned 401 with no key and with a wrong key. The root path and both management API paths returned 404.
+     - Pi's live preflight checked `gpt-6.2-sol` and `claude-opus-5-5`, and a real review with the default engine completed with at least one file reviewed.
 2. **Private workflow sharing.** On the private trunkr repo, set `actions/permissions/access` to `user`, so Dhruv's other private repos can call its workflows. Personal repos default to `none`.
 2a. **Retention.** Raise Actions retention to 400 days on each enrolled repo, so the check runs holding push records outlive long pauses.
 2b. **Enrolment.** After 2a, once everything above works, run `trunkr enroll` on while-you-were-out. It sets `TRUNKR_PUSH_ENROLLED` and dispatches `review-push` with `enroll: true`.
