@@ -22,6 +22,7 @@ import { listSecretFiles } from "./secret-paths.ts";
 import { terminalSink } from "./terminal-sink.ts";
 
 const usage = `usage: ${displayName} review [--previous <dir>] [--saved-report <dir>] [--out <dir>]
+       ${displayName} review-pr [--dry-run] [--saved-report <dir>]  (in GitHub Actions)
        ${displayName} answer <report-dir> <finding-key> filed <issue-url>
        ${displayName} answer <report-dir> <finding-key> ignored <reason>
        ${displayName} replay <owner/repo> <pr> [--head <sha> [--at <time>]] [--base <sha>]
@@ -239,10 +240,17 @@ async function reviewPr(options: Record<string, string>, from: string): Promise<
       resolveThreads: !!env.TRUNKR_APP_SLUG && env.TRUNKR_RESOLVE_THREADS === "true",
     });
     runDir = await newCacheFolder(env, "runs");
-    const engine = options["saved-report"] ? savedReportEngine(resolve(from, options["saved-report"])) :
-      await engineFor(checkout, runDir, env, "ci").catch((error: unknown) => refusingEngine(String(error)));
+    let budget = deadlineMs;
+    let engine: Engine;
+    try {
+      budget = prDeadline(env.TRUNKR_TIMEOUT_MINUTES, env.TRUNKR_JOB_STARTED_AT);
+      if (env.TRUNKR_SETUP_ERROR) throw new Error(env.TRUNKR_SETUP_ERROR);
+      engine = options["saved-report"] ? savedReportEngine(resolve(from, options["saved-report"])) : await engineFor(checkout, runDir, env, "ci");
+    } catch (error) {
+      engine = refusingEngine(error instanceof Error ? error.message : String(error));
+    }
     const result = await Pipeline.run(source, {
-      deadlineMs: prDeadline(env.TRUNKR_TIMEOUT_MINUTES), secrets, model: env.TRUNKR_MODEL ?? null,
+      deadlineMs: budget, secrets, model: env.TRUNKR_MODEL ?? null,
       frequencyChecks: frequencyChecksEnabled(env), validateOutcome: sink.validateOutcome,
     }, engine, sink, systemClock);
     if (result.warning) warn(result.warning);

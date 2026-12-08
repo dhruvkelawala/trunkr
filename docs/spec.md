@@ -245,6 +245,7 @@ trunkr is an open-source (Apache-2.0), advisory-only AI code reviewer. It treats
   - It never reads the head's or the working tree's policy files.
   - Binary detection is trunkr's own: a NUL byte in the first 8 KB of the blob. Every git command trunkr runs, and the sandboxed shell through `shell_environment_policy.set`, gets `GIT_ATTR_SOURCE=<policy commit SHA>` (a resolved SHA, because a ref that doesn't resolve is fatal), so `.gitattributes` comes from the policy commit. Startup probes that the installed git honours the variable. `.git/info/attributes` still applies; in CI it is the fresh checkout's, and in local mode the private directory has none. Checked locally: with `*.ts binary` added in the head, `git diff --numstat --text` still prints `-	-`, and `GIT_ATTR_SOURCE=<base>` gives the real counts.
   - The setup and policy paths are always selected, including deletions, even where the extension table would drop them (OCR drops `.gitignore`). Secret paths never are.
+  - In a deletion-only pull request, eligible deleted source files are selected from the merge base. The same secret, binary, ignore and file-type rules apply.
   - **OCR does not run in production.** It runs only as the oracle in the M1 selector gate. The selector must pass that gate before M2. If the gate can't be passed in time, the fallback is OCR run against a synthetic commit (the head tree with the policy commit's `.gitignore` and `.opencodereview` overlaid). That fallback needs Dhruv's OK. Running stock OCR on the head is not an option: it loads `.gitignore` from the `to` ref and `.opencodereview/rule.json` from the working tree, so a change could hide its own files.
 - **Engine**: `preflight() → ok | reason`, `review(prompt, schema) → report` and `verify(findings, context) → verdicts`. The Codex implementation is ported from Lakitu's hardened launcher:
   - fresh temporary HOME and CODEX_HOME, read-only permission profile, no network
@@ -372,6 +373,7 @@ trunkr is an open-source (Apache-2.0), advisory-only AI code reviewer. It treats
   - `runs-on` (default `ubuntu-latest`)
   - `enroll` and `reset` (default false; `review-push` only)
   - `review-drafts` (default false)
+  - `dry-run` (default false for `review-pr`). It writes the proposed summary and inline comments to the Actions step summary without changing the pull request.
   - `resolve-threads` (default false)
   - `timeout-minutes` (default 60)
   - `app-client-id`, `ts-client-id` and `ts-audience`, all optional

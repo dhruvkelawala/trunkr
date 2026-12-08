@@ -18,6 +18,8 @@ Local review treats the directory named by `--previous` as trusted findings stat
 
 ### Forks and bots never reach a job that holds secrets
 
+The reusable PR workflow requires the head and base to be in the caller's repository. It skips bot authors and bot senders before checkout, token creation, or a Tailscale join. trunkr checks the live PR again before publishing and stops if the head has moved.
+
 ### Code under review runs only inside the engine's sandbox
 
 With the Codex engine (`TRUNKR_ENGINE=codex`), the model's shell runs in Codex's sandbox (bubblewrap on Linux) with no network and a read-only filesystem. Codex gets a fresh `HOME` and `CODEX_HOME`, all its settings come from command-line overrides, and project docs, skills, plugins and every tool but the shell are off. A session stops at the first event that isn't a message, a reasoning step, a shell command or one of Codex's own error notices.

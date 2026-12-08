@@ -1,11 +1,19 @@
 import { describe, expect, test } from "bun:test";
+import { chmod, mkdir } from "node:fs/promises";
+import { run, subprocessTimeout, tempDir, testEnv } from "./support.ts";
 
-type Step = { uses?: string; run?: string; with?: Record<string, unknown>; env?: Record<string, string> };
-type Job = { "runs-on"?: unknown; if?: string; steps?: Step[]; uses?: string };
+type Step = { uses?: string; run?: string; if?: string; name?: string; id?: string; "continue-on-error"?: boolean; "working-directory"?: string; with?: Record<string, unknown>; env?: Record<string, string> };
+type Job = { "runs-on"?: unknown; if?: string; steps?: Step[]; uses?: string; permissions?: object; concurrency?: object };
 type Workflow = { on?: unknown; jobs?: Record<string, Job> };
+type CompositeAction = { runs: { using: string; steps: Step[] } };
 
 const root = `${import.meta.dir}/..`;
 const workflowDir = `${root}/.github/workflows`;
+const trunkrAction = /^dhruvkelawala\/trunkr@v0\.0\.\d+$/;
+
+async function loadAction(): Promise<CompositeAction> {
+  return Bun.YAML.parse(await Bun.file(`${root}/action.yml`).text()) as CompositeAction;
+}
 
 async function loadWorkflows(): Promise<Array<{ file: string; workflow: Workflow }>> {
   const files = await Array.fromAsync(new Bun.Glob("*.{yml,yaml}").scan({ cwd: workflowDir, onlyFiles: true })).catch(
@@ -28,11 +36,17 @@ function usesRefs(workflow: Workflow): string[] {
   return [...jobLevel, ...steps(workflow).flatMap((step) => (step.uses ? [step.uses] : []))];
 }
 
+async function actionsByFile(): Promise<{ file: string; refs: string[] }[]> {
+  const files = (await loadWorkflows()).map(({ file, workflow }) => ({ file, refs: usesRefs(workflow) }));
+  const action = await loadAction();
+  return [...files, { file: "action.yml", refs: action.runs.steps.flatMap(({ uses }) => uses ? [uses] : []) }];
+}
+
 describe("every workflow", () => {
   test("pins each third-party action to a full commit SHA", async () => {
-    const unpinned = (await loadWorkflows()).flatMap(({ file, workflow }) =>
-      usesRefs(workflow)
-        .filter((ref) => !ref.startsWith("./") && !/^[\w.-]+\/[\w./-]+@[0-9a-f]{40}$/.test(ref))
+    const unpinned = (await actionsByFile()).flatMap(({ file, refs }) =>
+      refs
+        .filter((ref) => !ref.startsWith("./") && !trunkrAction.test(ref) && !/^[\w.-]+\/[\w./-]+@[0-9a-f]{40}$/.test(ref))
         .map((ref) => `${file}: ${ref}`),
     );
     expect(unpinned).toEqual([]);
@@ -48,12 +62,16 @@ describe("every workflow", () => {
   });
 
   test("uses no setup-bun and no Actions cache", async () => {
-    const banned = (await loadWorkflows()).flatMap(({ file, workflow }) =>
-      usesRefs(workflow)
+    const banned = (await actionsByFile()).flatMap(({ file, refs }) =>
+      refs
         .filter((ref) => /^(oven-sh\/setup-bun|actions\/cache)[@/]/.test(ref))
         .map((ref) => `${file}: ${ref}`),
     );
     expect(banned).toEqual([]);
+    const allSteps = (await loadWorkflows()).flatMap(({ workflow }) => steps(workflow));
+    const tailscale = [...allSteps, ...(await loadAction()).runs.steps].filter(({ uses }) => uses?.startsWith("tailscale/github-action@"));
+    expect(tailscale.length > 0).toBe(true);
+    for (const step of tailscale) expect(step.with?.["use-cache"]).toBe("false");
   });
 });
 
@@ -69,6 +87,7 @@ describe("project CI", () => {
     expect(on?.push?.branches).toBe(undefined);
     // The evidence branch is an orphan of captures, with nothing to check.
     expect((on?.push as { "branches-ignore"?: string[] } | null)?.["branches-ignore"]).toEqual(["evidence"]);
+    expect((on?.push as { tags?: string[] } | null)?.tags).toContain("v0.0.*");
   });
 
   test("cancels an older run in progress only off main", async () => {
@@ -91,7 +110,7 @@ describe("project CI", () => {
     expect(commands).toMatch(/\bbun run test\b/);
     expect(commands).toMatch(/\bbun run typecheck\b/);
     expect(commands).toMatch(/^actionlint\b/m);
-    expect(commands).toMatch(/^zizmor\b/m);
+    expect(commands).toMatch(/^zizmor\b.*\baction\.yml\b/m);
     expect(commands).toMatch(/\bshellcheck\b/);
     expect(commands).toContain("bun test ./.agents/skills/verify-trunkr/scripts/verify.test.ts");
   });
@@ -106,6 +125,131 @@ describe("project CI", () => {
     expect(script).toMatch(/^bun_version=1\.4\.\d+$/m);
     expect(script).toContain("https://github.com/oven-sh/bun/releases/download/bun-v${bun_version}/");
   });
+});
+
+describe("reusable PR review", () => {
+  async function review() {
+    const workflow = (await loadWorkflows()).find(({ file }) => file === "review-pr.yml")?.workflow;
+    if (!workflow) throw new Error("review-pr.yml is missing");
+    const job = workflow.jobs?.review;
+    if (!job) throw new Error("review-pr.yml needs a PR review job");
+    return { workflow, job };
+  }
+
+  test("admits eligible PR events only, before checkout or concurrency", async () => {
+    const { job } = await review();
+    const expression = job.if?.trim().replace(/^\$\{\{\s*|\s*\}\}$/g, "");
+    const eligible = new Function("github", "vars", "inputs", `return Boolean(${expression})`) as (...args: object[]) => boolean;
+    const repo = { full_name: "octo/app" };
+    const user = { type: "User", login: "contributor" };
+    const bot = { type: "Bot", login: "fixture[bot]" };
+    const pull = { number: 7, draft: false, user, head: { repo, sha: "a".repeat(40) }, base: { repo, sha: "b".repeat(40) } };
+    const event = { action: "review_requested", number: 7, sender: user, pull_request: pull };
+    const github = { event_name: "pull_request", repository: repo.full_name, event };
+    const check = (overrides = {}, vars = {}, inputs = { "review-drafts": false }) => eligible({ ...github, ...overrides }, vars, inputs);
+    expect(check()).toBe(true);
+    expect(check({ event: { ...event, sender: bot } })).toBe(false);
+    expect(check({ event: { ...event, pull_request: { ...pull, user: bot } } })).toBe(false);
+    expect(check({ event: { ...event, pull_request: { ...pull, head: { ...pull.head, repo: { full_name: "fork/app" } } } } })).toBe(false);
+    expect(check({ event: { ...event, pull_request: { ...pull, head: { ...pull.head, repo: null } } } })).toBe(false);
+    expect(check({ event_name: "issue_comment", event: { issue: { number: 7, pull_request: {} }, sender: user } })).toBe(false);
+    expect(check({ event: { ...event, pull_request: { ...pull, draft: true } } })).toBe(false);
+    expect(check({ event: { ...event, pull_request: { ...pull, draft: true } } }, {}, { "review-drafts": true })).toBe(true);
+    expect(check({}, { TRUNKR_ENABLED: "false" })).toBe(false);
+    expect(job.concurrency).toEqual({ group: "trunkr-pr-${{ github.repository }}-${{ github.event.pull_request.number }}", "cancel-in-progress": true });
+  });
+
+  test("checks out the full PR head with least privileges and passes the dry-run input to its same-tag action", async () => {
+    const { workflow, job } = await review();
+    const on = workflow.on as Record<string, { inputs: Record<string, unknown>; secrets: object }>;
+    expect(Object.keys(on)).toEqual(["workflow_call"]);
+    expect(job.permissions).toEqual({ contents: "read", "pull-requests": "write", "id-token": "write" });
+    expect(job["runs-on"]).toBe("${{ inputs.runs-on }}");
+    const inputs = on.workflow_call?.inputs;
+    expect(inputs?.["dry-run"]).toMatchObject({ type: "boolean", default: false });
+    const checkout = job.steps?.find(({ uses }) => uses?.startsWith("actions/checkout@"));
+    expect(checkout?.with).toEqual({ ref: "${{ github.event.pull_request.head.sha }}", "fetch-depth": 0, "persist-credentials": false });
+    const action = job.steps?.find(({ uses }) => uses?.startsWith("dhruvkelawala/trunkr@"));
+    expect(action?.with?.["dry-run"]).toBe("${{ inputs.dry-run }}");
+    expect(action?.with?.["app-slug"]).toBe("${{ steps.app.outputs.app-slug }}");
+    expect(action?.uses).toMatch(trunkrAction);
+    if (process.env.GITHUB_REF_TYPE === "tag") expect(action?.uses).toBe(`dhruvkelawala/trunkr@${process.env.GITHUB_REF_NAME}`);
+    const tailscale = job.steps?.find(({ uses }) => uses?.startsWith("tailscale/github-action@"));
+    expect(tailscale?.with).toEqual({ "oauth-client-id": "${{ inputs.ts-client-id }}", audience: "${{ inputs.ts-audience }}", tags: "tag:trunkr-ci", "use-cache": "false" });
+  });
+
+  test("a checkout or tailnet failure stays advisory and is passed to the trusted CLI when it can run", async () => {
+    const { job } = await review();
+    const checkout = job.steps?.find(({ id }) => id === "checkout");
+    const tailscale = job.steps?.find(({ id }) => id === "tailnet");
+    const trunkr = job.steps?.find(({ id }) => id === "trunkr");
+    expect(checkout?.["continue-on-error"]).toBe(true);
+    expect(tailscale?.["continue-on-error"]).toBe(true);
+    expect(trunkr?.["continue-on-error"]).toBe(true);
+    const expression = String(trunkr?.with?.["setup-error"]).replace(/^\$\{\{\s*|\s*\}\}$/g, "");
+    const reason = new Function("steps", `return ${expression}`);
+    const step = (outcome: string) => ({ outcome });
+    expect(reason({ namespaces: step("skipped"), checkout: step("failure"), tailnet: step("skipped") })).toBe("the pull request checkout failed");
+    expect(reason({ namespaces: step("success"), checkout: step("success"), tailnet: step("failure") })).toBe("the Tailscale join failed");
+    expect(reason({ namespaces: step("skipped"), checkout: step("success"), tailnet: step("success") })).toBe("");
+  });
+
+  test("composite installation runs from the trusted action directory with a hostile PR .npmrc in the workspace", async () => {
+    const action = await loadAction();
+    expect(action.runs.using).toBe("composite");
+    const installer = action.runs.steps.find(({ name }) => name === "Install pinned review tools");
+    if (!installer?.run) throw new Error("the composite action is missing its install step");
+    const runRoot = await tempDir();
+    const trusted = `${runRoot}/actions/trunkr`;
+    const checkout = `${runRoot}/workspace`;
+    for (const dir of [trusted, checkout]) {
+      await mkdir(`${dir}/ci`, { recursive: true });
+      for (const tool of ["tools", "codex", "pi"]) {
+        const file = `${dir}/ci/install-${tool}.sh`;
+        await Bun.write(file, '#!/bin/bash\nset -eu\nif [[ -f .npmrc ]]; then cat .npmrc >&2; exit 42; fi\nprintf "%s %s %s\\n" "$PWD" "$0" "${2-}" >> "$INSTALL_LOG"\n');
+        await chmod(file, 0o755);
+      }
+    }
+    await Bun.write(`${checkout}/.npmrc`, "registry=https://hostile.invalid/\n");
+    const installLog = `${runRoot}/installs`;
+    const result = await run(["bash", "-e", "-c", installer.run], {
+      cwd: installer["working-directory"] === "${{ github.action_path }}" ? trusted : checkout,
+      env: {
+        ...testEnv, RUNNER_TEMP: runRoot, GITHUB_WORKSPACE: checkout, INSTALL_LOG: installLog,
+        GITHUB_OUTPUT: `${runRoot}/outputs`, GITHUB_ENV: `${runRoot}/env`, GITHUB_PATH: `${runRoot}/path`,
+      },
+      allowFailure: true,
+    });
+    expect(result.stderr).toBe("");
+    expect(result.code).toBe(0);
+    expect((await Bun.file(installLog).text()).trimEnd().split("\n").map((line) => line.trimEnd())).toEqual([
+      `${trusted} ci/install-tools.sh bun`,
+      `${trusted} ci/install-codex.sh`,
+      `${trusted} ci/install-pi.sh`,
+    ]);
+  }, subprocessTimeout);
+
+  test("the composite runs the trusted CLI and passes --dry-run only when requested", async () => {
+    const action = await loadAction();
+    const review = action.runs.steps.find(({ env }) => env?.TRUNKR_DRY_RUN === "${{ inputs.dry-run }}");
+    if (!review?.run) throw new Error("the composite action does not read its dry-run input");
+    expect(review["working-directory"]).toBe("${{ github.action_path }}");
+    const tools = await tempDir();
+    const workspace = await tempDir();
+    await mkdir(`${tools}/bin`, { recursive: true });
+    await Bun.write(`${tools}/bin/bun`, '#!/bin/bash\nprintf "%s\\n" "$@"\n');
+    await chmod(`${tools}/bin/bun`, 0o755);
+    for (const dry of ["true", "false"]) {
+      const { stdout } = await run(["bash", "-e", "-c", review.run], {
+        cwd: root,
+        env: { ...testEnv, TRUNKR_TOOLS_DIR: tools, TRUNKR_DRY_RUN: dry, GITHUB_WORKSPACE: workspace },
+      });
+      expect(stdout.trim().split("\n")).toEqual([
+        "--no-env-file", "--config=/dev/null", "src/cli.ts", "review-pr", "--repo", workspace,
+        ...(dry === "true" ? ["--dry-run"] : []),
+      ]);
+    }
+  }, subprocessTimeout);
 });
 
 test("the Boat canary measures a full checkout only when dispatched from main", async () => {

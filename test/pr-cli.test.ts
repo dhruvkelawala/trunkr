@@ -99,7 +99,58 @@ test("the CLI writes the dry-run output to GITHUB_STEP_SUMMARY and sends only Gi
     const summary = await Bun.file(summaryFile).text();
     expect(summary).toContain("Would post inline at `src/app.ts:1`");
     expect(parseState(summary)?.head).toBe(head);
+
+    const failures: [Record<string, string>, string][] = [
+      [{ TRUNKR_TIMEOUT_MINUTES: "5", TRUNKR_JOB_STARTED_AT: String(Math.floor(Date.now() / 1_000) - 600) }, "deadline"],
+      [{ TRUNKR_TIMEOUT_MINUTES: "invalid" }, "timeout-minutes must be a whole number"],
+      [{ TRUNKR_SETUP_ERROR: "the Tailscale join failed" }, "the Tailscale join failed"],
+    ];
+    for (const [settings, reason] of failures) {
+      await Bun.write(summaryFile, "");
+      const failed = await run([`${trunkrHome}/bin/trunkr`, "review-pr", "--dry-run", "--saved-report", saved], {
+        cwd: repo.dir,
+        env: {
+          ...testEnv, HOME: runDir, GITHUB_EVENT_NAME: "pull_request", GITHUB_REPOSITORY: target.repo, GITHUB_EVENT_PATH: eventFile,
+          GITHUB_STEP_SUMMARY: summaryFile, GITHUB_TOKEN: "inert-token", GITHUB_API_URL: `http://127.0.0.1:${server.port}`,
+          ...settings,
+        },
+      });
+      expect(failed.code).toBe(0);
+      expect(failed.stderr).toContain(reason);
+      const failedSummary = await Bun.file(summaryFile).text();
+      expect(failedSummary).toContain("**Failed:**");
+      expect(failedSummary).toContain(head);
+    }
+    expect(writes).toEqual([]);
   } finally {
     server.stop(true);
   }
+}, subprocessTimeout);
+
+test("the CLI refuses fork, bot, draft and disabled events before opening a checkout or requesting a GitHub token", async () => {
+  const dir = await tempDir();
+  const eventFile = `${dir}/event.json`;
+  const summaryFile = `${dir}/summary.md`;
+  const repo = { full_name: target.repo };
+  const pull = { draft: false, user: { type: "User" }, head: { sha: target.head, repo }, base: { repo } };
+  const event = { action: "review_requested", number: target.number, sender: { type: "User" }, pull_request: pull };
+  const cases = [
+    { event: { ...event, pull_request: { ...pull, head: { ...pull.head, repo: { full_name: "fork/app" } } } }, reason: "same repository" },
+    { event: { ...event, sender: { type: "Bot" } }, reason: "author or sender is a bot" },
+    { event: { ...event, pull_request: { ...pull, draft: true } }, reason: "is a draft" },
+    { event, enabled: "false", reason: "disabled for this event" },
+  ];
+  for (const entry of cases) {
+    await Bun.write(eventFile, JSON.stringify(entry.event));
+    const { code, stderr } = await run(["bun", "--no-env-file", "--config=/dev/null", "src/cli.ts", "review-pr", "--repo", `${dir}/missing`, "--dry-run"], {
+      cwd: trunkrHome,
+      env: {
+        ...testEnv, HOME: dir, GITHUB_EVENT_NAME: "pull_request", GITHUB_REPOSITORY: target.repo, GITHUB_EVENT_PATH: eventFile,
+        GITHUB_STEP_SUMMARY: summaryFile, TRUNKR_ENABLED: entry.enabled ?? "true",
+      },
+    });
+    expect(code).toBe(0);
+    expect(stderr).toContain(entry.reason);
+  }
+  expect((await Bun.file(summaryFile).text()).split("\n").filter((line) => line.startsWith("**Stopped:**")).length).toBe(cases.length);
 }, subprocessTimeout);

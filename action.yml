@@ -1,0 +1,86 @@
+name: trunkr
+description: Run an advisory review of a GitHub pull request
+inputs:
+  model-url:
+    description: Base URL of the model endpoint
+    required: true
+  model:
+    description: Review model
+    required: true
+  model-key:
+    description: Model endpoint key
+    required: true
+  effort:
+    description: Review effort
+    default: xhigh
+  verify-effort:
+    description: Verify effort
+    default: medium
+  review-drafts:
+    description: Include draft pull requests
+    default: 'false'
+  resolve-threads:
+    description: Resolve fixed review threads with an App token
+    default: 'false'
+  timeout-minutes:
+    description: GitHub Actions job timeout
+    default: '60'
+  dry-run:
+    description: Preview the review in the step summary without writing to the pull request
+    default: 'false'
+  github-token:
+    description: Token for this repository's GitHub API
+    required: true
+  app-slug:
+    description: GitHub App slug when using an installation token
+    default: ''
+  setup-error:
+    description: An earlier workflow failure to report through the review sink
+    default: ''
+
+runs:
+  using: composite
+  steps:
+    - name: Install pinned review tools
+      id: tools
+      shell: bash
+      working-directory: ${{ github.action_path }}
+      run: |
+        set -euo pipefail
+        install_dir=$(mktemp -d "$RUNNER_TEMP/trunkr-tools.XXXXXX")
+        echo "dir=$install_dir" >> "$GITHUB_OUTPUT"
+        ci/install-tools.sh "$install_dir" bun
+        ci/install-codex.sh "$install_dir"
+        PATH="$install_dir/bin:$PATH" ci/install-pi.sh "$install_dir"
+
+    - name: Run the PR review
+      shell: bash
+      working-directory: ${{ github.action_path }}
+      env:
+        GITHUB_TOKEN: ${{ inputs.github-token }}
+        TRUNKR_MODEL_URL: ${{ inputs.model-url }}
+        TRUNKR_MODEL: ${{ inputs.model }}
+        TRUNKR_MODEL_KEY: ${{ inputs.model-key }}
+        TRUNKR_EFFORT: ${{ inputs.effort }}
+        TRUNKR_VERIFY_EFFORT: ${{ inputs.verify-effort }}
+        TRUNKR_REVIEW_DRAFTS: ${{ inputs.review-drafts }}
+        TRUNKR_RESOLVE_THREADS: ${{ inputs.resolve-threads }}
+        TRUNKR_TIMEOUT_MINUTES: ${{ inputs.timeout-minutes }}
+        TRUNKR_APP_SLUG: ${{ inputs.app-slug }}
+        TRUNKR_TOOLS_DIR: ${{ steps.tools.outputs.dir }}
+        TRUNKR_DRY_RUN: ${{ inputs.dry-run }}
+        TRUNKR_SETUP_ERROR: ${{ inputs.setup-error }}
+      run: |
+        set -euo pipefail
+        args=(review-pr --repo "$GITHUB_WORKSPACE")
+        if [[ "$TRUNKR_DRY_RUN" == true ]]; then args+=(--dry-run); fi
+        TRUNKR_CODEX="$TRUNKR_TOOLS_DIR/codex/bin/codex" \
+          TRUNKR_BWRAP="$TRUNKR_TOOLS_DIR/codex/codex-resources/bwrap" \
+          "$TRUNKR_TOOLS_DIR/bin/bun" --no-env-file --config=/dev/null src/cli.ts "${args[@]}"
+
+    - name: Remove the review tools
+      if: always() && steps.tools.outputs.dir != ''
+      shell: bash
+      env:
+        TRUNKR_TOOLS_DIR: ${{ steps.tools.outputs.dir }}
+      run: rm -rf -- "$TRUNKR_TOOLS_DIR"

@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # Installs CI's tools from pinned release downloads, each checked by sha256
-# before it is unpacked. Usage: ci/install-tools.sh <install dir>
+# before it is unpacked. Usage: ci/install-tools.sh <install dir> [bun]
 # Puts the tools in <install dir>/bin and adds that to $GITHUB_PATH when set.
 set -euo pipefail
 
-if [[ $# -ne 1 ]]; then
-  echo "usage: $0 <install dir>" >&2
+if [[ $# -lt 1 || $# -gt 2 || ( $# -eq 2 && $2 != bun ) ]]; then
+  echo "usage: $0 <install dir> [bun]" >&2
   exit 2
 fi
 
@@ -41,13 +41,16 @@ shellcheck https://github.com/koalaman/shellcheck/releases/download/v${shellchec
 fi
 
 install_dir=$1
+only=${2-}
 bin_dir="$install_dir/bin"
 work_dir=$(mktemp -d)
 trap 'rm -rf "$work_dir"' EXIT
 mkdir -p "$bin_dir"
+installed=()
 
 while read -r tool url sha256; do
   [[ -n $tool ]] || continue
+  [[ -z $only || $tool == "$only" ]] || continue
   archive="$work_dir/${url##*/}"
   curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 --retry 3 --output "$archive" "$url"
   if ! echo "$sha256  $archive" | sha256sum --check --strict --quiet; then
@@ -66,12 +69,13 @@ while read -r tool url sha256; do
     exit 1
   fi
   install -m 0755 "$found" "$bin_dir/$tool"
+  installed+=("$tool")
 done <<<"$downloads"
 
 if [[ -n ${GITHUB_PATH:-} ]]; then
   echo "$bin_dir" >>"$GITHUB_PATH"
 fi
 
-for tool in bun actionlint zizmor shellcheck; do
+for tool in "${installed[@]}"; do
   printf '%s: %s\n' "$tool" "$("$bin_dir/$tool" --version | grep -m 1 -E '[0-9]+\.[0-9]+\.[0-9]+')"
 done

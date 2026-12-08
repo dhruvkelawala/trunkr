@@ -1,0 +1,162 @@
+name: Review pull request
+
+on:
+  workflow_call:
+    inputs:
+      model-url:
+        description: Base URL of the model endpoint
+        type: string
+        required: true
+      model:
+        description: Review model
+        type: string
+        required: true
+      effort:
+        type: string
+        default: xhigh
+      verify-effort:
+        type: string
+        default: medium
+      runs-on:
+        type: string
+        default: ubuntu-latest
+      review-drafts:
+        type: boolean
+        default: false
+      resolve-threads:
+        description: Resolve fixed threads with an App token granted Contents write
+        type: boolean
+        default: false
+      timeout-minutes:
+        type: number
+        default: 60
+      app-client-id:
+        type: string
+      ts-client-id:
+        type: string
+      ts-audience:
+        type: string
+      dry-run:
+        description: Preview the review in the step summary without writing to the pull request
+        type: boolean
+        default: false
+    secrets:
+      model-key:
+        required: true
+      app-private-key:
+        required: false
+
+jobs:
+  review:
+    if: >-
+      github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo &&
+      github.event.pull_request.head.repo.full_name == github.event.pull_request.base.repo.full_name &&
+      github.event.pull_request.base.repo.full_name == github.repository &&
+      github.event.pull_request.user.type && github.event.pull_request.user.type != 'Bot' &&
+      github.event.sender.type && github.event.sender.type != 'Bot' &&
+      (!github.event.pull_request.draft || inputs['review-drafts']) &&
+      vars.TRUNKR_ENABLED != 'false'
+    runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: ${{ inputs.timeout-minutes > 0 && inputs.timeout-minutes <= 60 && inputs.timeout-minutes || 60 }}
+    continue-on-error: true
+    permissions:
+      contents: read
+      pull-requests: write
+      id-token: write
+    concurrency:
+      group: trunkr-pr-${{ github.repository }}-${{ github.event.pull_request.number }}
+      cancel-in-progress: true
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Validate review setup
+        id: settings
+        continue-on-error: true
+        env:
+          APP_ID_SET: ${{ inputs.app-client-id != '' }}
+          APP_KEY_SET: ${{ secrets.app-private-key != '' }}
+          RESOLVE_THREADS: ${{ inputs.resolve-threads }}
+          TS_ID_SET: ${{ inputs.ts-client-id != '' }}
+          TS_AUDIENCE_SET: ${{ inputs.ts-audience != '' }}
+        run: |
+          if [[ "$APP_ID_SET" != "$APP_KEY_SET" || ( "$RESOLVE_THREADS" == true && "$APP_ID_SET" != true ) ]]; then
+            echo '::warning::Supply an App client ID and private key together. Resolving threads requires an App.'
+            exit 1
+          fi
+          if [[ "$TS_ID_SET" != "$TS_AUDIENCE_SET" ]]; then
+            echo '::warning::Supply the Tailscale client ID and audience together.'
+            exit 1
+          fi
+          echo "TRUNKR_JOB_STARTED_AT=$(date +%s)" >> "$GITHUB_ENV"
+
+      - name: Allow user namespaces on the hosted runner
+        id: namespaces
+        if: steps.settings.outcome == 'success' && runner.environment == 'github-hosted'
+        continue-on-error: true
+        run: |
+          if [[ "$(sysctl -n kernel.apparmor_restrict_unprivileged_userns 2>/dev/null || echo 0)" != 0 ]]; then
+            sudo -n sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
+
+      - name: Check out the pull request head
+        id: checkout
+        if: steps.settings.outcome == 'success'
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Join the tailnet
+        id: tailnet
+        if: steps.checkout.outcome == 'success' && inputs.ts-client-id != '' && inputs.ts-audience != ''
+        continue-on-error: true
+        uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4.4.0
+        with:
+          oauth-client-id: ${{ inputs.ts-client-id }}
+          audience: ${{ inputs.ts-audience }}
+          tags: tag:trunkr-ci
+          use-cache: 'false'
+
+      - name: Mint a token for this repository
+        id: app
+        if: steps.settings.outcome == 'success' && inputs.app-client-id != ''
+        continue-on-error: true
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ inputs.app-client-id }}
+          private-key: ${{ secrets.app-private-key }}
+          permission-contents: ${{ inputs.resolve-threads && !inputs.dry-run && 'write' || 'read' }}
+          permission-pull-requests: ${{ inputs.dry-run && 'read' || 'write' }}
+
+      - name: Run trunkr
+        id: trunkr
+        if: steps.settings.outcome == 'success' && steps.app.outcome != 'failure'
+        continue-on-error: true
+        uses: dhruvkelawala/trunkr@v0.0.1 # zizmor: ignore[unpinned-uses] The self-reference uses the same immutable release tag.
+        with:
+          model-url: ${{ inputs.model-url }}
+          model: ${{ inputs.model }}
+          model-key: ${{ secrets.model-key }}
+          effort: ${{ inputs.effort }}
+          verify-effort: ${{ inputs.verify-effort }}
+          review-drafts: ${{ inputs.review-drafts }}
+          resolve-threads: ${{ inputs.resolve-threads }}
+          timeout-minutes: ${{ inputs.timeout-minutes }}
+          dry-run: ${{ inputs.dry-run }}
+          github-token: ${{ inputs.app-client-id == '' && github.token || steps.app.outputs.token }}
+          app-slug: ${{ steps.app.outputs.app-slug }}
+          setup-error: >-
+            ${{ steps.namespaces.outcome == 'failure' && 'the runner could not enable user namespaces' ||
+                steps.checkout.outcome == 'failure' && 'the pull request checkout failed' ||
+                steps.tailnet.outcome == 'failure' && 'the Tailscale join failed' || '' }}
+
+      - name: Report a review that could not start
+        if: >-
+          !cancelled() && (steps.settings.outcome == 'failure' || steps.app.outcome == 'failure' || steps.trunkr.outcome == 'failure')
+        run: |
+          echo '::warning::trunkr could not complete the PR review.'
+          echo '**Failed:** trunkr could not complete the PR review.' >> "$GITHUB_STEP_SUMMARY"
