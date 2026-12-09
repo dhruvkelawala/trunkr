@@ -99,7 +99,7 @@ export function severeGuardrail(
   const candidates = groupsOf(findings, [opus, neon]);
   const severe = { passed: true, protected: 0, missing: 0, movedToNote: 0 };
   for (const defect of reference) {
-    if (!defect.some(isSevereFix)) continue;
+    if (!defect.some(isSevereFix) || ![1, 2].every((run) => defect.some((finding) => finding.run === run))) continue;
     severe.protected++;
     const found = defect.flatMap(({ id }) =>
       candidates.get(JSON.stringify([verdict(opus, id).group, verdict(neon, id).group])) ?? [],

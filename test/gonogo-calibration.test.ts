@@ -55,18 +55,33 @@ test("Opus and Fable decide fix-tier precision while Opus and Neon confirm real 
   expect(score.neon.fixTier.precision).toBe(0);
 });
 
-test("a severe baseline defect fails retention when demoted to a note or missing", () => {
-  const baseline = [{ ...finding("baseline"), severity: "high" as const }, finding("other")];
-  const current = [finding("reworded", "note"), finding("new"), finding("another-new")];
+test("two findings from one baseline run do not protect a severe defect", () => {
+  const baseline = ["baseline", "duplicate"].map((id) => ({ ...finding(id), severity: "critical" as const }));
+  const session = calibrationSession("snapshot", baseline, "seed");
+  const judged = answers(session, [{ ids: ["baseline", "duplicate"], label: "real", worth: "yes" }]);
+  const both = { opus: judged, neon: judged };
+
+  expect(severeGuardrail([], confirmedDefects(baseline, both), both)).toEqual({
+    passed: true, protected: 0, missing: 0, movedToNote: 0,
+  });
+});
+
+for (const { outcome, current, missing, movedToNote } of [
+  { outcome: "missing", current: [], missing: 1, movedToNote: 0 },
+  { outcome: "moved to a note", current: [finding("reworded", "note")], missing: 0, movedToNote: 1 },
+]) test(`a severe defect found in both baseline runs fails retention when ${outcome}`, () => {
+  const baseline = [
+    { ...finding("first-run"), severity: "high" as const },
+    finding("second-run", "fix", 2),
+    { ...finding("one-off", "fix", 2), severity: "high" as const },
+  ];
   const session = calibrationSession("snapshot", [...baseline, ...current], "seed");
   const judged = answers(session, [
-    { ids: ["baseline", "reworded"], label: "real", worth: "yes" },
-    ...["other", "new", "another-new"].map((id) => ({ ids: [id], label: "real", worth: "yes" })),
+    { ids: ["first-run", "second-run", ...current.map(({ id }) => id)], label: "real", worth: "yes" },
+    { ids: ["one-off"], label: "real", worth: "yes" },
   ]);
   const both = { opus: judged, neon: judged };
   const reference = confirmedDefects(baseline, both);
 
-  expect(severeGuardrail(current, reference, both)).toEqual({ passed: false, protected: 1, missing: 0, movedToNote: 1 });
-  const withoutTheNote = current.filter(({ tier }) => tier === "fix");
-  expect(severeGuardrail(withoutTheNote, reference, both)).toEqual({ passed: false, protected: 1, missing: 1, movedToNote: 0 });
+  expect(severeGuardrail(current, reference, both)).toEqual({ passed: false, protected: 1, missing, movedToNote });
 });

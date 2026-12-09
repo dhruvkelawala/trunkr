@@ -145,6 +145,7 @@ async function baselineOf(path: string, dir: string, corpus: Corpus, decidingOnl
       reference.runNumbers.some((run) => run !== 1 && run !== 2)) {
     throw new CalibrationError("score the frozen baseline with the current calibration judges first");
   }
+  if (reference.runNumbers.length !== 2) throw new CalibrationError("severe retention requires two scored baseline runs");
   const expected = decidingOnly ? reference.rows.filter(({ range }) => range.partition === "deciding") : reference.rows;
   const rows = new Map(expected.map((row) => [row.range.id, row]));
   const hashes = codexHashes(corpus);

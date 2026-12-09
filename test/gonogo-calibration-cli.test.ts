@@ -71,9 +71,9 @@ test("score requires every frozen replay and includes failed runs in a private b
   });
 });
 
-test("score uses the frozen local range and held-out partition from a calibration manifest", async () => {
+for (const partition of ["tuning", "held-out"] as const) test(`score uses frozen local ranges and requires two baseline runs for ${partition} guardrails`, async () => {
   const home = await tempDir();
-  const dir = `${home}/held-out`;
+  const dir = `${home}/${partition}`;
   const out = `${dir}/runs/round/run1`;
   const base = "b".repeat(40);
   const head = "a".repeat(40);
@@ -81,27 +81,37 @@ test("score uses the frozen local range and held-out partition from a calibratio
   const manifest = JSON.stringify({
     version: 1, kind: "calibration-ranges",
     settings: { model: "review-model", effort: "high", verifyEffort: "high", url: "http://127.0.0.1:8317/v1" },
-    snapshots: [{ id: "round", repo: "example/review", head, base, partition: "held-out", source: `${home}/source.git` }],
+    snapshots: [{ id: "round", repo: "example/review", head, base, partition, source: `${home}/source.git` }],
   });
   await writeFile(`${dir}/manifest.json`, manifest);
   await writeFile(`${dir}/manifest.json.sha256`, sha256(manifest));
   await writeFile(`${out}/done.json`, JSON.stringify({ status: "complete", trunkr: "revision", inputs: { prompts: {}, source: "source", codex: "codex" } }));
-  const score = async (replayedBase: string, ...options: string[]) => {
+  const score = async (replayedBase: string, runs: 1 | 2 = 1, ...options: string[]) => {
     await writeFile(`${out}/out/report.json`, JSON.stringify({ status: "complete", head, base: replayedBase, findings: [] }));
-    const child = Bun.spawn([process.execPath, `${import.meta.dir}/../src/gonogo-calibration-cli.ts`, "score", dir, "--runs", "1", ...options], {
+    const child = Bun.spawn([process.execPath, `${import.meta.dir}/../src/gonogo-calibration-cli.ts`, "score", dir, "--runs", String(runs), ...options], {
       cwd: home, env: { HOME: home, PATH: process.env.PATH! }, stdin: "ignore", stdout: "pipe", stderr: "pipe",
     });
     const [exit, stderr] = await Promise.all([child.exited, new Response(child.stderr).text(), new Response(child.stdout).text()]);
     return { exit, stderr };
   };
   expect(await score(base)).toEqual({ exit: 0, stderr: "" });
-  expect(await Bun.file(`${dir}/report.json`).json()).toMatchObject({ partitions: { "held-out": { snapshots: 1 } } });
+  expect(await Bun.file(`${dir}/report.json`).json()).toMatchObject({ partitions: { [partition]: { snapshots: 1 } } });
   await writeFile(`${dir}/baseline.json`, await readFile(`${dir}/report.json`));
-  expect(await score(base, "--baseline", `${dir}/baseline.json`)).toEqual({ exit: 0, stderr: "" });
+  expect(await score(base, 1, "--baseline", `${dir}/baseline.json`)).toEqual({
+    exit: 1, stderr: "severe retention requires two scored baseline runs\n",
+  });
+
+  const second = `${dir}/runs/round/run2`;
+  await mkdir(`${second}/out`, { recursive: true });
+  await writeFile(`${second}/done.json`, await readFile(`${out}/done.json`));
+  await writeFile(`${second}/out/report.json`, await readFile(`${out}/out/report.json`));
+  expect(await score(base, 2)).toEqual({ exit: 0, stderr: "" });
+  await writeFile(`${dir}/baseline.json`, await readFile(`${dir}/report.json`));
+  expect(await score(base, 1, "--baseline", `${dir}/baseline.json`)).toEqual({ exit: 0, stderr: "" });
   expect(await Bun.file(`${dir}/report.json`).json()).toMatchObject({ guardrail: { caught: null, passed: null, severe: { passed: true } } });
   expect(await score("c".repeat(40))).toEqual({ exit: 1, stderr: "a replay report disagrees with its frozen range\n" });
   const mixed = JSON.parse(manifest);
-  mixed.snapshots.push({ ...mixed.snapshots[0], id: "tuning-round", partition: "tuning" });
+  mixed.snapshots.push({ ...mixed.snapshots[0], id: "other-round", partition: partition === "tuning" ? "held-out" : "tuning" });
   const mixedBody = JSON.stringify(mixed);
   await writeFile(`${dir}/manifest.json`, mixedBody);
   await writeFile(`${dir}/manifest.json.sha256`, sha256(mixedBody));
