@@ -364,7 +364,7 @@ trunkr is an open-source (Apache-2.0), advisory-only AI code reviewer. It treats
   - Council members checked Tailscale's documented wildcard claim matching. The live M2 federation check is still pending.
   - The tailnet policy grants the tag only the endpoint's port.
 - **Advisory always.** trunkr's check runs are never added to required branch-protection checks. The README says so.
-- **Self-reference.** A reusable workflow can't pin its own repo's action by its own commit. Each tag updates `review-pr` and `review-push` to call the composite action at that same tag, and a CI check confirms the two match. M2 uses pre-release tags (`v0.0.x`). GitHub's immutable releases are turned on, so a tag can't be moved under a caller.
+- **Self-reference.** A reusable workflow can't pin its own repo's action by its own commit. Each tag updates `review-pr` and `review-push` to call the composite action at that same tag, and a CI check confirms the two match. M2 uses pre-release tags (`v0.0.x`). Immutable releases are turned on for trunkr. This was checked on 2026-12-09: `gh api repos/dhruvkelawala/trunkr/immutable-releases` returned `enabled: true`. A published release's tag therefore can't be moved under a caller. The setting covers only releases published after it is on. The first `v0.0.1` was published before Dhruv turned it on, so it was deleted and republished at the same commit (`6d1210c`), and the release now shows `immutable: true`.
 
 ### Inputs and secrets (names use the TRUNKR_ prefix)
 - Inputs:
