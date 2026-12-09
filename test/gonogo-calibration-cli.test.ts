@@ -108,22 +108,45 @@ test("score uses the frozen local range and held-out partition from a calibratio
   expect(await score(base)).toEqual({ exit: 1, stderr: "score tuning and held-out ranges in separate manifests\n" });
 });
 
-test("judge can collect only Fable at medium effort", async () => {
+test("Fable waits for Opus, judges only Opus yes, and needs no session if Opus approves nothing", async () => {
   const home = await tempDir();
   const dir = `${home}/tuning`;
   const out = `${dir}/runs/round/run1`;
   const repo = await makeRepo();
   const head = (await repo.git("rev-parse", "HEAD")).trim();
+  const snapshot = { id: "round", repo: "example/review", head, partition: "tuning" as const, base: head };
+  const seed = crypto.randomUUID();
   await mkdir(`${out}/out`, { recursive: true });
   const manifest = JSON.stringify({
     version: 1, kind: "calibration-ranges",
     settings: { model: "review-model", effort: "high", verifyEffort: "high", url: "http://127.0.0.1:8317/v1" },
-    snapshots: [{ id: "round", repo: "example/review", head, base: head, partition: "tuning", source: repo.dir }],
+    snapshots: [{ ...snapshot, source: repo.dir }],
   });
   await writeFile(`${dir}/manifest.json`, manifest);
   await writeFile(`${dir}/manifest.json.sha256`, sha256(manifest));
   await writeFile(`${out}/done.json`, JSON.stringify({ status: "complete", trunkr: "revision", inputs: { prompts: {}, source: "source", codex: "codex" } }));
-  await writeFile(`${out}/out/report.json`, JSON.stringify({ status: "complete", head, base: head, findings: [finding()] }));
+  const report = { status: "complete", head, base: head, findings: [
+    finding({ title: "An approved synthetic finding" }), finding({ title: "A declined synthetic finding" }),
+  ] };
+  await writeFile(`${out}/out/report.json`, JSON.stringify(report));
+  await mkdir(`${dir}/judging`, { recursive: true });
+  await writeFile(`${dir}/judging/seed`, seed);
+  const session = calibrationSession(snapshot.id, runFindings(snapshot.id, 1, report).findings.map((item) => ({
+    ...item, tier: "fix" as const, severity: "high" as const,
+  })), seed);
+  const writeJudge = async (name: "opus" | "neon", approve: boolean) => {
+    const judge = name === "opus"
+      ? { model: "claude-opus-5-5", effort: "high", route: "Claude CLI over Anthropic Messages" }
+      : { model: "gemini-4-neon", effort: "high", route: "Gemini generateContent with thinkingLevel HIGH" };
+    const sessionSha256 = sha256(JSON.stringify({
+      version: 1, session, snapshot, judge, schema: calibrationSchema,
+      instructions: calibrationPrompt(session, { base: head, checkout: "", tools: "" }),
+    }));
+    const answer = { defects: session.findings.map(({ id, title }) => ({
+      findings: [id], label: "real", worth_fixing: approve && title.startsWith("An approved") ? "yes" : "no", reason: "",
+    })) };
+    await writeFile(`${dir}/judging/${name}-round.json`, JSON.stringify({ sessionSha256, answer }));
+  };
   const claude = `${home}/claude-bin/claude`;
   await mkdir(`${home}/claude-bin`, { recursive: true });
   await writeFile(claude, `#!/bin/sh
@@ -131,19 +154,45 @@ case "$*" in
   *"--model claude-fable-5-2 --effort medium"*) ;;
   *) exit 1 ;;
 esac
+prompt=$(cat)
+case "$prompt" in
+  *"A declined synthetic finding"*) exit 1 ;;
+  *"An approved synthetic finding"*) ;;
+  *) exit 1 ;;
+esac
 cat <<'ANSWER'
 {"modelUsage":{"claude-fable-5-2":{}},"structured_output":{"defects":[{"findings":["F1"],"label":"real","worth_fixing":"yes","reason":"Checked."}]}}
 ANSWER
 `, { mode: 0o700 });
-  const child = Bun.spawn([process.execPath, `${import.meta.dir}/../src/gonogo-calibration-cli.ts`, "judge", dir, "--runs", "1", "--judge", "fable"], {
-    cwd: home, env: { HOME: home, PATH: process.env.PATH!, TRUNKR_CLAUDE: claude, TRUNKR_MODEL_KEY: dummyKey }, stdin: "ignore", stdout: "pipe", stderr: "pipe",
+  const invoke = async (args: string[]) => {
+    const child = Bun.spawn([process.execPath, `${import.meta.dir}/../src/gonogo-calibration-cli.ts`, ...args], {
+      cwd: home, env: { HOME: home, PATH: process.env.PATH!, TRUNKR_CLAUDE: claude, TRUNKR_MODEL_KEY: dummyKey }, stdin: "ignore", stdout: "pipe", stderr: "pipe",
+    });
+    const [exit, stdout, stderr] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
+    return { exit, stdout, stderr };
+  };
+  const judge = () => invoke(["judge", dir, "--runs", "1", "--judge", "fable"]);
+  expect(await judge()).toMatchObject({ exit: 1, stderr: "a opus judgement is missing or stale for calibration; finish judging before scoring\n" });
+  expect(await Bun.file(`${dir}/judging/fable-round.json`).exists()).toBe(false);
+  await writeJudge("opus", true);
+  const result = await judge();
+  expect(result).toMatchObject({ exit: 0 });
+  expect(JSON.parse(result.stdout)).toMatchObject({ judging: { fable: { required: 1, completed: 1 } } });
+  const fable = `${dir}/judging/fable-round.json`;
+  const saved = await readFile(fable);
+  await writeJudge("opus", false);
+  await writeJudge("neon", true);
+  const score = await invoke(["score", dir, "--runs", "1"]);
+  expect(score).toMatchObject({ exit: 0 });
+  const scored = JSON.parse(score.stdout);
+  expect(scored).toMatchObject({
+    snapshots: { included: 1, excluded: 0 }, judging: { fable: { required: 0, failed: 0 } },
+    baselineOnlyMetrics: ["score.fable.fixTier", "score.opusFableAgreement"],
+    score: { both: { fixTier: { findings: 2, worthFixing: 0 } } },
   });
-  const [exit, stdout, stderr] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
-  expect({ exit, stderr }).toMatchObject({ exit: 0 });
-  expect(JSON.parse(stdout)).toMatchObject({ judging: { fable: { required: 1, completed: 1 } } });
-  expect(await Bun.file(`${dir}/judging/fable-round.json`).exists()).toBe(true);
-  expect(await Bun.file(`${dir}/judging/opus-round.json`).exists()).toBe(false);
-  expect(await Bun.file(`${dir}/judging/neon-round.json`).exists()).toBe(false);
+  expect(Object.hasOwn(scored.score, "fable")).toBe(false);
+  expect(Object.hasOwn(scored.score, "opusFableAgreement")).toBe(false);
+  expect(await readFile(fable)).toEqual(saved);
 });
 
 test("calibration excludes a snapshot from every score when Neon exhausts retries and keeps the Opus side check", async () => {
@@ -207,7 +256,7 @@ test("calibration excludes a snapshot from every score when Neon exhausts retrie
   expect(await command("score")).toEqual({ exit: 0, stderr: "" });
   expect(await Bun.file(`${dir}/report.json`).json()).toMatchObject({
     excludedSnapshots: { neon: [{ snapshot: "round", reason: "finalization-exhausted", stage: "calibration" }] },
-    score: { both: { fixTier: { findings: 0 } }, opus: { fixTier: { findings: 0 } }, fable: { fixTier: { findings: 0 } } },
+    score: { both: { fixTier: { findings: 0 } }, opus: { fixTier: { findings: 0 } } },
     opusSideCheck: { snapshots: 1, score: { fixTier: { findings: 1, worthFixing: 1, precision: 1 } } },
   });
   const fable = `${dir}/judging/fable-round.json`;
@@ -264,7 +313,7 @@ test("a deciding trial reapportions both baseline guardrails and precision after
       const snapshot = { id, repo, head, partition, base };
       const save = async (stage: Stage, judge: keyof typeof models) => {
         const caught = stage === "caught";
-        const session = caught ? caughtSession(original, own, seed) : calibrationSession(id, [...own, ...references], seed);
+        const session = caught ? caughtSession(original, own, seed) : calibrationSession(id, judge === "fable" ? own : [...own, ...references], seed);
         const schema = caught ? labelSchema : calibrationSchema;
         const prompt = caught ? labelPrompt : calibrationPrompt;
         const sessionSha256 = sha256(JSON.stringify({
@@ -309,7 +358,7 @@ test("a deciding trial reapportions both baseline guardrails and precision after
 });
 
 for (const scenario of [
-  { checkoutUnavailable: true, snapshots: 4, opus: { completed: 0, failed: 2 }, neon: { completed: 0, failed: 2, failureReasons: { "checkout-unavailable": 2 } } },
+  { checkoutUnavailable: true, snapshots: 4, opus: { completed: 0, failed: 3 }, neon: { completed: 0, failed: 2, failureReasons: { "checkout-unavailable": 2 } } },
   { checkoutUnavailable: false, snapshots: 6, opus: { failed: 0 }, neon: { completed: 0, failed: 5, attempts: 0, failureReasons: { "checkout-unavailable": 5 } } },
 ]) test(scenario.checkoutUnavailable ? "calibration stops after five judgement failures across judges" : "calibration stops after five failures on one judge route", async () => {
   const home = await tempDir();

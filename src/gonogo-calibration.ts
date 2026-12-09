@@ -111,18 +111,20 @@ export function severeGuardrail(
   return severe;
 }
 
-export function precisionOf(findings: CalibrationFinding[], judges: Assessments[]) {
+export function precisionOf(findings: CalibrationFinding[], first: Assessments, ...confirming: Assessments[]) {
   const fix = findings.filter(({ tier }) => tier === "fix");
-  const worthFixing = fix.filter(({ id }) => judges.every((judge) => verdict(judge, id).worthFixing === "yes")).length;
+  const worthFixing = fix.filter(({ id }) =>
+    verdict(first, id).worthFixing === "yes" && confirming.every((judge) => verdict(judge, id).worthFixing === "yes"),
+  ).length;
   return { findings: fix.length, worthFixing, precision: fix.length ? worthFixing / fix.length : null };
 }
 
-export function calibrationMetrics(findings: CalibrationFinding[], runs: number[], judges: Assessments[]) {
+export function calibrationMetrics(findings: CalibrationFinding[], runs: number[], judges: [Assessments, ...Assessments[]]) {
   const notes = findings.filter(({ tier }) => tier === "note");
   const groups = [...groupsOf(findings, judges).values()];
   const perRun = runs.map((run) => groups.filter((group) => group.some((finding) => finding.run === run)).length);
   return {
-    fixTier: precisionOf(findings, judges),
+    fixTier: precisionOf(findings, ...judges),
     noteTier: { findings: notes.length, real: notes.filter(({ id }) => judges.every((judge) => verdict(judge, id).label === "real")).length },
     confirmedDefects: { perRun, mean: mean(perRun) },
     confirmedSevereDefects: groups.filter((group) => group.some(({ severity }) => severity === "high" || severity === "critical")).length,
@@ -154,11 +156,9 @@ function agreementOf(findings: CalibrationFinding[], first: Assessments, second:
 
 export function calibrationScore(findings: CalibrationFinding[], runs: number[], { opus, neon, fable }: CalibrationJudgements) {
   return {
-    both: { ...calibrationMetrics(findings, runs, [opus, neon]), fixTier: precisionOf(findings, [opus, fable]) },
+    both: { ...calibrationMetrics(findings, runs, [opus, neon]), fixTier: precisionOf(findings, opus, fable) },
     opus: calibrationMetrics(findings, runs, [opus]),
     neon: calibrationMetrics(findings, runs, [neon]),
-    fable: calibrationMetrics(findings, runs, [fable]),
     agreement: agreementOf(findings, opus, neon),
-    opusFableAgreement: agreementOf(findings, opus, fable),
   };
 }

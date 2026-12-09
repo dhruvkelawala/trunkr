@@ -3,7 +3,7 @@ import { dirname } from "node:path";
 import { labelPrompt, labelSchema } from "./gonogo-bakeoff.ts";
 import {
   calibrationMetrics, calibrationPrompt, calibrationSchema, calibrationScore, calibrationSession, confirmedDefects, isSevereFix, precisionOf, severeGuardrail, readCalibration,
-  type CalibrationFinding,
+  type Assessments, type CalibrationFinding,
 } from "./gonogo-calibration.ts";
 import { CalibrationError, json, judgingDirectory, loadCalibration, privateDirectory, writeCalibrationJson } from "./gonogo-calibration-data.ts";
 import { caughtGuardrail, caughtSession, caughtTotals, gateCaught, readCaught, type GateCaught } from "./gonogo-calibration-gate.ts";
@@ -124,12 +124,15 @@ async function baselineOf(path: string, dir: string, corpus: Corpus, decidingOnl
   return { file, runNumbers: reference.runNumbers, defects, rows };
 }
 
-function sessionsOf(corpus: Corpus, seed: string, comparison: CalibrationFinding[]) {
-  const findings = [...corpus.findings, ...comparison];
+function sessionsOf(corpus: Corpus, seed: string, findings: CalibrationFinding[]) {
   return corpus.snapshots.flatMap((snapshot) => {
     const here = findings.filter((finding) => finding.snapshot === snapshot.id);
     return here.length ? [{ snapshot, session: calibrationSession(snapshot.id, here, seed) }] : [];
   });
+}
+
+function fableSessions(corpus: Corpus, seed: string, opus: Assessments) {
+  return sessionsOf(corpus, seed, corpus.findings.filter(({ id }) => opus[id]?.worthFixing === "yes"));
 }
 
 type SessionEntry = { snapshot: Corpus["snapshots"][number]; session: Session };
@@ -291,7 +294,7 @@ async function judgeAll(dir: string, sessions: SessionEntry[], jobs: number, nam
             }
           }
           if (!stop.signal.aborted) {
-            process.stderr.write(`\r${++processed}/${sessions.length} snapshots processed`);
+            process.stderr.write(`\r${names.join("+")} ${++processed}/${sessions.length} snapshots processed`);
           }
         } catch (error) {
           failure ??= error;
@@ -310,8 +313,11 @@ async function judgeAll(dir: string, sessions: SessionEntry[], jobs: number, nam
   const progress = { snapshotsProcessed: processed, probableOutage, judging: Object.fromEntries(names.map((name) => [name, judging[name]])) };
   const progressFile = names.length === 1 ? `progress-${names[0]}.json` : "progress.json";
   await writeCalibrationJson(`${dir}/${progressFile}`, progress);
-  print(progress);
-  if (failure) throw failure;
+  if (failure) {
+    print(progress);
+    throw failure;
+  }
+  return progress;
 }
 
 async function judgeSnapshot(judge: Judge, name: JudgeName, entry: SessionEntry, checkout: string, dir: string, stop: AbortSignal, stage: Stage) {
@@ -369,6 +375,33 @@ const print = (value: unknown) => process.stdout.write(`${JSON.stringify(value, 
 type Baseline = Awaited<ReturnType<typeof baselineOf>> | null;
 type Collection = Awaited<ReturnType<typeof collectJudgements>>;
 
+async function judgeCalibration(
+  path: string, corpus: Corpus, seed: string, sessions: SessionEntry[], jobs: number, names: JudgeName[],
+) {
+  const first = names.filter((name) => name !== "fable");
+  const ordinary = first.length ? await judgeAll(path, sessions, jobs, first, "calibration") : null;
+  if (!names.includes("fable")) {
+    print(ordinary);
+    return;
+  }
+  const opus = await collectJudgements(path, sessions, ["opus"], "calibration");
+  requireJudged(opus.judging, ["opus"], "calibration");
+  const fable = await judgeAll(path, fableSessions(corpus, seed, opus.judgements.opus), jobs, ["fable"], "calibration");
+  const progress = ordinary ? { ...ordinary, judging: { ...ordinary.judging, ...fable.judging } } : fable;
+  if (ordinary) await writeCalibrationJson(`${path}/progress.json`, progress);
+  print(progress);
+}
+
+async function collectCalibration(path: string, corpus: Corpus, seed: string, sessions: SessionEntry[]) {
+  const primary = await collectJudgements(path, sessions, caughtJudgeNames, "calibration");
+  const fable = await collectJudgements(path, fableSessions(corpus, seed, primary.judgements.opus), ["fable"], "calibration");
+  return {
+    judgements: { ...primary.judgements, fable: fable.judgements.fable },
+    judging: { ...primary.judging, fable: fable.judging.fable },
+    failures: [...primary.failures, ...fable.failures],
+  };
+}
+
 function baselineExclusions(baseline: Baseline) {
   return [...(baseline?.rows ?? [])].filter(([, row]) => !row.included).map(([id]) => id);
 }
@@ -425,7 +458,7 @@ async function scoreAll(dir: string, corpus: Corpus, ordinary: Collection, basel
     const id = snapshot.id;
     return {
       range: rangeOf(snapshot), codexSha256: hashes.get(id) ?? null, included: included.has(id),
-      fixTier: precisionOf(findings.filter((finding) => finding.snapshot === id), [judgements.opus, judgements.fable]),
+      fixTier: precisionOf(findings.filter((finding) => finding.snapshot === id), judgements.opus, judgements.fable),
       caught: bySnapshot.get(id) ?? null,
     };
   });
@@ -437,6 +470,7 @@ async function scoreAll(dir: string, corpus: Corpus, ordinary: Collection, basel
   const summary = {
     replays, judges, judging, caughtJudging: { opus: gate.judging.opus, neon: gate.judging.neon },
     rules: { fixTierPrecision: ["opus", "fable"], reality: caughtJudgeNames },
+    baselineOnlyMetrics: ["score.fable.fixTier", "score.opusFableAgreement"],
     snapshots: { included: included.size, excluded: excluded.size },
     score, caught, guardrail: comparison, partitions, opusSideCheck,
   };
@@ -453,16 +487,16 @@ async function main() {
   const corpus = await loadCalibration(dir, args.repetitions, args.decidingOnly);
   const baseline = args.baseline ? await baselineOf(args.baseline, dir, corpus, args.decidingOnly) : null;
   const { path, seed } = await judgingDirectory(dir);
-  const sessions = sessionsOf(corpus, seed, baseline?.defects.flat() ?? []);
+  const sessions = sessionsOf(corpus, seed, [...corpus.findings, ...(baseline?.defects.flat() ?? [])]);
   if (args.command === "judge" && args.stage === "calibration") {
-    await judgeAll(path, sessions, args.jobs, args.names, args.stage);
+    await judgeCalibration(path, corpus, seed, sessions, args.jobs, args.names);
     return;
   }
-  const ordinary = await collectJudgements(path, sessions, judgeNames, "calibration");
+  const ordinary = await collectCalibration(path, corpus, seed, sessions);
   if (args.command === "judge") {
     const gate = await judgingDirectory(dir, "caught");
     const excluded = new Set([...baselineExclusions(baseline), ...ordinary.failures.map(({ snapshot }) => snapshot)]);
-    await judgeAll(gate.path, caughtSessions(corpus, gate.seed, excluded), args.jobs, args.names, "caught");
+    print(await judgeAll(gate.path, caughtSessions(corpus, gate.seed, excluded), args.jobs, args.names, "caught"));
   } else await scoreAll(dir, corpus, ordinary, baseline);
 }
 
