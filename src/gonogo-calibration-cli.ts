@@ -54,6 +54,11 @@ function options(args: string[]) {
     process.stdout.write(usage);
     process.exit(0);
   }
+  if (command === "advance") {
+    const [flag, best] = rest;
+    if (!directory || rest.length !== 2 || flag !== "--best" || !best?.startsWith("/")) throw new CalibrationError(usage);
+    return { command, directory, best } as const;
+  }
   if ((command !== "judge" && command !== "score") || !directory) throw new CalibrationError(usage);
   let jobs = 3;
   let repetitions: 1 | 2 = 2;
@@ -75,17 +80,58 @@ function options(args: string[]) {
     else if (flag === "--jobs" && command === "judge" && /^[1-9][0-9]*$/.test(value) && Number.isSafeInteger(Number(value))) jobs = Number(value);
     else throw new CalibrationError(usage);
   }
-  if (stage === "caught" && judge === "fable") throw new CalibrationError("caught is judged by Opus and Neon");
-  const names = judge ? [judge] : stage === "caught" ? caughtJudgeNames : judgeNames;
-  return { command, directory, baseline, repetitions, jobs, names, stage, decidingOnly };
+  const caught = stage === "caught";
+  if (caught && judge === "fable") throw new CalibrationError("caught is judged by Opus and Neon");
+  const names = judge ? [judge] : caught ? caughtJudgeNames : judgeNames;
+  return { command, directory, baseline, repetitions, jobs, names, stage, decidingOnly } as const;
 }
 
 const usage = "usage: bun src/gonogo-calibration-cli.ts judge <dir> [--stage caught] [--judge opus|neon|fable] [--baseline <report.json>] [--cohort deciding] [--runs 1|2] [--jobs <n>]\n" +
-  "       bun src/gonogo-calibration-cli.ts score <dir> [--baseline <report.json>] [--cohort deciding] [--runs 1|2]\n";
+  "       bun src/gonogo-calibration-cli.ts score <dir> [--baseline <report.json>] [--cohort deciding] [--runs 1|2]\n" +
+  "       bun src/gonogo-calibration-cli.ts advance <tuning-dir> --best <report.json>\n";
 
 const rangeOf = ({ id, repo, head, base, partition }: Range) => ({ id, repo, head, base, partition });
 function codexHashes(corpus: Corpus) {
   return new Map(corpus.gate.map(({ id, codex }) => [id, sha256(JSON.stringify(codex?.findings ?? []))]));
+}
+
+function pooledPrecision(rows: ReferenceRow[]) {
+  const findings = rows.reduce((sum, row) => sum + row.fixTier.findings, 0);
+  const worthFixing = rows.reduce((sum, row) => sum + row.fixTier.worthFixing, 0);
+  return { findings, worthFixing, precision: findings ? worthFixing / findings : null };
+}
+
+async function tuningRows(path: string) {
+  const file = await realpath(path).catch(() => { throw new CalibrationError("finish scoring tuning before comparing attempts"); });
+  await privateDirectory(dirname(file));
+  const { reference } = await json<{ reference?: Reference }>(file);
+  if (reference?.version !== 2 || !Array.isArray(reference.rows) || !reference.rows.length || reference.rows.some((row) =>
+    row?.range?.partition !== "tuning" || typeof row.range.id !== "string" || typeof row.included !== "boolean" ||
+    !Number.isSafeInteger(row.fixTier?.findings) || row.fixTier.findings < 0 ||
+    !Number.isSafeInteger(row.fixTier?.worthFixing) || row.fixTier.worthFixing < 0 || row.fixTier.worthFixing > row.fixTier.findings)) {
+    throw new CalibrationError("advance needs two scored tuning reports");
+  }
+  const rows = new Map(reference.rows.map((row) => [row.range.id, row]));
+  if (rows.size !== reference.rows.length) throw new CalibrationError("a tuning report repeats a snapshot");
+  return { file, rows };
+}
+
+async function advance(dir: string, best: string) {
+  const [previousReport, trialReport] = await Promise.all([tuningRows(best), tuningRows(`${dir}/report.json`)]);
+  if (previousReport.file === trialReport.file) throw new CalibrationError("use a separate best kept tuning report");
+  const { rows: previous } = previousReport;
+  const { rows: trial } = trialReport;
+  if (previous.size !== trial.size || [...previous].some(([id, row]) => {
+    const candidate = trial.get(id);
+    return !candidate || JSON.stringify(rangeOf(row.range)) !== JSON.stringify(rangeOf(candidate.range));
+  })) throw new CalibrationError("the tuning reports describe different frozen snapshot ranges");
+  const shared = [...trial].filter(([id, row]) => row.included && previous.get(id)?.included);
+  if (!shared.length) throw new CalibrationError("no shared eligible tuning snapshots; the attempt cannot be compared");
+  const before = pooledPrecision(shared.map(([id]) => previous.get(id)!));
+  const after = pooledPrecision(shared.map(([, row]) => row));
+  const gained = before.findings > 0 && after.findings > 0 &&
+    BigInt(after.worthFixing) * BigInt(before.findings) > BigInt(before.worthFixing) * BigInt(after.findings);
+  return { comparedSnapshots: shared.length, before, after, next: gained ? "deciding" : "stop" };
 }
 
 async function baselineOf(path: string, dir: string, corpus: Corpus, decidingOnly: boolean) {
@@ -413,11 +459,9 @@ function compareBaseline(
   const rows = [...baseline.rows].filter(([id]) => included.has(id)).map(([, row]) => row);
   const severe = severeGuardrail(findings, baseline.defects.filter((defect) => included.has(defect[0]!.snapshot)), judgements);
   const caught = current ? caughtGuardrail(current, caughtTotals(rows.flatMap(({ caught }) => caught ? [caught] : []), baseline.runNumbers)) : null;
-  const total = rows.reduce((count, row) => count + row.fixTier.findings, 0);
-  const worthFixing = rows.reduce((count, row) => count + row.fixTier.worthFixing, 0);
   return {
     severe, caught, passed: caught ? severe.passed && caught.passed : null,
-    baselineFixTier: { findings: total, worthFixing, precision: total ? worthFixing / total : null },
+    baselineFixTier: pooledPrecision(rows),
   };
 }
 
@@ -484,6 +528,10 @@ async function main() {
   process.umask(0o077);
   const args = options(process.argv.slice(2));
   const dir = await privateDirectory(args.directory);
+  if (args.command === "advance") {
+    print(await advance(dir, args.best));
+    return;
+  }
   const corpus = await loadCalibration(dir, args.repetitions, args.decidingOnly);
   const baseline = args.baseline ? await baselineOf(args.baseline, dir, corpus, args.decidingOnly) : null;
   const { path, seed } = await judgingDirectory(dir);

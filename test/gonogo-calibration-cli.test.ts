@@ -357,6 +357,44 @@ test("a deciding trial reapportions both baseline guardrails and precision after
   });
 });
 
+test("advance skips deciding on a tuning tie and continues only on a gain over the shared snapshots", async () => {
+  const home = await tempDir();
+  const current = `${home}/current`;
+  const best = `${home}/best`;
+  await mkdir(current, { recursive: true });
+  await mkdir(best, { recursive: true });
+  const row = (id: string, included: boolean, findings: number, worthFixing: number) => ({
+    range: { id, repo: "example/review", head: "a".repeat(40), base: "b".repeat(40), partition: "tuning" },
+    included, fixTier: { findings, worthFixing },
+  });
+  const report = (rows: ReturnType<typeof row>[]) => JSON.stringify({ reference: { version: 2, rows } });
+  await writeFile(`${best}/report.json`, report([row("shared", true, 2, 1), row("old-excluded", false, 0, 0), row("new-excluded", true, 1, 0)]));
+  const advance = async (bestFile = `${best}/report.json`) => {
+    const child = Bun.spawn([process.execPath, `${import.meta.dir}/../src/gonogo-calibration-cli.ts`, "advance", current, "--best", bestFile], {
+      cwd: home, env: { HOME: home, PATH: process.env.PATH! }, stdin: "ignore", stdout: "pipe", stderr: "pipe",
+    });
+    const [exit, stdout, stderr] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
+    return { exit, stdout, stderr };
+  };
+  const tryAdvance = async (worthFixing: number) => {
+    await writeFile(`${current}/report.json`, report([
+      row("shared", true, 2, worthFixing), row("old-excluded", true, 1, 1), row("new-excluded", false, 0, 0),
+    ]));
+    const { exit, stdout, stderr } = await advance();
+    expect({ exit, stderr }).toEqual({ exit: 0, stderr: "" });
+    return JSON.parse(stdout);
+  };
+  expect(await tryAdvance(1)).toMatchObject({ comparedSnapshots: 1, next: "stop", before: { precision: 0.5 }, after: { precision: 0.5 } });
+  expect(await tryAdvance(2)).toMatchObject({ comparedSnapshots: 1, next: "deciding", before: { precision: 0.5 }, after: { precision: 1 } });
+  expect(await advance(`${current}/report.json`)).toMatchObject({ exit: 1, stderr: "use a separate best kept tuning report\n" });
+  await writeFile(`${current}/report.json`, report([
+    row("shared", false, 0, 0), row("old-excluded", true, 1, 1), row("new-excluded", false, 0, 0),
+  ]));
+  expect(await advance()).toMatchObject({ exit: 1, stderr: "no shared eligible tuning snapshots; the attempt cannot be compared\n" });
+  await writeFile(`${current}/report.json`, report([row("different", true, 1, 1), row("old-excluded", true, 1, 1), row("new-excluded", true, 1, 1)]));
+  expect(await advance()).toMatchObject({ exit: 1, stderr: "the tuning reports describe different frozen snapshot ranges\n" });
+});
+
 for (const scenario of [
   { checkoutUnavailable: true, snapshots: 4, opus: { completed: 0, failed: 3 }, neon: { completed: 0, failed: 2, failureReasons: { "checkout-unavailable": 2 } } },
   { checkoutUnavailable: false, snapshots: 6, opus: { failed: 0 }, neon: { completed: 0, failed: 5, attempts: 0, failureReasons: { "checkout-unavailable": 5 } } },
