@@ -12,6 +12,7 @@ type WorthFixing = typeof choices[number];
 type Assessment = { group: string; label: Label; worthFixing: WorthFixing };
 export type Assessments = Record<string, Assessment>;
 type RealityJudgements = { opus: Assessments; neon: Assessments };
+export type ScoringProtocol = "screen" | "confirm";
 export type CalibrationJudgements = RealityJudgements & { fable: Assessments };
 
 export function calibrationSession(snapshot: string, findings: CalibrationFinding[], seed: string): LabelSession {
@@ -154,9 +155,14 @@ function agreementOf(findings: CalibrationFinding[], first: Assessments, second:
   return agreement;
 }
 
-export function calibrationScore(findings: CalibrationFinding[], runs: number[], { opus, neon, fable }: CalibrationJudgements) {
+export function fixPrecision(findings: CalibrationFinding[], { opus, fable }: CalibrationJudgements, protocol: ScoringProtocol) {
+  return protocol === "screen" ? precisionOf(findings, opus) : precisionOf(findings, opus, fable);
+}
+
+export function calibrationScore(findings: CalibrationFinding[], runs: number[], jury: CalibrationJudgements, protocol: ScoringProtocol) {
+  const { opus, neon } = jury;
   return {
-    both: { ...calibrationMetrics(findings, runs, [opus, neon]), fixTier: precisionOf(findings, opus, fable) },
+    both: { ...calibrationMetrics(findings, runs, [opus, neon]), fixTier: fixPrecision(findings, jury, protocol) },
     opus: calibrationMetrics(findings, runs, [opus]),
     neon: calibrationMetrics(findings, runs, [neon]),
     agreement: agreementOf(findings, opus, neon),

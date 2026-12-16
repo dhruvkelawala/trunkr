@@ -28,7 +28,7 @@ test("precision uses each fix finding, while caught counts distinct real defects
   ];
   const opus = answers(session, groups);
   const neon = answers(session, [groups[0]!, { ...groups[1]!, label: "unsure", worth: "not-applicable" }]);
-  const score = calibrationScore(findings, [1, 2], { opus, neon, fable: opus });
+  const score = calibrationScore(findings, [1, 2], { opus, neon, fable: opus }, "confirm");
 
   expect(score.both.fixTier).toEqual({ findings: 3, worthFixing: 3, precision: 1 });
   expect(score.both.noteTier).toEqual({ findings: 1, real: 0 });
@@ -47,7 +47,11 @@ test("Opus and Fable decide fix-tier precision while Opus and Neon confirm real 
   const neon = answers(session, [label("first", "no"), label("second", "no"), label("note", "later")]);
   const fable = answers(session, [label("first", "yes"), label("second", "later"), { ids: ["note"], label: "unsure", worth: "not-applicable" }]);
   const jury = { opus, neon, fable };
-  const score = calibrationScore(findings, [1], jury);
+  const screen = calibrationScore(findings, [1], { opus, neon, fable: {} }, "screen");
+  expect(screen.both.fixTier).toEqual({ findings: 2, worthFixing: 2, precision: 1 });
+  const score = calibrationScore(findings, [1], jury, "confirm");
+  expect(screen.both.confirmedDefects).toEqual(score.both.confirmedDefects);
+  expect(() => calibrationScore(findings, [1], { opus, neon, fable: {} }, "confirm")).toThrow("no judgement");
   expect(score.both.fixTier).toEqual({ findings: 2, worthFixing: 1, precision: 0.5 });
   expect(score.both.noteTier).toEqual({ findings: 1, real: 1 });
   expect(score.both.confirmedDefects.perRun).toEqual([3]);

@@ -42,13 +42,13 @@ export async function privateDirectory(path: string) {
   return dir;
 }
 
-export async function judgingDirectory(dir: string, stage: "calibration" | "caught" = "calibration") {
+export async function judgingDirectory(dir: string, stage: "calibration" | "caught" = "calibration", readOnly = false) {
   const path = `${dir}/judging${stage === "caught" ? "/caught" : ""}`;
-  await mkdir(path, { recursive: true });
+  if (!readOnly) await mkdir(path, { recursive: true });
   const info = await lstat(path);
   if (!info.isDirectory() || await privateDirectory(path) !== path) throw new CalibrationError("the judging directory must be a local directory");
   const seedPath = `${path}/seed`;
-  if (!await exists(seedPath)) {
+  if (!readOnly && !await exists(seedPath)) {
     await writeFile(seedPath, crypto.randomUUID(), { flag: "wx" }).catch(async (error: unknown) => {
       if (!await exists(seedPath)) throw error;
     });
@@ -86,6 +86,9 @@ function calibrationManifest(body: string, decidingOnly: boolean): {
   if (new Set(raw.snapshots.map(({ partition }) => partition)).size > 1) {
     throw new CalibrationError("score tuning and held-out ranges in separate manifests");
   }
+  if (raw.snapshots.some(({ partition }) => partition === "held-out")) {
+    throw new CalibrationError("held-out ranges stay sealed during initial calibration");
+  }
   return { snapshots: raw.snapshots, settings: raw.settings, gate: [] };
 }
 
@@ -100,6 +103,8 @@ export async function loadCalibration(dir: string, repetitions: 1 | 2, decidingO
   const findings: CalibrationFinding[] = [];
   const runNumbers = repetitions === 1 ? [1] as const : [1, 2] as const;
   const finished: CompletedReplay[] = [];
+  const replayHashes: string[] = [];
+  const completedSnapshots = new Set<string>();
   const ids = new Set<string>();
   let failed = 0;
   const nothingToReview: { snapshot: string; run: number }[] = [];
@@ -118,6 +123,8 @@ export async function loadCalibration(dir: string, repetitions: 1 | 2, decidingO
       finished.push(done);
       const reportPath = `${path}/out/report.json`;
       const report = await exists(reportPath) ? await json<ReplayReport>(reportPath) : null;
+      replayHashes.push(sha256(JSON.stringify([snapshot.id, run, done, report])));
+      if (report?.status === "complete") completedSnapshots.add(snapshot.id);
       if ((report?.status ?? "failed") !== done.status) throw new CalibrationError("a replay report disagrees with its completion record");
       if (report?.status === "complete" && ((report.head && report.head !== snapshot.head) ||
           (snapshot.source && (report.base !== snapshot.base || report.head !== snapshot.head)))) {
@@ -155,7 +162,7 @@ export async function loadCalibration(dir: string, repetitions: 1 | 2, decidingO
     id, repo, head, partition, ...(source ? { base } : {}),
   }))));
   return {
-    manifestSha256, corpusSha256, snapshots, findings, gate: manifest.gate, runNumbers: [...runNumbers], nothingToReview,
+    manifestSha256, corpusSha256, replayHashes, completedSnapshots, snapshots, findings, gate: manifest.gate, runNumbers: [...runNumbers], nothingToReview,
     replays: { runs: finished.length, failed, nothingToReview: nothingToReview.length, baseDisagreements, trunkr: commits[0], inputs: finished[0]!.inputs, settings: manifest.settings },
   };
 }

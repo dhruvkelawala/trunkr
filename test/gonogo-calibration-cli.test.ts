@@ -1,12 +1,12 @@
 import { expect, test } from "bun:test";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, readdir, writeFile } from "node:fs/promises";
 import { labelPrompt, labelSchema } from "../src/gonogo-bakeoff.ts";
 import { caughtSession } from "../src/gonogo-calibration-gate.ts";
 import { calibrationPrompt, calibrationSchema, calibrationSession } from "../src/gonogo-calibration.ts";
 import type { GateSnapshot } from "../src/gonogo-corpus.ts";
 import { runFindings } from "../src/gonogo-runs.ts";
 import { sha256 } from "../src/selector-gate.ts";
-import { dummyKey, finding, makeRepo, tempDir } from "./support.ts";
+import { dummyKey, finding, makeRepo, run, subprocessTimeout, tempDir } from "./support.ts";
 
 test("score requires every frozen replay and includes failed runs in a private baseline report", async () => {
   const home = await tempDir();
@@ -43,11 +43,14 @@ test("score requires every frozen replay and includes failed runs in a private b
   await mkdir(second, { recursive: true });
   await writeFile(`${second}/done.json`, JSON.stringify({ ...done, status: "failed" }));
 
+  await writeFile(`${dir}/report.json`, "historical");
   const finished = await score();
+  expect(await Bun.file(`${dir}/report.json`).text()).toBe("historical");
   expect(finished.exit).toBe(0);
   expect(finished.stdout).not.toContain("Private synthetic title");
-  const report = await Bun.file(`${dir}/report.json`).json();
+  const report = await Bun.file(`${dir}/report-screen.json`).json();
   expect(report).toMatchObject({
+    protocol: "screen", rules: { fixTierPrecision: ["opus"], reality: ["opus", "neon"] },
     replays: { runs: 2, failed: 1 },
     judging: {
       opus: { required: 0, completed: 0, completionRate: null, attempts: 0 },
@@ -62,16 +65,17 @@ test("score requires every frozen replay and includes failed runs in a private b
   for (const path of ["manifest.json", "manifest.json.sha256", "runs/snapshot/run1/done.json", "runs/snapshot/run1/out/report.json"]) {
     await writeFile(`${trial}/${path}`, await readFile(`${dir}/${path}`));
   }
-  const compared = await score(trial, "--runs", "1", "--baseline", `${dir}/report.json`);
+  expect((await score(trial, "--protocol", "confirm", "--runs", "1", "--baseline", `${dir}/report-screen.json`)).stderr).toContain("protocol");
+  const compared = await score(trial, "--runs", "1", "--baseline", `${dir}/report-screen.json`);
   expect(compared.exit).toBe(0);
-  const comparison = await Bun.file(`${trial}/report.json`).json();
+  const comparison = await Bun.file(`${trial}/report-screen.json`).json();
   expect(comparison).toMatchObject({
     replays: { runs: 1, failed: 0 },
     guardrail: { passed: true, caught: { baseline: { perRun: [0, 0], mean: 0 }, current: { perRun: [0], mean: 0 } } },
   });
 });
 
-for (const partition of ["tuning", "held-out"] as const) test(`score uses frozen local ranges and requires two baseline runs for ${partition} guardrails`, async () => {
+for (const partition of ["tuning", "held-out"] as const) test(partition === "held-out" ? "held-out ranges stay sealed" : "tuning guardrails require two frozen baseline runs", async () => {
   const home = await tempDir();
   const dir = `${home}/${partition}`;
   const out = `${dir}/runs/round/run1`;
@@ -94,24 +98,34 @@ for (const partition of ["tuning", "held-out"] as const) test(`score uses frozen
     const [exit, stderr] = await Promise.all([child.exited, new Response(child.stderr).text(), new Response(child.stdout).text()]);
     return { exit, stderr };
   };
+  if (partition === "held-out") {
+    for (const protocol of ["screen", "confirm"]) {
+      expect((await score(base, 1, "--protocol", protocol)).stderr).toContain("sealed");
+    }
+    expect(await readdir(dir)).not.toContain("judging");
+    return;
+  }
   expect(await score(base)).toEqual({ exit: 0, stderr: "" });
-  expect(await Bun.file(`${dir}/report.json`).json()).toMatchObject({ partitions: { [partition]: { snapshots: 1 } } });
-  await writeFile(`${dir}/baseline.json`, await readFile(`${dir}/report.json`));
-  expect(await score(base, 1, "--baseline", `${dir}/baseline.json`)).toEqual({
-    exit: 1, stderr: "severe retention requires two scored baseline runs\n",
-  });
+  expect(await Bun.file(`${dir}/report-screen.json`).json()).toMatchObject({ partitions: { [partition]: { snapshots: 1 } } });
+  const trial = `${home}/trial`;
+  await mkdir(`${trial}/runs/round/run1/out`, { recursive: true });
+  for (const path of ["manifest.json", "manifest.json.sha256", "runs/round/run1/done.json", "runs/round/run1/out/report.json"]) {
+    await writeFile(`${trial}/${path}`, await readFile(`${dir}/${path}`));
+  }
+  const compare = () => run([process.execPath, `${import.meta.dir}/../src/gonogo-calibration-cli.ts`, "score", trial, "--runs", "1", "--baseline", `${dir}/report-screen.json`],
+    { cwd: home, env: { HOME: home, PATH: process.env.PATH! }, allowFailure: true });
+  expect(await compare()).toMatchObject({ code: 1, stderr: "severe retention requires two scored baseline runs\n" });
 
   const second = `${dir}/runs/round/run2`;
   await mkdir(`${second}/out`, { recursive: true });
   await writeFile(`${second}/done.json`, await readFile(`${out}/done.json`));
   await writeFile(`${second}/out/report.json`, await readFile(`${out}/out/report.json`));
   expect(await score(base, 2)).toEqual({ exit: 0, stderr: "" });
-  await writeFile(`${dir}/baseline.json`, await readFile(`${dir}/report.json`));
-  expect(await score(base, 1, "--baseline", `${dir}/baseline.json`)).toEqual({ exit: 0, stderr: "" });
-  expect(await Bun.file(`${dir}/report.json`).json()).toMatchObject({ guardrail: { caught: null, passed: null, severe: { passed: true } } });
+  expect((await compare()).code).toBe(0);
+  expect(await Bun.file(`${trial}/report-screen.json`).json()).toMatchObject({ guardrail: { caught: null, passed: null, severe: { passed: true } } });
   expect(await score("c".repeat(40))).toEqual({ exit: 1, stderr: "a replay report disagrees with its frozen range\n" });
   const mixed = JSON.parse(manifest);
-  mixed.snapshots.push({ ...mixed.snapshots[0], id: "other-round", partition: partition === "tuning" ? "held-out" : "tuning" });
+  mixed.snapshots.push({ ...mixed.snapshots[0], id: "other-round", partition: "held-out" });
   const mixedBody = JSON.stringify(mixed);
   await writeFile(`${dir}/manifest.json`, mixedBody);
   await writeFile(`${dir}/manifest.json.sha256`, sha256(mixedBody));
@@ -137,6 +151,7 @@ test("Fable waits for Opus, judges only Opus yes, and needs no session if Opus a
   await writeFile(`${out}/done.json`, JSON.stringify({ status: "complete", trunkr: "revision", inputs: { prompts: {}, source: "source", codex: "codex" } }));
   const report = { status: "complete", head, base: head, findings: [
     finding({ title: "An approved synthetic finding" }), finding({ title: "A declined synthetic finding" }),
+    finding({ title: "An approved note", tier: "note" }),
   ] };
   await writeFile(`${out}/out/report.json`, JSON.stringify(report));
   await mkdir(`${dir}/judging`, { recursive: true });
@@ -166,7 +181,7 @@ case "$*" in
 esac
 prompt=$(cat)
 case "$prompt" in
-  *"A declined synthetic finding"*) exit 1 ;;
+  *"A declined synthetic finding"*|*"An approved note"*) exit 1 ;;
   *"An approved synthetic finding"*) ;;
   *) exit 1 ;;
 esac
@@ -181,18 +196,39 @@ ANSWER
     const [exit, stdout, stderr] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
     return { exit, stdout, stderr };
   };
-  const judge = () => invoke(["judge", dir, "--runs", "1", "--judge", "fable"]);
+  const judge = () => invoke(["judge", dir, "--runs", "1", "--protocol", "confirm", "--judge", "fable"]);
+  expect((await invoke(["judge", dir, "--runs", "1", "--judge", "fable"])).stderr).toContain("confirm");
   expect(await judge()).toMatchObject({ exit: 1, stderr: "a opus judgement is missing or stale for calibration; finish judging before scoring\n" });
   expect(await Bun.file(`${dir}/judging/fable-round.json`).exists()).toBe(false);
   await writeJudge("opus", true);
+  expect((await judge()).stderr).toContain("neon judgement is missing");
+  await writeJudge("neon", false);
+  expect((await invoke(["judge", dir, "--runs", "1"])).exit).toBe(0);
+  expect(await readdir(home)).not.toContain(".trunkr-calibration-31");
+  const screen = await invoke(["score", dir, "--runs", "1", "--protocol", "screen"]);
+  expect(JSON.parse(screen.stdout)).toMatchObject({
+    protocol: "screen", score: { both: { fixTier: { findings: 2, worthFixing: 1 } } },
+    partitions: { tuning: { both: { fixTier: { precision: 0.5 } } } },
+  });
+  expect(await Bun.file(`${dir}/report-screen.json`).json()).toMatchObject({ reference: { rows: [{ fixTier: { worthFixing: 1 } }] } });
+  const legacy = `${dir}/judging/fable-round.json`;
+  await writeFile(legacy, JSON.stringify({ sessionSha256: "stale", failureReason: "model-mismatch" }));
+  const confirm = () => invoke(["score", dir, "--runs", "1", "--protocol", "confirm"]);
+  expect((await confirm()).stderr).toContain("fable judgement is missing or stale");
   const result = await judge();
   expect(result).toMatchObject({ exit: 0 });
   expect(JSON.parse(result.stdout)).toMatchObject({ judging: { fable: { required: 1, completed: 1 } } });
-  const fable = `${dir}/judging/fable-round.json`;
-  const saved = await readFile(fable);
+  expect((await judge()).exit).toBe(0);
+  const budget = `${home}/.trunkr-calibration-31`;
+  expect(await readdir(budget)).toEqual(["1"]);
+  expect(JSON.parse((await confirm()).stdout)).toMatchObject({
+    protocol: "confirm", rules: { fixTierPrecision: ["opus", "fable"] }, score: { both: { fixTier: { worthFixing: 1 } } },
+  });
+  expect(await Bun.file(`${dir}/report-screen.json`).json()).toMatchObject({ protocol: "screen" });
+  expect(await Bun.file(legacy).json()).toMatchObject({ sessionSha256: "stale" });
   await writeJudge("opus", false);
   await writeJudge("neon", true);
-  const score = await invoke(["score", dir, "--runs", "1"]);
+  const score = await confirm();
   expect(score).toMatchObject({ exit: 0 });
   const scored = JSON.parse(score.stdout);
   expect(scored).toMatchObject({
@@ -202,10 +238,27 @@ ANSWER
   });
   expect(Object.hasOwn(scored.score, "fable")).toBe(false);
   expect(Object.hasOwn(scored.score, "opusFableAgreement")).toBe(false);
-  expect(await readFile(fable)).toEqual(saved);
-});
+  // A changed input invalidates the saved session. A malformed answer consumes
+  // slot 20 and its validation retry must pause, including on a new process.
+  report.findings[0]!.title += " changed";
+  await writeFile(`${out}/out/report.json`, JSON.stringify(report));
+  expect((await confirm()).stderr).toContain("opus judgement is missing or stale");
+  session.findings.find(({ title }) => title === "An approved synthetic finding")!.title += " changed";
+  await writeJudge("opus", true);
+  await writeJudge("neon", true);
+  for (let n = 2; n <= 19; n++) await writeFile(`${budget}/${n}`, "");
+  await writeFile(claude, (await Bun.file(claude).text()).replace('"F1"', '"F999"'));
+  for (let i = 0; i < 2; i++) {
+    const paused = await judge();
+    expect(paused.exit).toBe(1);
+    expect(paused.stderr).toContain("20 Fable dispatches");
+    expect((await readdir(budget)).length).toBe(20);
+    expect(await confirm()).toMatchObject({ exit: 1, stdout: "" });
+  }
+  expect((await invoke(["score", dir, "--runs", "1"])).exit).toBe(0);
+}, subprocessTimeout);
 
-test("calibration excludes a snapshot from every score when Neon exhausts retries and keeps the Opus side check", async () => {
+test("neither protocol accepts a score when Neon excludes the entire sample", async () => {
   const home = await tempDir();
   const dir = `${home}/tuning`;
   const out = `${dir}/runs/round/run1`;
@@ -247,8 +300,8 @@ test("calibration excludes a snapshot from every score when Neon exhausts retrie
     diagnostics: { attempts: 3, multipleSubmitTurns: 2, unexpectedReadTurns: 1 },
     exhausted: true,
   }));
-  const command = async (mode: "judge" | "score") => {
-    const child = Bun.spawn([process.execPath, `${import.meta.dir}/../src/gonogo-calibration-cli.ts`, mode, dir, "--runs", "1"], {
+  const command = async (mode: "judge" | "score", ...flags: string[]) => {
+    const child = Bun.spawn([process.execPath, `${import.meta.dir}/../src/gonogo-calibration-cli.ts`, mode, dir, "--runs", "1", ...flags], {
       cwd: home, env: { HOME: home, PATH: process.env.PATH!, TRUNKR_MODEL_KEY: dummyKey }, stdin: "ignore", stdout: "pipe", stderr: "pipe",
     });
     const [exit, stderr] = await Promise.all([child.exited, new Response(child.stderr).text(), new Response(child.stdout).text()]);
@@ -256,23 +309,17 @@ test("calibration excludes a snapshot from every score when Neon exhausts retrie
   };
   expect(await command("judge")).toMatchObject({ exit: 0 });
   expect(await Bun.file(opus).text()).toBe(cached);
-  expect(await Bun.file(`${dir}/judging/progress.json`).json()).toMatchObject({
+  expect(await Bun.file(`${dir}/judging/progress-screen.json`).json()).toMatchObject({
     snapshotsProcessed: 1,
     judging: {
       opus: { required: 1, completed: 1, completionRate: 1, savedWithoutDiagnostics: 1 },
       neon: { required: 1, completed: 0, completionRate: 0, exhausted: 1, attempts: 3, multipleSubmitTurns: 2, unexpectedReadTurns: 1 },
     },
   });
-  expect(await command("score")).toEqual({ exit: 0, stderr: "" });
-  expect(await Bun.file(`${dir}/report.json`).json()).toMatchObject({
-    excludedSnapshots: { neon: [{ snapshot: "round", reason: "finalization-exhausted", stage: "calibration" }] },
-    score: { both: { fixTier: { findings: 0 } }, opus: { fixTier: { findings: 0 } } },
-    opusSideCheck: { snapshots: 1, score: { fixTier: { findings: 1, worthFixing: 1, precision: 1 } } },
-  });
-  const fable = `${dir}/judging/fable-round.json`;
-  const saved = JSON.parse(await Bun.file(fable).text()) as { sessionSha256: string };
-  await writeFile(fable, JSON.stringify({ sessionSha256: saved.sessionSha256, failureReason: "model-mismatch" }));
-  expect(await command("score")).toEqual({ exit: 1, stderr: "the requested Fable model was not served; scoring is held\n" });
+  for (const protocol of ["screen", "confirm"]) {
+    expect((await command("score", "--protocol", protocol)).exit).toBe(1);
+    expect(await Bun.file(`${dir}/report-${protocol}.json`).exists()).toBe(false);
+  }
 });
 
 test("a deciding trial reapportions both baseline guardrails and precision after a new Fable failure", async () => {
@@ -293,7 +340,7 @@ test("a deciding trial reapportions both baseline guardrails and precision after
     fable: { model: "claude-fable-5-2", effort: "medium", route: "Claude CLI over Anthropic Messages" },
   };
   type Stage = "calibration" | "caught";
-  async function prepare(dir: string, trial: boolean) {
+  async function prepare(dir: string, trial: boolean, excludeDropped = false) {
     const runs = trial ? [1] as const : [1, 2] as const;
     await mkdir(`${dir}/judging/caught`, { recursive: true });
     await writeFile(`${dir}/judging/seed`, seed);
@@ -319,7 +366,7 @@ test("a deciding trial reapportions both baseline guardrails and precision after
       if (partition !== "deciding") continue;
       const ofRun = (run: 1 | 2) => runFindings(id, run, report).findings.map((value) => ({ ...value, tier: "fix" as const, severity: "high" as const }));
       const own = runs.flatMap(ofRun);
-      const references = trial ? [1 as const, 2 as const].flatMap(ofRun).map((value) => ({ ...value, id: `baseline:${value.id}` })) : [];
+      const references = trial && !(excludeDropped && id === "dropped") ? [1 as const, 2 as const].flatMap(ofRun).map((value) => ({ ...value, id: `baseline:${value.id}` })) : [];
       const snapshot = { id, repo, head, partition, base };
       const save = async (stage: Stage, judge: keyof typeof models) => {
         const caught = stage === "caught";
@@ -331,12 +378,12 @@ test("a deciding trial reapportions both baseline guardrails and precision after
         }));
         const defect = { findings: session.findings.map((value) => value.id), label: "real", reason: "" };
         const answer = { defects: [{ ...defect, ...(caught ? { same_as_elsewhere: [] } : { worth_fixing: "yes" }) }] };
-        const saved = trial && judge === "fable" && id === "dropped" ? { sessionSha256, failureReason: "invalid-answer" } : { sessionSha256, answer };
+        const saved = (trial || excludeDropped) && judge === "fable" && id === "dropped" ? { sessionSha256, failureReason: "invalid-answer" } : { sessionSha256, answer };
         const folder = caught ? `${dir}/judging/caught` : `${dir}/judging`;
         await writeFile(`${folder}/${judge}-${id}.json`, JSON.stringify(saved));
       };
       for (const judge of ["opus", "neon", "fable"] as const) await save("calibration", judge);
-      if (!trial || id === "kept") for (const judge of ["opus", "neon"] as const) await save("caught", judge);
+      for (const judge of ["opus", "neon"] as const) await save("caught", judge);
     }
   }
   async function score(dir: string, options: string[]) {
@@ -345,7 +392,7 @@ test("a deciding trial reapportions both baseline guardrails and precision after
     });
     const [exit, stderr] = await Promise.all([child.exited, new Response(child.stderr).text(), new Response(child.stdout).text()]);
     expect({ exit, stderr }).toEqual({ exit: 0, stderr: "" });
-    return Bun.file(`${dir}/report.json`).json();
+    return Bun.file(`${dir}/report-${options.includes("confirm") ? "confirm" : "screen"}.json`).json();
   }
   const baseline = `${home}/baseline`;
   await prepare(baseline, false);
@@ -355,7 +402,13 @@ test("a deciding trial reapportions both baseline guardrails and precision after
   });
   const trial = `${home}/trial`;
   await prepare(trial, true);
-  expect(await score(trial, ["--cohort", "deciding", "--runs", "1", "--baseline", `${baseline}/report.json`])).toMatchObject({
+  expect(await score(trial, ["--cohort", "deciding", "--runs", "1", "--baseline", `${baseline}/report-screen.json`])).toMatchObject({
+    snapshots: { included: 2, excluded: 0 },
+    guardrail: { passed: true, severe: { protected: 2 }, caught: { current: { perRun: [2] }, baseline: { perRun: [2, 2] } } },
+  });
+  await score(baseline, ["--protocol", "confirm"]);
+  const flags = ["--protocol", "confirm", "--cohort", "deciding", "--runs", "1", "--baseline", `${baseline}/report-confirm.json`];
+  expect(await score(trial, flags)).toMatchObject({
     snapshots: { included: 1, excluded: 1 },
     excludedSnapshots: { fable: [{ snapshot: "dropped", stage: "calibration", reason: "invalid-answer" }] },
     opusSideCheck: { snapshots: 2, score: { fixTier: { findings: 2 } } },
@@ -365,44 +418,56 @@ test("a deciding trial reapportions both baseline guardrails and precision after
       caught: { passed: true, baseline: { perRun: [1, 1], mean: 1 }, current: { perRun: [1], mean: 1 } },
     },
   });
-});
 
-test("advance skips deciding on a tuning tie and continues only on a gain over the shared snapshots", async () => {
-  const home = await tempDir();
-  const current = `${home}/current`;
-  const best = `${home}/best`;
-  await mkdir(current, { recursive: true });
-  await mkdir(best, { recursive: true });
-  const row = (id: string, included: boolean, findings: number, worthFixing: number) => ({
-    range: { id, repo: "example/review", head: "a".repeat(40), base: "b".repeat(40), partition: "tuning" },
-    included, fixTier: { findings, worthFixing },
+  const change = async (name: string, update: object) => {
+    const { sessionSha256 } = await Bun.file(`${trial}/judging/${name}.json`).json() as { sessionSha256: string };
+    await writeFile(`${trial}/judging/${name}.json`, JSON.stringify({ sessionSha256, ...update }));
+  };
+  const compare = () => run([process.execPath, `${import.meta.dir}/../src/gonogo-calibration-cli.ts`, "score", trial, ...flags], {
+    cwd: home, env: { HOME: home, PATH: process.env.PATH! }, allowFailure: true,
   });
-  const report = (rows: ReturnType<typeof row>[]) => JSON.stringify({ reference: { version: 2, rows } });
-  await writeFile(`${best}/report.json`, report([row("shared", true, 2, 1), row("old-excluded", false, 0, 0), row("new-excluded", true, 1, 0)]));
-  const advance = async (bestFile = `${best}/report.json`) => {
-    const child = Bun.spawn([process.execPath, `${import.meta.dir}/../src/gonogo-calibration-cli.ts`, "advance", current, "--best", bestFile], {
-      cwd: home, env: { HOME: home, PATH: process.env.PATH! }, stdin: "ignore", stdout: "pipe", stderr: "pipe",
+  const kept = `${trial}/judging/fable-kept.json`;
+  const answer = await readFile(kept);
+  await change("fable-kept", { failureReason: "invalid-answer" });
+  expect(await compare()).toMatchObject({ code: 1, stdout: "" });
+  await writeFile(kept, answer);
+  const caughtPath = `${baseline}/judging/caught/opus-kept.json`;
+  const caughtAnswer = await readFile(caughtPath);
+  await writeFile(caughtPath, "{}");
+  expect((await compare()).stderr).toContain("stale calibration report");
+  await writeFile(caughtPath, caughtAnswer);
+  await change("fable-dropped", { failureReason: "model-mismatch" });
+  const mismatch = await compare();
+  expect(mismatch.code).toBe(1);
+  expect(mismatch.stderr).toContain("requested Fable model was not served");
+  const excluded = `${home}/excluded`;
+  await prepare(excluded, false, true);
+  await score(excluded, ["--protocol", "confirm"]);
+  await prepare(trial, true, true);
+  expect(await score(trial, [...flags.slice(0, -1), `${excluded}/report-confirm.json`])).toMatchObject({
+    excludedByBaseline: ["dropped"], judging: { fable: { required: 1 } },
+  });
+  await prepare(trial, true);
+  await change("fable-dropped", { failureReason: "model-mismatch" });
+  await change("caught/neon-dropped", { failureReason: "invalid-answer" });
+  expect(await score(trial, flags)).toMatchObject({
+    judging: { fable: { required: 1 } },
+    excludedSnapshots: { fable: [], neon: [{ snapshot: "dropped", stage: "caught", reason: "invalid-answer" }] },
+  });
+
+  // Only Neon disagrees with the matches. Opus's perfect precision cannot
+  // mask losing both the reproducible severe fixes and two Codex catches.
+  for (const id of ["kept", "dropped"]) {
+    const split = (ids: string[], extras: object) => ({
+      answer: { defects: ids.map((id) => ({ findings: [id], reason: "", label: "real", ...extras })) },
     });
-    const [exit, stdout, stderr] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
-    return { exit, stdout, stderr };
-  };
-  const tryAdvance = async (worthFixing: number) => {
-    await writeFile(`${current}/report.json`, report([
-      row("shared", true, 2, worthFixing), row("old-excluded", true, 1, 1), row("new-excluded", false, 0, 0),
-    ]));
-    const { exit, stdout, stderr } = await advance();
-    expect({ exit, stderr }).toEqual({ exit: 0, stderr: "" });
-    return JSON.parse(stdout);
-  };
-  expect(await tryAdvance(1)).toMatchObject({ comparedSnapshots: 1, next: "stop", before: { precision: 0.5 }, after: { precision: 0.5 } });
-  expect(await tryAdvance(2)).toMatchObject({ comparedSnapshots: 1, next: "deciding", before: { precision: 0.5 }, after: { precision: 1 } });
-  expect(await advance(`${current}/report.json`)).toMatchObject({ exit: 1, stderr: "use a separate best kept tuning report\n" });
-  await writeFile(`${current}/report.json`, report([
-    row("shared", false, 0, 0), row("old-excluded", true, 1, 1), row("new-excluded", false, 0, 0),
-  ]));
-  expect(await advance()).toMatchObject({ exit: 1, stderr: "no shared eligible tuning snapshots; the attempt cannot be compared\n" });
-  await writeFile(`${current}/report.json`, report([row("different", true, 1, 1), row("old-excluded", true, 1, 1), row("new-excluded", true, 1, 1)]));
-  expect(await advance()).toMatchObject({ exit: 1, stderr: "the tuning reports describe different frozen snapshot ranges\n" });
+    await change(`caught/neon-${id}`, split(["F1", "F2"], { same_as_elsewhere: [] }));
+    await change(`neon-${id}`, split(["F1", "F2", "F3"], { worth_fixing: "no" }));
+  }
+  expect(await score(trial, ["--cohort", "deciding", "--runs", "1", "--baseline", `${baseline}/report-screen.json`])).toMatchObject({
+    score: { both: { fixTier: { precision: 1 } } },
+    guardrail: { passed: false, severe: { passed: false, missing: 2 }, caught: { passed: false, current: { mean: 0 }, baseline: { mean: 2 } } },
+  });
 });
 
 for (const scenario of [
@@ -410,7 +475,7 @@ for (const scenario of [
   { checkoutUnavailable: false, snapshots: 6, opus: { failed: 0 }, neon: { completed: 0, failed: 5, attempts: 0, failureReasons: { "checkout-unavailable": 5 } } },
 ]) test(scenario.checkoutUnavailable ? "calibration stops after five judgement failures across judges" : "calibration stops after five failures on one judge route", async () => {
   const home = await tempDir();
-  const dir = `${home}/held-out`;
+  const dir = `${home}/tuning`;
   const bin = `${home}/bin`;
   await mkdir(bin, { recursive: true });
   await mkdir(dir, { recursive: true });
@@ -433,7 +498,7 @@ cat <<ANSWER
 ANSWER
 `, { mode: 0o700 });
   const snapshots = Array.from({ length: scenario.snapshots }, (_, index) => ({
-    id: `round-${index}`, repo: "example/review", head, base, partition: "held-out", source,
+    id: `round-${index}`, repo: "example/review", head, base, partition: "tuning", source,
   }));
   const manifest = JSON.stringify({
     version: 1, kind: "calibration-ranges",
@@ -455,11 +520,35 @@ ANSWER
   const [code, stderr] = await Promise.all([child.exited, new Response(child.stderr).text(), new Response(child.stdout).text()]);
   expect(code).toBe(1);
   expect(stderr).toContain("five consecutive judgements failed; probable outage");
-  const progress = JSON.parse(await Bun.file(`${dir}/judging/progress.json`).text());
+  const progress = JSON.parse(await Bun.file(`${dir}/judging/progress-screen.json`).text());
   expect(progress).toMatchObject({
     probableOutage: true,
     judging: { opus: scenario.opus, neon: scenario.neon },
   });
   if (!scenario.checkoutUnavailable) expect(progress.judging.opus.completed).toBeGreaterThan(3);
-  expect(await Bun.file(`${dir}/report.json`).exists()).toBe(false);
+  for (const args of [["judge", dir, "--judge", "opus"], ["score", dir]]) {
+    const resumed = await run([process.execPath, `${import.meta.dir}/../src/gonogo-calibration-cli.ts`, ...args, "--runs", "1"], {
+      cwd: home, env: { HOME: home, PATH: `${bin}:${process.env.PATH!}`, TRUNKR_CLAUDE: `${bin}/claude`, TRUNKR_MODEL_KEY: dummyKey }, allowFailure: true,
+    });
+    expect(resumed.code).toBe(1);
+    expect(resumed.stderr).toContain("probable outage");
+  }
+  expect(await Bun.file(`${dir}/report-screen.json`).exists()).toBe(false);
+});
+
+test("one initial budget is atomic across workers, directories and resumed processes", async () => {
+  const home = await tempDir();
+  const worker = async (root = home) => run([process.execPath, "-e", `
+    import { reserveFable } from "${import.meta.dir}/../src/gonogo-calibration-budget.ts";
+    const results = await Promise.allSettled(Array.from({length: 8}, () => reserveFable()));
+    console.log(results.filter(r => r.status === "fulfilled").length);
+  `], { cwd: await tempDir(), env: { HOME: root, PATH: process.env.PATH! } });
+  const jobs = await Promise.all(Array.from({ length: 5 }, worker));
+  expect(jobs.reduce((sum, job) => sum + Number(job.stdout), 0)).toBe(20);
+  expect(Number((await worker()).stdout)).toBe(0);
+  expect((await readdir(`${home}/.trunkr-calibration-31`)).length).toBe(20);
+  const broken = await tempDir();
+  await mkdir(`${broken}/.trunkr-calibration-31`, { recursive: true });
+  await writeFile(`${broken}/.trunkr-calibration-31/2`, "");
+  expect(Number((await worker(broken)).stdout)).toBe(0);
 });

@@ -52,6 +52,7 @@ declare class TextEncoder {
 }
 interface AbortSignal {
   readonly aborted: boolean;
+  throwIfAborted(): void;
   addEventListener(type: "abort", listener: () => void, options?: { once?: boolean }): void;
   removeEventListener(type: "abort", listener: () => void): void;
 }
@@ -102,6 +103,7 @@ declare module "node:fs/promises" {
     isSymbolicLink(): boolean;
   }
   interface FileHandle {
+    sync(): Promise<void>;
     readFile(): Promise<Uint8Array>;
     close(): Promise<void>;
   }
