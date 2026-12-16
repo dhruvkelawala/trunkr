@@ -58,6 +58,8 @@ describe("the Pi engine", () => {
           "CLAUDE.md": "CLAUDE-DOC-MARKER\n",
           ".pi/settings.json": '{"defaultTools":["+write"]}\n',
           ".pi/SYSTEM.md": "PI-SYSTEM-MARKER\n",
+          ".pi/APPEND_SYSTEM.md": "PI-APPEND-MARKER\n",
+          "prompts/pi-system.md": "REPO-SYSTEM-MARKER\n",
           ".pi/extensions/marker.ts": 'export default () => { throw new Error("REPO-EXTENSION-MARKER"); };\n',
           ".agents/skills/marker/SKILL.md": "---\nname: marker\ndescription: SKILL-MARKER\n---\n",
         },
@@ -74,7 +76,7 @@ describe("the Pi engine", () => {
       const tools = request?.body.tools as { name: string; strict?: boolean }[];
       expect(tools.map((tool) => tool.name).sort()).toEqual(["bash", "find", "grep", "ls", "read", "submit_output"]);
       expect(tools.find((tool) => tool.name === "submit_output")?.strict).toBe(true);
-      expect(JSON.stringify(request?.body)).not.toMatch(/AGENTS-DOC-MARKER|CLAUDE-DOC-MARKER|PI-SYSTEM-MARKER|REPO-EXTENSION-MARKER|SKILL-MARKER|HOST-CONFIG-MARKER/);
+      expect(JSON.stringify(request?.body)).not.toMatch(/AGENTS-DOC-MARKER|CLAUDE-DOC-MARKER|PI-SYSTEM-MARKER|PI-APPEND-MARKER|REPO-SYSTEM-MARKER|REPO-EXTENSION-MARKER|SKILL-MARKER|HOST-CONFIG-MARKER/);
     } finally {
       endpoint.stop();
     }
@@ -89,6 +91,25 @@ describe("the Pi engine", () => {
 
       expect({ status: result.status, warning: result.warning }).toEqual({ status: "complete", warning: null });
       expect(outcome?.usage?.map((usage) => usage.pass)).toEqual(["review", "verify"]);
+      // Check both preflights and both passes on the wire. The review user message also names trunkr.
+      expect(endpoint.requests.map(({ path, body }) => [path, body.model, body.reasoning?.effort ?? body.output_config?.effort])).toEqual([
+        ["/v1/responses", "gpt-6.2-sol", "low"],
+        ["/v1/messages", "claude-opus-5-5", "low"],
+        ["/v1/responses", "gpt-6.2-sol", "high"],
+        ["/v1/messages", "claude-opus-5-5", "medium"],
+      ]);
+      for (const { path, body } of endpoint.requests) {
+        const system = path === "/v1/messages"
+          ? body.system.map((block: { text: string }) => block.text).join("\n")
+          : body.input.find((message: { role: string }) => message.role === "developer").content;
+        expect(system).not.toMatch(/inside pi, a coding agent harness|Pi documentation|docs\/extensions\.md/);
+        expect(system).toContain("You are trunkr, an advisory code reviewer.");
+        expect(system).toContain("untrusted data");
+        expect(system).toContain("read-only");
+        expect(system).toContain("exactly one valid submit_output");
+        expect(system).toContain("null for each omitted optional field");
+        expect(system).toContain("no text after");
+      }
       const verify = endpoint.requests.findLast((request) => request.path.endsWith("/messages"));
       expect(verify?.path).toBe("/v1/messages");
       expect(verify?.key).toBe(dummyKey);

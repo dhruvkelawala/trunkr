@@ -57,6 +57,8 @@ const keyEnv = "TRUNKR_ENGINE_KEY";
 /** Refused submissions that end a session, so a model that can't produce valid output doesn't loop until the deadline. */
 export const refusedSubmissions = 3;
 const extension = `${import.meta.dir}/pi/extension.ts`;
+// Pi accepts a file or literal text. Resolve trunkr's own file before Pi starts in the checkout.
+const systemPrompt = `${import.meta.dir}/../prompts/pi-system.md`;
 /** How much of Pi's stderr is kept, from the end. */
 const stderrTail = 16 * 1024;
 
@@ -191,6 +193,7 @@ export async function runPi(
       "--no-env-file", "--config=/dev/null", options.pi,
       "--agent-dir", agent, "--mode", "rpc", "--no-session", "--no-builtin-tools", "--no-extensions", "--no-mcp",
       "--no-skills", "--no-prompt-templates", "--no-themes", "--no-context-files", "--no-approve", "--offline",
+      "--system-prompt", await realpath(systemPrompt),
       "-e", extension, "--provider", "trunkr", "--model", input.model, "--thinking", input.effort,
     ];
     const allowed = new Set<string>(reviewTools);

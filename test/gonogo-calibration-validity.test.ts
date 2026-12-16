@@ -20,7 +20,7 @@ const cli = (home: string, ...args: string[]) => run([process.execPath, `${impor
 
 // Each row has two fixes per repetition. A null count means Neon failed.
 // A deliberately absent local source makes uncached Fable sessions fail offline.
-async function tuning(dir: string, approvals: Record<string, number | null>, repetitions: 1 | 2 = 1) {
+async function tuning(dir: string, approvals: Record<string, number | null>, repetitions: 1 | 2 = 1, prompts: Record<string, string> = {}) {
   const snapshots = Object.keys(approvals).map((id) => ({
     id, repo: "example/review", head, partition: "tuning", base, source: `${dir}/absent.git`,
   }));
@@ -38,7 +38,7 @@ async function tuning(dir: string, approvals: Record<string, number | null>, rep
     for (const n of runs) {
       const path = `${dir}/runs/${id}/run${n}`;
       await mkdir(`${path}/out`, { recursive: true });
-      await writeFile(`${path}/done.json`, JSON.stringify({ status: "complete", trunkr: "revision", inputs: { prompts: {}, source: "src", codex: "test" } }));
+      await writeFile(`${path}/done.json`, JSON.stringify({ status: "complete", trunkr: "revision", inputs: { prompts, source: "src", codex: "test" } }));
       await writeFile(`${path}/out/report.json`, JSON.stringify(report));
     }
     const findings = runs.flatMap((n) => runFindings(id, n, report).findings.map((value) => ({
@@ -86,6 +86,25 @@ for (const count of [1, 5]) test(`confirmation holds when all ${count} required 
   expect(score.stdout).toBe("");
   expect(await Bun.file(`${dir}/report-confirm.json`).exists()).toBe(false);
   expect((await cli(home, "score", dir, "--runs", "1")).code).toBe(0);
+});
+
+test("calibration keeps the old Pi default separate from a frozen reviewer system prompt", async () => {
+  const home = await tempDir();
+  const baseline = `${home}/baseline`;
+  const trial = `${home}/trial`;
+  await tuning(baseline, { shared: 1 }, 2);
+  const prompts = { "pi-system.md": sha256("reviewer") };
+  await tuning(trial, { shared: 2 }, 1, prompts);
+  expect((await cli(home, "score", baseline)).code).toBe(0);
+  const best = `${baseline}/report-screen.json`;
+  const comparison = await cli(home, "score", trial, "--runs", "1", "--baseline", best);
+  expect(comparison.stderr).toContain("system prompt");
+  expect((await cli(home, "score", trial, "--runs", "1")).code).toBe(0);
+  expect((await cli(home, "advance", trial, "--best", best)).stderr).toContain("system prompt");
+  await tuning(baseline, { shared: 1 }, 2, { ...prompts, "review.md": sha256("baseline method") });
+  expect((await cli(home, "score", baseline)).code).toBe(0);
+  expect((await cli(home, "score", trial, "--runs", "1", "--baseline", best)).code).toBe(0);
+  expect((await cli(home, "advance", trial, "--best", best)).code).toBe(0);
 });
 
 test("advance checks the live replay, exact answers, successful rescore and baseline dependencies", async () => {

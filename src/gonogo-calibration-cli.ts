@@ -112,9 +112,16 @@ type Binding = { attempt: string; repetitions: 1 | 2; decidingOnly: boolean; inp
 const currentPath = (dir: string, protocol: ScoringProtocol) => `${dir}/current-${protocol}.json`;
 const digest = (value: unknown) => sha256(JSON.stringify(value));
 
+// Review and verify methods can vary between attempts. The Pi system prompt stays frozen.
+const systemPromptHash = (replays: Corpus["replays"]) => replays.inputs?.prompts["pi-system.md"];
+
+function requireSameSystemPrompt(previous: string | undefined, trial: string | undefined) {
+  if (previous !== trial) throw new CalibrationError("comparison requires the same Pi system prompt in both sets of replays");
+}
+
 // Rebuild the report without writing seeds, reports or progress. This also
 // checks each upstream baseline against its own current replays and answers.
-async function referenceOf(file: string, protocol: ScoringProtocol, seen = new Set<string>()): Promise<{ reference: Reference; hash: string }> {
+async function referenceOf(file: string, protocol: ScoringProtocol, seen = new Set<string>()): Promise<{ reference: Reference; hash: string; systemPrompt: string | undefined }> {
   const report = await json<{ protocol?: string; scoring?: Binding; baseline?: string | null }>(file);
   if (report.protocol !== protocol) throw new CalibrationError(`comparison requires the ${protocol} scoring protocol on both reports`);
   const dir = dirname(file);
@@ -129,7 +136,7 @@ async function referenceOf(file: string, protocol: ScoringProtocol, seen = new S
     const current = await json<{ attempt: string }>(currentPath(dir, protocol));
     const hash = digest(report);
     if (current.attempt !== attempt || !result || hash !== digest(result.report)) throw stale;
-    return { reference: result.report.reference, hash };
+    return { reference: result.report.reference, hash, systemPrompt: systemPromptHash(result.report.replays) };
   } catch {
     throw stale;
   }
@@ -138,7 +145,7 @@ async function referenceOf(file: string, protocol: ScoringProtocol, seen = new S
 async function tuningRows(path: string) {
   const file = await realpath(path).catch(() => { throw new CalibrationError("finish scoring tuning before comparing attempts"); });
   await privateDirectory(dirname(file));
-  const { reference } = await referenceOf(file, "screen");
+  const { reference, systemPrompt } = await referenceOf(file, "screen");
   if (reference?.version !== 3 || !Array.isArray(reference.rows) || !reference.rows.length || reference.rows.some((row) =>
     row?.range?.partition !== "tuning" || typeof row.range.id !== "string" || typeof row.included !== "boolean" ||
     !Number.isSafeInteger(row.fixTier?.findings) || row.fixTier.findings < 0 ||
@@ -147,12 +154,13 @@ async function tuningRows(path: string) {
   }
   const rows = new Map(reference.rows.map((row) => [row.range.id, row]));
   if (rows.size !== reference.rows.length) throw new CalibrationError("a tuning report repeats a snapshot");
-  return { file, rows };
+  return { file, rows, systemPrompt };
 }
 
 async function advance(dir: string, best: string) {
   const [previousReport, trialReport] = await Promise.all([tuningRows(best), tuningRows(reportPath(dir, "screen"))]);
   if (previousReport.file === trialReport.file) throw new CalibrationError("use a separate best kept tuning report");
+  requireSameSystemPrompt(previousReport.systemPrompt, trialReport.systemPrompt);
   const { rows: previous } = previousReport;
   const { rows: trial } = trialReport;
   if (previous.size !== trial.size || [...previous].some(([id, row]) => {
@@ -172,7 +180,8 @@ async function baselineOf(path: string, dir: string, corpus: Corpus, decidingOnl
   const file = await realpath(path).catch(() => { throw new CalibrationError("the named baseline report does not exist"); });
   await privateDirectory(dirname(file));
   if (file === reportPath(dir, protocol)) throw new CalibrationError("use a different calibration directory from the named baseline");
-  const { reference, hash } = await referenceOf(file, protocol, seen);
+  const { reference, hash, systemPrompt } = await referenceOf(file, protocol, seen);
+  requireSameSystemPrompt(systemPrompt, systemPromptHash(corpus.replays));
   if (reference?.version !== 3 || !Array.isArray(reference.rows) ||
       !Array.isArray(reference.defects) || !Array.isArray(reference.runNumbers) || !reference.runNumbers.length ||
       new Set(reference.runNumbers).size !== reference.runNumbers.length ||
