@@ -27,7 +27,7 @@ trunkr answer <report-dir> <finding-key> ignored 'A one-line reason'
 trunkr review --previous <report-dir> --out <next-report-dir>
 ```
 
-`answer` records the choice locally. Pass the latest report directory with findings state to each subsequent review so answered notes stay out of the findings. A completed report with `fix_count: 0` means the agent can stop fixing findings and triage any open notes.
+`answer` records the choice locally. Pass the latest report directory with findings state to each subsequent review so answered notes stay out of the findings. `fix_count` counts the open high and critical fixes, the only findings an agent loop acts on. A completed report with `fix_count: 0` means the agent can stop fixing; the medium and low fixes and notes printed after the count are findings to consider.
 
 ### The model
 

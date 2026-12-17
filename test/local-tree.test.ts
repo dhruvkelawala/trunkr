@@ -357,6 +357,7 @@ describe("LocalTree", () => {
     expect(result).toEqual({ exitCode: 0, status: "stopped", warning: "resolve conflicts first", findings: 0 });
     expect(engine.calls).toEqual(["preflight"]);
     expect(sink.delivered[0]?.summary).toContain("**Stopped:** resolve conflicts first");
+    expect(sink.delivered[0]?.outcome.fix_count).toBe(null);
     expect(await Bun.file(`${runDir}/git/HEAD`).exists()).toBe(false);
   });
 

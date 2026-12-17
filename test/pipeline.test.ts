@@ -47,7 +47,7 @@ describe("Pipeline.run", () => {
     await Pipeline.run(localTree({ repo: repo.dir, runDir: await tempDir() }), config({ frequencyChecks: true }), engine, sink, fakeClock());
 
     const { outcome } = sink.delivered[0]!;
-    expect(outcome.fix_count).toBe(6);
+    expect(outcome.fix_count).toBe(2);
     expect(Object.fromEntries(outcome.findings.map(({ title, frequency, tier }) => [title, [frequency, tier]]))).toEqual({
       "Rare counter input": ["rare", "note"],
       "High correctness finding": ["rare", "fix"],

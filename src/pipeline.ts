@@ -4,7 +4,7 @@ import { format, type Outcome } from "./format.ts";
 import { loadPolicy } from "./policy.ts";
 import { renderPrompt, renderVerifyPrompt } from "./prompt.ts";
 import { redact } from "./redact.ts";
-import { advance, recheckFixed, score, trustedState, type FindingsState, type StateFinding } from "./findings.ts";
+import { actOn, advance, recheckFixed, score, trustedState, type FindingsState, type StateFinding } from "./findings.ts";
 import { applyVerdicts, parseReport, parseVerdicts, passSchemas, type Finding, type Verdict } from "./report.ts";
 import { resolveRules } from "./rules.ts";
 import { select } from "./select.ts";
@@ -101,7 +101,7 @@ async function review(
     engine: engine.name,
     model: config.model,
     findings: open,
-    fix_count: open.filter(({ tier }) => tier === "fix").length,
+    fix_count: open.filter(actOn).length,
     fixed,
     since,
     score: score(open, report.coverage),

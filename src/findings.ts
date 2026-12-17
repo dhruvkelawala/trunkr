@@ -103,6 +103,13 @@ export function isNoteAnswer(value: unknown): value is NoteAnswer {
   }
 }
 
+/**
+ * Whether an author or agent should act on a finding: open, fix-tier and high or critical. Only these
+ * go inline, get a prompt for AI agents and count in `fix_count`; the rest are listed only as findings to consider.
+ */
+export const actOn = (finding: KeyedFinding & { status?: StateFinding["status"] }): boolean =>
+  finding.status !== "fixed" && finding.tier === "fix" && (finding.severity === "high" || finding.severity === "critical");
+
 /** What changed since the earlier state's head. */
 export type Since = { head: string; new: number; stillOpen: number; fixed: number };
 

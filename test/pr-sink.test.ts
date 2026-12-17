@@ -114,6 +114,53 @@ describe("PR review delivery", () => {
     expect(f.summaries.length).toBe(1);
   }, subprocessTimeout);
 
+  const bySeverity = () => [
+    finding({ severity: "low", title: "Low fix" }),
+    finding({ severity: "medium", title: "Medium fix" }),
+    finding({ severity: "high", title: "High fix" }),
+    finding({ severity: "critical", title: "Critical fix" }),
+    finding({ severity: "high", tier: "note", title: "High note" }),
+  ];
+  const titles = ["Critical fix", "High fix", "Medium fix", "Low fix", "High note"];
+
+  test("posts only critical and high fixes inline, with agent prompts only for them, and lists all five in the summary", async () => {
+    const f = await fixture();
+    expect((await f.run(fakeEngine({ review: report(bySeverity()) }))).status).toBe("complete");
+
+    const posted = f.reviews.flatMap(({ comments }) => comments.map(({ body }) => body));
+    expect(posted.map((body) => /\*\*\w+: (.+)\*\*/.exec(body)?.[1])).toEqual(["Critical fix", "High fix"]);
+    expect(posted.every((body) => body.includes("Prompt for AI agents"))).toBe(true);
+    const summary = f.summaries[0]!.body;
+    for (const title of titles) expect(summary).toContain(title);
+    expect([...summary.matchAll(/Prompt for AI agents · (.+)<\/summary>/g)].map((match) => match[1])).toEqual(["Critical fix", "High fix"]);
+    expect(parseState(summary)?.findings.map(({ title }) => title)).toEqual(titles);
+  }, subprocessTimeout);
+
+  test("dry run previews only the critical and high fixes as inline comments", async () => {
+    const f = await fixture();
+    await f.run(fakeEngine({ review: report(bySeverity()) }), { dryRun: true });
+    expect(f.writes).toEqual([]);
+    expect([...f.previews[0]!.matchAll(/### Would post inline at [^\n]*\n\n[^]*?\*\*\w+: (.+)\*\*/g)].map((match) => match[1])).toEqual(["Critical fix", "High fix"]);
+  }, subprocessTimeout);
+
+  test("an inline thread for a finding that is now medium is matched while it stays and gets its fixed banner when it goes", async () => {
+    const f = await fixture();
+    await f.run(fakeEngine({ review: report([finding({ severity: "high" })]) }));
+    expect(f.threads.length).toBe(1);
+
+    f.pull.headRefOid = await f.commit(3);
+    await f.run(fakeEngine({ review: report([finding({ severity: "medium" })]) }));
+    expect(f.reviews.length).toBe(1);
+    expect(f.threads.length).toBe(1);
+    expect(parseState(f.summaries[0]!.body)?.findings.map(({ severity, status }) => [severity, status])).toEqual([["medium", "open"]]);
+
+    f.pull.headRefOid = await f.commit(1);
+    await f.run(fakeEngine({ review: report([]), verify: verdicts([{}]).replace('"premise":"holds"', '"premise":"fails"') }));
+    expect(f.reviews.length).toBe(1);
+    expect(f.threads[0]?.root?.body).toContain(`Fixed in \`${f.pull.headRefOid}\``);
+    expect(parseState(f.summaries[0]!.body)?.findings[0]?.status).toBe("fixed");
+  }, subprocessTimeout);
+
   test("dry run renders the would-be review to the step summary and makes zero forge writes", async () => {
     const f = await fixture();
     expect((await f.run(undefined, { dryRun: true })).exitCode).toBe(0);

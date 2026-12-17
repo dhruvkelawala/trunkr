@@ -1,5 +1,5 @@
 import { StopReview, type Change } from "./change.ts";
-import { parseState, renderState, type FindingsState, type StateFinding } from "./findings.ts";
+import { actOn, parseState, renderState, type FindingsState, type StateFinding } from "./findings.ts";
 import type { Formatted, Outcome } from "./format.ts";
 import { GitHubRequestError } from "./forge.ts";
 import { markers } from "./markers.ts";
@@ -121,8 +121,8 @@ export function prSink({ target, source, forge, secrets, appendSummary, dryRun =
         const state = outcome.state ?? history.state;
         const change = source.reviewed;
         const selected = new Set(outcome.selection?.selected.map(({ path }) => path));
-        const fresh = outcome.status === "complete" ? (state?.findings ?? []).filter(({ status, tier, key, path }) =>
-          status === "open" && tier === "fix" && selected.has(path) && !history.threads.has(key)) : [];
+        const fresh = outcome.status === "complete" ? (state?.findings ?? []).filter((finding) =>
+          actOn(finding) && selected.has(finding.path) && !history.threads.has(finding.key)) : [];
         const inline = change && fresh.length ? await inlineComments(change, fresh, signal) : new Map<string, InlineComment>();
         const body = render(outcome, base, state);
         if (dryRun) {

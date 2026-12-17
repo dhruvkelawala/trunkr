@@ -48,6 +48,35 @@ describe("TerminalSink", () => {
     expect(summary).toContain("- Consequence: the total wraps");
   });
 
+  test("counts only open critical and high fixes in fix_count and lists the rest after the count as findings to consider", async () => {
+    const repo = await makeRepo();
+    await repo.write("src/app.ts", "export const a = 6;\n");
+    const outDir = await tempDir();
+    let printed = "";
+    const findings = [
+      finding({ severity: "low", title: "Low fix" }),
+      finding({ severity: "medium", title: "Medium fix" }),
+      finding({ severity: "high", title: "High fix" }),
+      finding({ severity: "critical", title: "Critical fix" }),
+      finding({ severity: "high", tier: "note", title: "High note" }),
+    ];
+
+    await Pipeline.run(
+      localTree({ repo: repo.dir, runDir: await tempDir() }),
+      config(),
+      fakeEngine({ review: report(findings) }),
+      terminalSink(outDir, (text) => (printed += text)),
+      fakeClock(),
+    );
+
+    expect(JSON.parse(await Bun.file(`${outDir}/report.json`).text()).fix_count).toBe(2);
+    expect(printed).toMatch(
+      /^CRITICAL .* Critical fix\n.*\nHIGH .* High fix\n.*\n2 open fixes\.\nTo consider:\nMEDIUM .* Medium fix\n.*\nLOW .* Low fix\n.*\nNOTE HIGH .* High note\n/,
+    );
+    const summary = await Bun.file(`${outDir}/summary.md`).text();
+    expect(summary).toMatch(/Critical fix[\s\S]*High fix[\s\S]*Medium fix[\s\S]*Low fix[\s\S]*High note/);
+  });
+
   test("replaces an output file that is a symlink instead of writing through it", async () => {
     const repo = await makeRepo();
     await repo.write("src/app.ts", "export const a = 11;\n");

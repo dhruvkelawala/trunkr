@@ -1,5 +1,5 @@
 import type { Change } from "./change.ts";
-import { renderState, score, type FindingsState, type StateFinding } from "./findings.ts";
+import { actOn, renderState, score, type FindingsState, type StateFinding } from "./findings.ts";
 import { format, location, quotePath, type Outcome } from "./format.ts";
 import { git } from "./git.ts";
 import { markers } from "./markers.ts";
@@ -25,7 +25,7 @@ export function prSummary(outcome: Outcome, head: string, base: string, state: F
   const setup = changedSetup.length ? ["**Review setup changed**", "", ...[...new Set(changedSetup)].map((path) => `- \`${quotePath(path)}\``), ""].join("\n") : "";
   const stamp = `\nHead \`${head}\` · base \`${base}\`\n\n`;
   const mark = `${summaryMarker}\n`;
-  const prompts = outcome.findings.filter(({ tier }) => tier === "fix").map((finding) => promptForAgent(finding, head, finding.title));
+  const prompts = outcome.findings.filter(actOn).map((finding) => promptForAgent(finding, head, finding.title));
   const details = safeMarkdown(`${notice}${setup}${formatted.summary.slice(mark.length)}`) + (prompts.length ? `\n${prompts.join("\n\n")}\n` : "");
   const size = commentLimit - mark.length - stamp.length;
   let hidden = state ? `${renderState(state)}\n` : "";

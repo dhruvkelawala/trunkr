@@ -1,5 +1,5 @@
 import { mkdir, rm, writeFile } from "node:fs/promises";
-import type { FindingsState, StateRecord } from "./findings.ts";
+import { actOn, type FindingsState, type KeyedFinding, type StateRecord } from "./findings.ts";
 import { location, openFixes, openNotes, type Formatted } from "./format.ts";
 import { readPreviousReview } from "./note-answers.ts";
 
@@ -25,10 +25,11 @@ export function terminalSink(outDir: string, print: (text: string) => void = (te
       await writeFresh(`${outDir}/report.json`, `${JSON.stringify(outcome, null, 2)}\n`);
       await writeFresh(`${outDir}/summary.md`, summary);
       if (outcome.status === "complete") {
-        const lines = outcome.findings.map(
-          (finding) => `${finding.tier === "note" ? "NOTE " : ""}${finding.severity.toUpperCase()} ${location(finding)} ${finding.title}\n  ${finding.consequence}\n`,
-        );
-        print(lines.join("") + `${openFixes(outcome.fix_count ?? 0)}.\n`);
+        const line = (finding: KeyedFinding) =>
+          `${finding.tier === "note" ? "NOTE " : ""}${finding.severity.toUpperCase()} ${location(finding)} ${finding.title}\n  ${finding.consequence}\n`;
+        const consider = outcome.findings.filter((finding) => !actOn(finding));
+        print(outcome.findings.filter(actOn).map(line).join("") + `${openFixes(outcome.fix_count ?? 0)}.\n`);
+        if (consider.length) print(`To consider:\n${consider.map(line).join("")}`);
         if (outcome.score) print(`Confidence ${outcome.score.score}/5 · ${openNotes(outcome.findings)}.\n`);
       }
       print(`Report: ${outDir}/report.json\nSummary: ${outDir}/summary.md\n`);
