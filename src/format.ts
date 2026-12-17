@@ -1,7 +1,7 @@
 import { displayName } from "./brand.ts";
 import type { ChangedPath, Snapshot, Sourced } from "./change.ts";
 import type { PassTiming, PassUsage } from "./engine.ts";
-import { renderState, type FindingsState, type KeyedFinding, type Since, type StateFinding } from "./findings.ts";
+import { actOn, renderState, type FindingsState, type KeyedFinding, type Since, type StateFinding } from "./findings.ts";
 import { markers } from "./markers.ts";
 import type { Finding, Report } from "./report.ts";
 import type { LeftOut } from "./select.ts";
@@ -53,7 +53,7 @@ export function openNotes(findings: readonly KeyedFinding[]): string {
   return `${count} open note${count === 1 ? "" : "s"}`;
 }
 
-export const openFixes = (count: number) => `${count} open fix${count === 1 ? "" : "es"}`;
+export const toActOn = (count: number) => `${count} to act on`;
 
 /** `- Base: `abc` (inferred: how)`, or `- Description: exact (how)` when the value isn't shown. */
 function sourced<T>(label: string, field: Sourced<T>, show: (value: T) => string | null): string {
@@ -106,8 +106,9 @@ export function format(outcome: Outcome): Formatted {
     lines.push(`- Tokens, ${pass.pass}: ${pass.input_tokens} in (${pass.cached_input_tokens} cached), ${pass.output_tokens} out (${pass.reasoning_output_tokens} reasoning)`);
   }
   if (outcome.status === "complete") {
-    lines.push(`- Findings: ${openFixes(outcome.fix_count ?? 0)} (${outcome.dropped} dropped by verify)`, "");
-    for (const finding of outcome.findings) {
+    const consider = outcome.findings.filter((finding) => !actOn(finding));
+    lines.push(`- Findings: ${toActOn(outcome.fix_count ?? 0)}, ${consider.length} to consider (${outcome.dropped} dropped by verify)`, "");
+    const pushFinding = (finding: KeyedFinding) =>
       lines.push(
         `## ${finding.tier === "note" ? "Note · " : ""}${finding.severity}: ${finding.title}`,
         "",
@@ -119,7 +120,9 @@ export function format(outcome: Outcome): Formatted {
         ...(finding.suggestion ? [`- Suggestion: ${finding.suggestion}`] : []),
         "",
       );
-    }
+    outcome.findings.filter(actOn).forEach(pushFinding);
+    if (consider.length) lines.push("### To consider", "");
+    consider.forEach(pushFinding);
     if (outcome.fixed.length) {
       lines.push("## Fixed", "");
       for (const finding of outcome.fixed) lines.push(`- \`${location(finding)}\` ${finding.title}: fixed in ${short(finding.fixed_in ?? "")}`);

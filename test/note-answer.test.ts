@@ -25,7 +25,7 @@ test("uses both note answers to suppress matching notes at the next head", async
     cli("answer", out, filedKey, "filed", issue),
   ]);
   expect(answers.map(({ code }) => code)).toEqual([0, 0]);
-  expect(review.stdout).toContain("0 open fixes.");
+  expect(review.stdout).toContain("0 to act on.");
   expect(earlier.fix_count).toBe(0);
 
   await repo.write("src/app.ts", "export const a = 3;\n");
@@ -42,7 +42,7 @@ test("uses both note answers to suppress matching notes at the next head", async
   const reworded = { ...filed, title: "The display can show an old total", start_line: 42, end_line: 42 };
   const reviewAgain = await cli("review", "--previous", failedDir, "--saved-report", await savedReview([moved, reworded]), "--out", next);
   expect(reviewAgain.stderr).toBe("");
-  expect(reviewAgain.stdout).toContain("0 open fixes.");
+  expect(reviewAgain.stdout).toContain("0 to act on.");
   expect(reviewAgain.stdout).not.toContain("NOTE HIGH");
   const later = (await Bun.file(`${next}/report.json`).json()) as Outcome;
   expect(later.head).not.toBe(earlier.head);

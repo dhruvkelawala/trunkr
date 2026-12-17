@@ -27,7 +27,7 @@ describe("TerminalSink", () => {
 
     expect(result.findings).toBe(2);
     expect(printed).toMatch(/HIGH src\/app\.ts:3-5 Counter overflows\n  the total wraps\n[\s\S]*NOTE CRITICAL .* Limit can go negative/);
-    expect(printed).toContain("1 open fix.\n");
+    expect(printed).toContain("1 to act on.\nTo consider:\nNOTE CRITICAL");
     expect(printed).toContain("Confidence 2/5 · 1 open note.\n");
     expect(printed).toContain(`Report: ${outDir}/report.json`);
     expect(await Bun.file(`${outDir}/report.json`).exists()).toBe(true);
@@ -41,14 +41,14 @@ describe("TerminalSink", () => {
     expect(written.model).toBe("gpt-test");
     const summary = await Bun.file(`${outDir}/summary.md`).text();
     expect(summary).toContain("# trunkr review\n\n**Confidence 2/5** · 1 open note · 1 high finding open. Tests not run.\n");
-    expect(summary).toMatch(/## high: Counter overflows[\s\S]*## Note · critical: Limit can go negative/);
+    expect(summary).toMatch(/## high: Counter overflows[\s\S]*\n### To consider\n\n## Note · critical: Limit can go negative/);
     expect(summary).not.toContain("<details>");
     expect(parseState(summary)?.findings.map(({ tier }) => tier)).toEqual(["fix", "note"]);
     expect(summary).toContain("`src/app.ts:3-5` · correctness · confidence high");
     expect(summary).toContain("- Consequence: the total wraps");
   });
 
-  test("counts only open critical and high fixes in fix_count and lists the rest after the count as findings to consider", async () => {
+  test("counts only open critical and high fixes as to act on, in fix_count and both outputs, and groups the rest under To consider", async () => {
     const repo = await makeRepo();
     await repo.write("src/app.ts", "export const a = 6;\n");
     const outDir = await tempDir();
@@ -71,10 +71,13 @@ describe("TerminalSink", () => {
 
     expect(JSON.parse(await Bun.file(`${outDir}/report.json`).text()).fix_count).toBe(2);
     expect(printed).toMatch(
-      /^CRITICAL .* Critical fix\n.*\nHIGH .* High fix\n.*\n2 open fixes\.\nTo consider:\nMEDIUM .* Medium fix\n.*\nLOW .* Low fix\n.*\nNOTE HIGH .* High note\n/,
+      /^CRITICAL .* Critical fix\n.*\nHIGH .* High fix\n.*\n2 to act on\.\nTo consider:\nMEDIUM .* Medium fix\n.*\nLOW .* Low fix\n.*\nNOTE HIGH .* High note\n/,
     );
     const summary = await Bun.file(`${outDir}/summary.md`).text();
-    expect(summary).toMatch(/Critical fix[\s\S]*High fix[\s\S]*Medium fix[\s\S]*Low fix[\s\S]*High note/);
+    expect(summary).toContain("- Findings: 2 to act on, 3 to consider (0 dropped by verify)\n");
+    expect(summary).toMatch(
+      /## critical: Critical fix[\s\S]*## high: High fix[\s\S]*\n### To consider\n\n## medium: Medium fix[\s\S]*## low: Low fix[\s\S]*## Note · high: High note/,
+    );
   });
 
   test("replaces an output file that is a symlink instead of writing through it", async () => {

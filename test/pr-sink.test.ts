@@ -133,7 +133,16 @@ describe("PR review delivery", () => {
     const summary = f.summaries[0]!.body;
     for (const title of titles) expect(summary).toContain(title);
     expect([...summary.matchAll(/Prompt for AI agents · (.+)<\/summary>/g)].map((match) => match[1])).toEqual(["Critical fix", "High fix"]);
+    expect(summary).toContain("- Findings: 2 to act on, 3 to consider (0 dropped by verify)");
+    expect(summary).toMatch(/High fix[^]*\n### To consider\n\n## medium: Medium fix[^]*Low fix[^]*High note/);
     expect(parseState(summary)?.findings.map(({ title }) => title)).toEqual(titles);
+  }, subprocessTimeout);
+
+  test("leaves out the To consider heading when every open finding is to act on", async () => {
+    const f = await fixture();
+    await f.run();
+    expect(f.summaries[0]?.body).toContain("- Findings: 1 to act on, 0 to consider");
+    expect(f.summaries[0]?.body).not.toContain("To consider");
   }, subprocessTimeout);
 
   test("dry run previews only the critical and high fixes as inline comments", async () => {

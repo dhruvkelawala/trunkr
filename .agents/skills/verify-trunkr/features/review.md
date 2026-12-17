@@ -11,7 +11,7 @@ Run inside a repository, `trunkr review` reviews `origin/main..HEAD` plus staged
 - `review.ignored`: a file ignored by `origin/main`'s `.gitignore` is left out.
 - `review.readonly`: the repository's `.git` is byte-for-byte unchanged.
 - `review.findings`: the engine's verified findings are printed and written to both files.
-- `review.tiers`: earlier reports default to `fix`. Local output prints open high and critical fixes, their count (`fix_count`), then `To consider:` with medium and low fixes and notes.
+- `review.tiers`: earlier reports default to `fix`. Local output prints open high and critical fixes, then `N to act on.` (`fix_count`), then `To consider:` with medium and low fixes and notes. `summary.md` gives `- Findings: N to act on, M to consider` and groups the rest under `### To consider`.
 - `review.score`: the worst open fix sets the 0–5 confidence score, capped at 3 when coverage is incomplete. The terminal and summary show the open note count beside the score.
 - `review.pi`: review runs the Pi engine by default, and the Codex engine with `TRUNKR_ENGINE=codex`; a Pi preflight failure is reported in Pi's own words.
 - `review.state`: `summary.md` carries the same findings state and stable keys as `report.json` in a hidden `<!-- trunkr:state … -->` comment. `--previous` loads that state from a chosen report directory.
@@ -27,9 +27,9 @@ Run inside a repository, `trunkr review` reviews `origin/main..HEAD` plus staged
 
 Preconditions: the baseline state in [README.md](README.md).
 
-- **Review the seeded work.** `bun $V exec --run $RUN --cwd $RD/scratch/work -- trunkr review --saved-report $RD/saved --out $C/review > $C/review.txt 2>&1`. It exits 0, and `$C/review.txt` shows `0 open fixes.`, then `To consider:` and `MEDIUM app.ts:1 VERIFY-FINDING the limit goes negative`, because a medium fix is not counted in `fix_count`.
+- **Review the seeded work.** `bun $V exec --run $RUN --cwd $RD/scratch/work -- trunkr review --saved-report $RD/saved --out $C/review > $C/review.txt 2>&1`. It exits 0, and `$C/review.txt` shows `0 to act on.`, then `To consider:` and `MEDIUM app.ts:1 VERIFY-FINDING the limit goes negative`, because a medium fix is not counted in `fix_count`.
 - **Check the selection.** `jq -e '.selection == {selected:[{path:"app.ts",status:"M"},{path:"helper.ts",status:"A"}],leftOut:[]} and .coverage.status == "complete" and (.findings|length) == 1' $C/review/report.json` prints `true`. `.env` and `build/out.ts` are absent from both lists, because LocalTree never snapshots them.
-- **Check the summary.** `grep -c '^## medium: VERIFY-FINDING' $C/review/summary.md` prints `1`, and `summary.md` lists `app.ts` and `helper.ts` under "Selected (2)".
+- **Check the summary.** `grep -c '^## medium: VERIFY-FINDING' $C/review/summary.md` prints `1`, `grep -Fxc -e '- Findings: 0 to act on, 1 to consider (0 dropped by verify)' -e '### To consider' $C/review/summary.md` prints `2`, and `summary.md` lists `app.ts` and `helper.ts` under "Selected (2)".
 - **Check the score.** `grep -Fxc '**Confidence 3/5** · 0 open notes · 1 medium finding open. Tests not run.' $C/review/summary.md` prints `1`.
 - **Check the state.** `jq -e '.score == {score:3,reason:"1 medium finding open",scope:"Tests not run."} and .state.head == .head and .state.findings == [.findings[0] + {status:"open"}] and (.findings[0].key|test("^[0-9a-f]{12}$"))' $C/review/report.json` prints `true`, and `sed -n 's/^<!-- trunkr:state \(.*\) -->$/\1/p' $C/review/summary.md | jq -e --slurpfile r $C/review/report.json '. == $r[0].state'` prints `true`.
 - **Proof.** `bun $V doctor --run $RUN` exits 0 afterwards. Its scratch `.git` digest check is the second view that review wrote nothing to the repository. It was seen failing: a clean clone with no change, `git -C $RD/scratch clone -q origin base` reviewed the same way with `--out $C/review-absent`, gave `{"selected":[],"leftOut":[]}`, and the `jq -e` above printed `false` and exited 1. The score and state checks were seen failing on the parent of the commit that added them (4b23ca4): the score `grep` printed `0`, the state `jq -e` printed `false`, and the hidden-state comparison exited 4 because `summary.md` had no state.
@@ -63,7 +63,7 @@ The summary shows the full note after the fix. On `2e52433`, the tier check prin
 
 ### Answer notes and review again
 
-Seed a report with two notes and review it. Both notes appear, and the terminal prints `0 open fixes.`
+Seed a report with two notes and review it. Both notes appear, and the terminal prints `0 to act on.`
 
 ```sh
 mkdir "$RD/saved-notes" "$RD/saved-next"
@@ -95,7 +95,7 @@ jq -e '.status == "failed" and .fix_count == null and ([.state.findings[].answer
   "$C/review-refused/report.json"
 ```
 
-Resume from that result in a changed copy of the scratch repo. Move the first note and reword the second to exercise both kinds of matching. The terminal prints `0 open fixes.` and `Confidence 5/5 · 0 open notes.`. The report keeps both answers in its state and lists zero open findings.
+Resume from that result in a changed copy of the scratch repo. Move the first note and reword the second to exercise both kinds of matching. The terminal prints `0 to act on.` and `Confidence 5/5 · 0 open notes.`. The report keeps both answers in its state and lists zero open findings.
 
 ```sh
 cp -a "$RD/scratch/work" "$RD/scratch/next"
@@ -132,7 +132,7 @@ bun "$V" exec --run "$RUN" --cwd "$RD/scratch/work" -- env TRUNKR_TRY_FINDING_TI
   --saved-report "$RD/saved-frequency" --out "$C/review-frequency" > "$C/review-frequency.txt" 2>&1
 ```
 
-The default has six fix-tier findings and the calibration run five, but both count only the high and critical ones: each prints `2 open fixes.`, and the calibration run lists `NOTE MEDIUM app.ts:1 VERIFY-RARE correctness` last under `To consider:`. Both `jq` commands print `true`.
+The default has six fix-tier findings and the calibration run five, but both count only the high and critical ones: each prints `2 to act on.`, and the calibration run lists `NOTE MEDIUM app.ts:1 VERIFY-RARE correctness` last under `To consider:`. Both `jq` commands print `true`.
 
 ```sh
 jq -e '.fix_count == 2 and ([.findings[].tier] | all(. == "fix"))' "$C/review-frequency-default/report.json"
