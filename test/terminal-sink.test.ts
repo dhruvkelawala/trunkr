@@ -41,7 +41,7 @@ describe("TerminalSink", () => {
     expect(written.model).toBe("gpt-test");
     const summary = await Bun.file(`${outDir}/summary.md`).text();
     expect(summary).toContain("# trunkr review\n\n**Confidence 2/5** · 1 open note · 1 high finding open. Tests not run.\n");
-    expect(summary).toMatch(/## high: Counter overflows[\s\S]*\n### To consider\n\n## Note · critical: Limit can go negative/);
+    expect(summary).toMatch(/## high: Counter overflows[\s\S]*\n## To consider\n\n## Note · critical: Limit can go negative/);
     expect(summary).not.toContain("<details>");
     expect(parseState(summary)?.findings.map(({ tier }) => tier)).toEqual(["fix", "note"]);
     expect(summary).toContain("`src/app.ts:3-5` · correctness · confidence high");
@@ -76,7 +76,7 @@ describe("TerminalSink", () => {
     const summary = await Bun.file(`${outDir}/summary.md`).text();
     expect(summary).toContain("- Findings: 2 to act on, 3 to consider (0 dropped by verify)\n");
     expect(summary).toMatch(
-      /## critical: Critical fix[\s\S]*## high: High fix[\s\S]*\n### To consider\n\n## medium: Medium fix[\s\S]*## low: Low fix[\s\S]*## Note · high: High note/,
+      /## critical: Critical fix[\s\S]*## high: High fix[\s\S]*\n## To consider\n\n## medium: Medium fix[\s\S]*## low: Low fix[\s\S]*## Note · high: High note/,
     );
   });
 

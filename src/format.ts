@@ -121,7 +121,7 @@ export function format(outcome: Outcome): Formatted {
         "",
       );
     outcome.findings.filter(actOn).forEach(pushFinding);
-    if (consider.length) lines.push("### To consider", "");
+    if (consider.length) lines.push("## To consider", "");
     consider.forEach(pushFinding);
     if (outcome.fixed.length) {
       lines.push("## Fixed", "");

@@ -134,7 +134,7 @@ describe("PR review delivery", () => {
     for (const title of titles) expect(summary).toContain(title);
     expect([...summary.matchAll(/Prompt for AI agents · (.+)<\/summary>/g)].map((match) => match[1])).toEqual(["Critical fix", "High fix"]);
     expect(summary).toContain("- Findings: 2 to act on, 3 to consider (0 dropped by verify)");
-    expect(summary).toMatch(/High fix[^]*\n### To consider\n\n## medium: Medium fix[^]*Low fix[^]*High note/);
+    expect(summary).toMatch(/High fix[^]*\n## To consider\n\n## medium: Medium fix[^]*Low fix[^]*High note/);
     expect(parseState(summary)?.findings.map(({ title }) => title)).toEqual(titles);
   }, subprocessTimeout);
 
