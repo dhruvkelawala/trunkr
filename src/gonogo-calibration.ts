@@ -168,3 +168,24 @@ export function calibrationScore(findings: CalibrationFinding[], runs: number[],
     agreement: agreementOf(findings, opus, neon),
   };
 }
+
+// The final screen judges findings, not distinct defects. Unsure is judged
+// but not wrong. In the union, a wrong vote takes precedence over unsure.
+export function wrongRates(findings: CalibrationFinding[], { opus, neon }: RealityJudgements) {
+  const judged = findings.length;
+  function rates(...judges: Assessments[]) {
+    let wrong = 0;
+    let unsure = 0;
+    for (const { id } of findings) {
+      const labels = judges.map((judge) => verdict(judge, id).label);
+      if (labels.includes("not-real")) wrong++;
+      else if (labels.includes("unsure")) unsure++;
+    }
+    return { judged, wrong, unsure, wrongRate: judged ? wrong / judged : null };
+  }
+  function individual(judge: Assessments) {
+    const result = rates(judge);
+    return { ...result, passed: judged ? 10 * result.wrong <= judged : null };
+  }
+  return { opus: individual(opus), neon: individual(neon), both: rates(opus, neon) };
+}

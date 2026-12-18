@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { calibrationSession, calibrationScore, confirmedDefects, severeGuardrail, readCalibration, type CalibrationFinding } from "../src/gonogo-calibration.ts";
+import { wrongRates, calibrationSession, calibrationScore, confirmedDefects, severeGuardrail, readCalibration, type CalibrationFinding } from "../src/gonogo-calibration.ts";
 
 const finding = (id: string, tier: CalibrationFinding["tier"] = "fix", run: 1 | 2 = 1): CalibrationFinding => ({
   id, snapshot: "snapshot", run, tier, severity: "medium", path: "src/app.ts",
@@ -88,4 +88,21 @@ for (const { outcome, current, missing, movedToNote } of [
   const reference = confirmedDefects(baseline, both);
 
   expect(severeGuardrail(current, reference, both)).toEqual({ passed: false, protected: 1, missing, movedToNote });
+});
+
+test("wrong rates count findings, including notes and unsure, with the 10% boundary per judge", () => {
+  const findings = Array.from({ length: 10 }, (_, i) => finding(String(i), i ? "fix" : "note"));
+  const session = calibrationSession("snapshot", findings, "seed");
+  const votes = (wrong: string[]) => answers(session, [
+    { ids: wrong, label: "not-real", worth: "not-applicable" },
+    { ids: ["9"], label: "unsure", worth: "not-applicable" },
+    { ids: findings.map(({ id }) => id).filter(id => id !== "9" && !wrong.includes(id)), label: "real", worth: "yes" },
+  ]);
+  const jury = { opus: votes(["0"]), neon: votes(["0", "1"]) };
+  expect(wrongRates(findings, jury)).toEqual({
+    opus: { judged: 10, wrong: 1, unsure: 1, wrongRate: 0.1, passed: true },
+    neon: { judged: 10, wrong: 2, unsure: 1, wrongRate: 0.2, passed: false },
+    both: { judged: 10, wrong: 2, unsure: 1, wrongRate: 0.2 },
+  });
+  expect(wrongRates([], jury).opus).toEqual({ judged: 0, wrong: 0, unsure: 0, wrongRate: null, passed: null });
 });

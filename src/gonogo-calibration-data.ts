@@ -58,14 +58,15 @@ export async function judgingDirectory(dir: string, stage: "calibration" | "caug
   return { path, seed };
 }
 
-type CompletedReplay = { status: string; trunkr?: string; inputs?: RunInputs };
+type CompletedReplay = { manifestSha256?: string; status: string; trunkr?: string; inputs?: RunInputs };
 type ReplayReport = RunReport & { base?: string; head?: string; reason?: string; findings: (RunReport["findings"][number] & { tier?: "fix" | "note" })[] };
 
-function calibrationManifest(body: string, decidingOnly: boolean): {
-  snapshots: CalibrationSnapshot[]; settings: Manifest["settings"]; gate: GateSnapshot[];
+function calibrationManifest(body: string, decidingOnly: boolean, finalHeldOut: boolean): {
+  snapshots: CalibrationSnapshot[]; settings: Manifest["settings"]; prompts?: Manifest["prompts"]; gate: GateSnapshot[];
 } {
-  const raw = JSON.parse(body) as { kind?: string; version?: number; snapshots?: CalibrationSnapshot[]; settings?: Manifest["settings"] } | null;
+  const raw = JSON.parse(body) as { kind?: string; version?: number; snapshots?: CalibrationSnapshot[]; settings?: Manifest["settings"]; prompts?: Manifest["prompts"] } | null;
   if (raw?.kind !== "calibration-ranges") {
+    if (finalHeldOut) throw new CalibrationError("--final-held-out requires a held-out range manifest");
     const manifest = parseManifest(body);
     const replayed = toReplay(manifest, decidingOnly ? ["deciding"] : cohorts);
     const snapshots = replayed.map(({ id, repo, head, cohort: partition, base }) => ({ id, repo, head, partition, base: base.sha }));
@@ -86,40 +87,53 @@ function calibrationManifest(body: string, decidingOnly: boolean): {
   if (new Set(raw.snapshots.map(({ partition }) => partition)).size > 1) {
     throw new CalibrationError("score tuning and held-out ranges in separate manifests");
   }
-  if (raw.snapshots.some(({ partition }) => partition === "held-out")) {
+  const heldOut = raw.snapshots[0]?.partition === "held-out";
+  if (finalHeldOut && !heldOut) throw new CalibrationError("--final-held-out requires a held-out range manifest");
+  if (heldOut && !finalHeldOut) {
     throw new CalibrationError("held-out ranges stay sealed during initial calibration");
   }
-  return { snapshots: raw.snapshots, settings: raw.settings, gate: [] };
+  return { snapshots: raw.snapshots, settings: raw.settings, gate: [], ...(raw.prompts ? { prompts: raw.prompts } : {}) };
 }
 
-export async function loadCalibration(dir: string, repetitions: 1 | 2, decidingOnly = false) {
+export async function frozenCalibration(dir: string, decidingOnly: boolean, finalHeldOut: boolean) {
   const body = await text(`${dir}/manifest.json`);
   const manifestSha256 = sha256(body);
   if (manifestSha256 !== (await text(`${dir}/manifest.json.sha256`)).split(/\s/)[0]) {
     throw new CalibrationError("the calibration manifest does not match its frozen checksum");
   }
-  const manifest = calibrationManifest(body, decidingOnly);
-  const snapshots: CalibrationSnapshot[] = [];
-  const findings: CalibrationFinding[] = [];
-  const runNumbers = repetitions === 1 ? [1] as const : [1, 2] as const;
-  const finished: CompletedReplay[] = [];
-  const replayHashes: string[] = [];
-  const completedSnapshots = new Set<string>();
+  const manifest = calibrationManifest(body, decidingOnly, finalHeldOut);
   const ids = new Set<string>();
-  let failed = 0;
-  const nothingToReview: { snapshot: string; run: number }[] = [];
-  let baseDisagreements = 0;
   for (const snapshot of manifest.snapshots) {
     if (typeof snapshot.id !== "string" || !plainId.test(snapshot.id) || typeof snapshot.repo !== "string" ||
         !repoName.test(snapshot.repo) || typeof snapshot.head !== "string" || !commit.test(snapshot.head) || ids.has(snapshot.id)) {
       throw new CalibrationError("the corpus contains an invalid or duplicate snapshot");
     }
     ids.add(snapshot.id);
+  }
+  return { ...manifest, manifestSha256 };
+}
+
+export async function loadCalibration(dir: string, repetitions: 1 | 2, decidingOnly = false, finalHeldOut = false) {
+  const manifest = await frozenCalibration(dir, decidingOnly, finalHeldOut);
+  const { manifestSha256 } = manifest;
+  const snapshots: CalibrationSnapshot[] = [];
+  const findings: CalibrationFinding[] = [];
+  const runNumbers = repetitions === 1 ? [1] as const : [1, 2] as const;
+  const finished: CompletedReplay[] = [];
+  const replayHashes: string[] = [];
+  const completedSnapshots = new Set<string>();
+  let failed = 0;
+  const nothingToReview: { snapshot: string; run: number }[] = [];
+  let baseDisagreements = 0;
+  for (const snapshot of manifest.snapshots) {
     const bases = new Set<string>();
     for (const run of runNumbers) {
       const path = `${dir}/runs/${snapshot.id}/run${run}`;
       if (!await exists(`${path}/done.json`)) throw new CalibrationError("finish replaying the frozen snapshots before calibrating");
       const done = await json<CompletedReplay>(`${path}/done.json`);
+      if (finalHeldOut && (done.manifestSha256 !== manifestSha256 || done.inputs?.frequencyChecks)) {
+        throw new CalibrationError("the final replay must use this frozen manifest and the default prompts");
+      }
       finished.push(done);
       const reportPath = `${path}/out/report.json`;
       const report = await exists(reportPath) ? await json<ReplayReport>(reportPath) : null;
