@@ -11,6 +11,7 @@ import { caughtGuardrail, caughtSession, caughtTotals, gateCaught, readCaught, t
 import { claudeJudge, JudgeModelMismatch, JudgeToolError, waitForJudgeRetry, type Judge, type JudgeDiagnostics, type JudgeFailureReason } from "./gonogo-judges.ts";
 import { passMarkReport, replayHeldOut } from "./gonogo-held-out.ts";
 import { neonJudge } from "./gonogo-neon-judge.ts";
+import { pinnedPrompts, type PromptPin } from "./gonogo-replay.ts";
 import { checkoutFor, makeStores } from "./gonogo-workplace.ts";
 import { sha256 } from "./selector-gate.ts";
 
@@ -66,6 +67,7 @@ function options(args: string[]) {
   let repetitions: 1 | 2 = 2;
   let baseline: string | null = null;
   let decidingBaseline: string | null = null;
+  let promptsRef: string | null = null;
   let judge: JudgeName | undefined;
   let stage: Stage = "calibration";
   let decidingOnly = false;
@@ -78,7 +80,8 @@ function options(args: string[]) {
     const value = rest[i++];
     if (!value) throw new CalibrationError(usage);
     if (flag === "--baseline" && value.startsWith("/")) baseline = value;
-    else if (flag === "--deciding-baseline" && value.startsWith("/")) decidingBaseline = value;
+    else if (flag === "--prompts-ref" && !value.startsWith("-")) promptsRef = value;
+    else if (flag === "--deciding-baseline" && command === "score" && value.startsWith("/")) decidingBaseline = value;
     else if (flag === "--protocol" && (value === "screen" || value === "confirm")) protocol = value;
     else if (flag === "--runs" && (value === "1" || value === "2")) repetitions = value === "1" ? 1 : 2;
     else if (flag === "--judge" && command === "judge" && isJudgeName(value)) judge = value;
@@ -94,22 +97,23 @@ function options(args: string[]) {
       throw new CalibrationError("the final held-out measurement uses one screen run with Opus and Neon only");
     }
     repetitions = 1;
-    if (!decidingBaseline) throw new CalibrationError("supply --deciding-baseline <absolute report-screen.json>");
-  } else if (decidingBaseline) throw new CalibrationError("--deciding-baseline requires --final-held-out");
+    if (!promptsRef) throw new CalibrationError("supply --prompts-ref <ref> for the final measurement");
+    if (command === "score" && !decidingBaseline) throw new CalibrationError("supply --deciding-baseline <absolute report-screen.json>");
+  } else if (decidingBaseline || promptsRef) throw new CalibrationError("--deciding-baseline and --prompts-ref require --final-held-out");
   if (command === "replay") {
     if (baseline || decidingOnly || seen.has("--protocol") || (seen.has("--runs") && repetitions !== 1)) throw new CalibrationError(usage);
-    return { command, directory, finalHeldOut, jobs, decidingBaseline } as const;
+    return { command, directory, finalHeldOut, jobs, promptsRef } as const;
   }
   const caught = stage === "caught";
   if (caught && judge === "fable") throw new CalibrationError("caught is judged by Opus and Neon");
   if (protocol === "screen" && judge === "fable") throw new CalibrationError("Fable requires --protocol confirm");
   const names: JudgeName[] = judge ? [judge] : protocol === "confirm" && !caught ? ["fable"] : primaryNames;
-  return { command, directory, baseline, repetitions, jobs, names, stage, decidingOnly, protocol, finalHeldOut, decidingBaseline } as const;
+  return { command, directory, baseline, repetitions, jobs, names, stage, decidingOnly, protocol, finalHeldOut, promptsRef, decidingBaseline } as const;
 }
 
-const usage = "usage: bun src/gonogo-calibration-cli.ts replay <dir> --final-held-out --deciding-baseline <report-screen.json> [--jobs <n>]\n" +
-  "       bun src/gonogo-calibration-cli.ts judge <dir> [--final-held-out --deciding-baseline <report-screen.json>] [--protocol screen|confirm] [--stage caught] [--judge opus|neon|fable] [--baseline <report.json>] [--cohort deciding] [--runs 1|2] [--jobs <n>]\n" +
-  "       bun src/gonogo-calibration-cli.ts score <dir> [--final-held-out --deciding-baseline <report-screen.json>] [--protocol screen|confirm] [--baseline <report.json>] [--cohort deciding] [--runs 1|2]\n" +
+const usage = "usage: bun src/gonogo-calibration-cli.ts replay <dir> --final-held-out --prompts-ref <ref> [--jobs <n>]\n" +
+  "       bun src/gonogo-calibration-cli.ts judge <dir> [--final-held-out --prompts-ref <ref>] [--protocol screen|confirm] [--stage caught] [--judge opus|neon|fable] [--baseline <report.json>] [--cohort deciding] [--runs 1|2] [--jobs <n>]\n" +
+  "       bun src/gonogo-calibration-cli.ts score <dir> [--final-held-out --prompts-ref <ref> --deciding-baseline <report-screen.json>] [--protocol screen|confirm] [--baseline <report.json>] [--cohort deciding] [--runs 1|2]\n" +
   "       bun src/gonogo-calibration-cli.ts advance <tuning-dir> --best <report-screen.json>\n" +
   "screen (default) uses Opus and Neon. judge --protocol confirm dispatches Fable after both stages are complete.\n";
 
@@ -126,7 +130,7 @@ function pooledPrecision(rows: ReferenceRow[]) {
 
 const reportPath = (dir: string, protocol: ScoringProtocol) => `${dir}/report-${protocol}.json`;
 
-type ScoreRequest = { finalHeldOut?: boolean; decidingBaseline?: string | null; repetitions: 1 | 2; decidingOnly: boolean; protocol: ScoringProtocol; baseline: string | null };
+type ScoreRequest = { finalHeldOut?: boolean; promptsRef?: string | null; decidingBaseline?: string | null; repetitions: 1 | 2; decidingOnly: boolean; protocol: ScoringProtocol; baseline: string | null };
 type Binding = { attempt: string; repetitions: 1 | 2; decidingOnly: boolean; inputsSha256: string };
 const currentPath = (dir: string, protocol: ScoringProtocol) => `${dir}/current-${protocol}.json`;
 const digest = (value: unknown) => sha256(JSON.stringify(value));
@@ -388,7 +392,7 @@ function makeJudges(key: string, workRoot: string): Record<JudgeName, Judge> {
   };
 }
 
-async function judgeAll(dir: string, sessions: SessionEntry[], jobs: number, names: JudgeName[], stage: Stage, protocol: ScoringProtocol) {
+async function judgeAll(dir: string, sessions: SessionEntry[], jobs: number, names: JudgeName[], stage: Stage, protocol: ScoringProtocol, pin?: PromptPin) {
   const key = process.env.TRUNKR_MODEL_KEY;
   if (!key) throw new CalibrationError("TRUNKR_MODEL_KEY is not set");
   const work = await mkdtemp(`${dir}/work-`);
@@ -482,7 +486,7 @@ async function judgeAll(dir: string, sessions: SessionEntry[], jobs: number, nam
     await writeCalibrationJson(holdPath(dir, names), { stage, names });
     failure ??= new CalibrationError(outage);
   }
-  const progress = { protocol, snapshotsProcessed: processed, probableOutage, judging: Object.fromEntries(names.map((name) => [name, judging[name]])) };
+  const progress = { protocol, ...pin, snapshotsProcessed: processed, probableOutage, judging: Object.fromEntries(names.map((name) => [name, judging[name]])) };
   const progressFile = `progress-${protocol}${names.length === 1 ? `-${names[0]}` : ""}.json`;
   await writeCalibrationJson(`${dir}/${progressFile}`, progress);
   if (failure) {
@@ -650,14 +654,15 @@ async function evaluate(dir: string, args: Evaluation) {
   const readOnly = args.command === "verify";
   const seen = readOnly ? args.seen : new Set([dir]);
   const corpus = await loadCalibration(dir, repetitions, decidingOnly, args.finalHeldOut);
+  const pin = args.promptsRef ? await pinnedPrompts(args.promptsRef) : undefined;
+  if (args.finalHeldOut) requireFinalPrompts(pin?.prompts, corpus.replays.inputs?.prompts);
   const deciding = args.decidingBaseline ? await decidingReference(args.decidingBaseline) : null;
-  if (args.finalHeldOut) requireFinalPrompts(deciding?.prompts, corpus.replays.inputs?.prompts);
   const baseline = args.baseline ? await baselineOf(args.baseline, dir, corpus, decidingOnly, protocol, seen) : null;
   const { path, seed } = await judgingDirectory(dir, "calibration", readOnly);
   await checkHold(path, primaryNames);
   const sessions = sessionsOf(corpus, seed, [...corpus.findings, ...(baseline?.defects.flat() ?? [])]);
   if (args.command === "judge" && args.stage === "calibration" && !args.names.includes("fable")) {
-    print(await judgeAll(path, sessions, args.jobs, args.names, "calibration", protocol));
+    print(await judgeAll(path, sessions, args.jobs, args.names, "calibration", protocol, pin));
     return;
   }
 
@@ -694,8 +699,8 @@ async function evaluate(dir: string, args: Evaluation) {
   if (args.command === "judge") throw new CalibrationError(usage);
   const inputsSha256 = digest([corpus.replayHashes, seed, caught.seed, ordinary.hashes, gate.hashes, baseline?.hash]);
   const result = scoreAll(corpus, ordinary, baseline, gate, protocol, { attempt: args.attempt, repetitions, decidingOnly, inputsSha256 });
-  const passMark = deciding
-    ? passMarkReport(corpus, result.excluded, ordinary.judgements, deciding)
+  const passMark = deciding && pin
+    ? passMarkReport(corpus, result.excluded, ordinary.judgements, deciding, pin)
     : null;
   return { ...result, passMark };
 }
@@ -705,8 +710,7 @@ async function main() {
   const args = options(process.argv.slice(2));
   const dir = await privateDirectory(args.directory);
   if (args.command === "replay") {
-    const deciding = args.decidingBaseline ? await decidingReference(args.decidingBaseline) : null;
-    print(await replayHeldOut(dir, args.finalHeldOut, args.jobs, deciding?.prompts));
+    print(await replayHeldOut(dir, args.finalHeldOut, args.jobs, args.promptsRef));
     return;
   }
   if (args.command === "advance") {

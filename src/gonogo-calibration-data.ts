@@ -62,11 +62,10 @@ export async function judgingDirectory(dir: string, stage: "calibration" | "caug
 }
 
 export function requireFinalPrompts(expected: RunInputs["prompts"] | undefined, actual: RunInputs["prompts"] | undefined) {
-  if (!expected || !actual ||
-      ["pi-system.md", "review.md", "verify.md"].some(name => !expected[name]) ||
+  if (!expected || !actual || !Object.keys(expected).length ||
       Object.keys(expected).length !== Object.keys(actual).length ||
       Object.entries(expected).some(([name, hash]) => !/^[0-9a-f]{64}$/.test(hash) || actual[name] !== hash)) {
-    throw new CalibrationError("the final measurement requires all prompts to match the deciding baseline");
+    throw new CalibrationError("the final measurement requires all prompts to match --prompts-ref");
   }
 }
 

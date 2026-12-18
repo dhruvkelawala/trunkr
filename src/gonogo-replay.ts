@@ -1,8 +1,8 @@
 // Frozen replay inputs and completion records shared by PRs and local ranges.
 import { lstat, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
-import { git } from "./git.ts";
-import { requireFinalPrompts } from "./gonogo-calibration-data.ts";
+import { git, gitBytes, nulSeparated } from "./git.ts";
+import { CalibrationError, requireFinalPrompts } from "./gonogo-calibration-data.ts";
 import type { GateSnapshot, Manifest } from "./gonogo-corpus.ts";
 import { engineInputs, type RunInputs } from "./gonogo-runs.ts";
 import { piPath, piVersion } from "./pi-engine.ts";
@@ -20,10 +20,33 @@ export function hostEnv(): Record<string, string> {
   return env;
 }
 
-export async function promptHashes(): Promise<Record<string, string>> {
-  const hashes: Record<string, string> = {};
-  for (const name of (await readdir(`${home}/prompts`)).sort()) hashes[name] = sha256(await readFile(`${home}/prompts/${name}`));
+export async function promptHashes(): Promise<RunInputs["prompts"]> {
+  const hashes: RunInputs["prompts"] = Object.create(null);
+  for (const path of (await filesUnder("prompts")).sort()) {
+    hashes[path.slice("prompts/".length)] = sha256(await readFile(`${home}/${path}`));
+  }
   return hashes;
+}
+
+export type PromptPin = { promptsRef: string; promptsCommit: string; prompts: RunInputs["prompts"] };
+
+/** Resolve once in trunkr's repository. Read every blob from that commit,
+ * even when the caller or the runner has a different checkout. */
+export async function pinnedPrompts(promptsRef: string): Promise<PromptPin> {
+  const options = { cwd: home, env: { GIT_NO_REPLACE_OBJECTS: "1", GIT_NO_LAZY_FETCH: "1" } };
+  try {
+    const promptsCommit = (await git(["rev-parse", "--verify", "--end-of-options", `${promptsRef}^{commit}`], options)).trim();
+    const paths = nulSeparated(await gitBytes(["ls-tree", "-rz", "--name-only", promptsCommit, "--", "prompts/"], options));
+    const prompts: RunInputs["prompts"] = Object.create(null);
+    for (const path of paths) {
+      const bytes = await gitBytes(["show", "--no-textconv", `${promptsCommit}:${path}`], options);
+      prompts[path.slice("prompts/".length)] = sha256(bytes);
+    }
+    if (paths.length) return { promptsRef, promptsCommit, prompts };
+  } catch {
+    throw new CalibrationError("could not read --prompts-ref from the local trunkr repository");
+  }
+  throw new CalibrationError("--prompts-ref has no files under prompts/");
 }
 
 /** The trunkr commit the replays run, with "+dirty" when its checkout has changes. */
@@ -40,6 +63,9 @@ export async function trunkrVersion(): Promise<string> {
 async function filesUnder(path: string): Promise<string[]> {
   const root = resolve(home);
   const entries = await readdir(`${root}/${path}`, { recursive: true, withFileTypes: true });
+  if (path === "prompts" && entries.some(entry => !entry.isFile() && !entry.isDirectory())) {
+    throw new CalibrationError("prompts/ must contain only regular files and directories");
+  }
   return entries.filter((entry) => entry.isFile()).map((entry) => `${resolve(entry.parentPath).slice(root.length + 1)}/${entry.name}`);
 }
 
@@ -62,7 +88,7 @@ export async function runInputs(env: Record<string, string | undefined>): Promis
 
 export const runDir = (dir: string, snapshot: { id: string }, run: 1 | 2) => `${dir}/runs/${snapshot.id}/run${run}`;
 
-export type LocalRange = { id: string; source: string; base: string; head: string; prompts: RunInputs["prompts"] };
+export type LocalRange = { id: string; source: string; base: string; head: string; pin: PromptPin };
 
 export async function replayOnce(dir: string, manifest: Pick<Manifest, "settings"> & { manifestSha256?: string }, snapshot: GateSnapshot | LocalRange, run: 1 | 2, key: string, secrets: string[]): Promise<{ status: string }> {
   const out = runDir(dir, snapshot, run);
@@ -90,7 +116,7 @@ export async function replayOnce(dir: string, manifest: Pick<Manifest, "settings
     TRUNKR_VERIFY_EFFORT: manifest.settings.verifyEffort,
   };
   const inputs = await runInputs(env);
-  if ("source" in snapshot) requireFinalPrompts(snapshot.prompts, inputs.prompts);
+  if ("source" in snapshot) requireFinalPrompts(snapshot.pin.prompts, inputs.prompts);
   const started = Date.now();
   const child = Bun.spawn([`${home}/bin/trunkr`, ...args], { cwd: out, env, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
   const [stdout, stderr, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
@@ -106,6 +132,11 @@ export async function replayOnce(dir: string, manifest: Pick<Manifest, "settings
   }
   // The report decides, as it does when the runs are scored; the exit code is kept beside it.
   const status = report?.status ?? "failed";
-  await writeFile(`${out}/done.json`, `${JSON.stringify({ status, exit: code, seconds: Math.round((Date.now() - started) / 1000), trunkr: await trunkrVersion(), inputs, manifestSha256: manifest.manifestSha256 })}\n`);
+  const done = {
+    status, exit: code, seconds: Math.round((Date.now() - started) / 1000), trunkr: await trunkrVersion(), inputs,
+    manifestSha256: manifest.manifestSha256,
+    ...("source" in snapshot ? { promptsRef: snapshot.pin.promptsRef, promptsCommit: snapshot.pin.promptsCommit } : {}),
+  };
+  await writeFile(`${out}/done.json`, `${JSON.stringify(done)}\n`);
   return { status };
 }

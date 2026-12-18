@@ -2,7 +2,7 @@ import { lstat, mkdir } from "node:fs/promises";
 import { precisionOf, wrongRates, type CalibrationJudgements } from "./gonogo-calibration.ts";
 import { CalibrationError, frozenCalibration, json, requireFinalPrompts, type loadCalibration } from "./gonogo-calibration-data.ts";
 import { caughtTotals, type GateCaught } from "./gonogo-calibration-gate.ts";
-import { replayOnce, runDir, runInputs, trunkrVersion, type LocalRange } from "./gonogo-replay.ts";
+import { pinnedPrompts, replayOnce, runDir, runInputs, trunkrVersion, type LocalRange, type PromptPin } from "./gonogo-replay.ts";
 import { sameInputs, type RunInputs } from "./gonogo-runs.ts";
 import { frequencyChecksEnabled } from "./report.ts";
 
@@ -13,9 +13,10 @@ async function localFolder(path: string) {
   if (!(await lstat(path)).isDirectory()) throw new CalibrationError("replay folders must be local directories");
 }
 
-export async function replayHeldOut(dir: string, finalHeldOut: boolean, jobs: number, expected: RunInputs["prompts"] | undefined) {
+export async function replayHeldOut(dir: string, finalHeldOut: boolean, jobs: number, promptsRef: string | null) {
   const manifest = await frozenCalibration(dir, false, finalHeldOut);
-  if (!finalHeldOut) throw new CalibrationError("replay requires --final-held-out");
+  if (!finalHeldOut || !promptsRef) throw new CalibrationError("replay requires --final-held-out and --prompts-ref");
+  const pin = await pinnedPrompts(promptsRef);
   if (frequencyChecksEnabled(process.env)) throw new CalibrationError("unset TRUNKR_TRY_FINDING_TIERS for the final measurement");
   if ([manifest.settings.model, process.env.TRUNKR_VERIFY_MODEL].some(model => model && /fable/i.test(model))) {
     throw new CalibrationError("the final measurement never uses Fable");
@@ -24,8 +25,8 @@ export async function replayHeldOut(dir: string, finalHeldOut: boolean, jobs: nu
   if (!key) throw new CalibrationError("TRUNKR_MODEL_KEY is not set");
   if (!process.env.TRUNKR_CODEX) throw new CalibrationError("set TRUNKR_CODEX to the codex that ci/install-codex.sh installed");
   const inputs = await runInputs({ ...process.env, TRUNKR_MODEL: manifest.settings.model });
-  requireFinalPrompts(expected, inputs.prompts);
-  if (manifest.prompts) requireFinalPrompts(expected, manifest.prompts);
+  requireFinalPrompts(pin.prompts, inputs.prompts);
+  if (manifest.prompts) requireFinalPrompts(pin.prompts, manifest.prompts);
   const trunkr = await trunkrVersion();
   const pending: LocalRange[] = [];
   await localFolder(`${dir}/runs`);
@@ -38,7 +39,7 @@ export async function replayHeldOut(dir: string, finalHeldOut: boolean, jobs: nu
       if (done.manifestSha256 !== manifest.manifestSha256 || done.trunkr !== trunkr || !sameInputs([done, { inputs }]).identical) {
         throw new CalibrationError("resume requires the same frozen manifest, trunkr revision and replay inputs");
       }
-    } else pending.push({ id, source, base, head, prompts: inputs.prompts });
+    } else pending.push({ id, source, base, head, pin });
   }
 
   let next = 0;
@@ -54,19 +55,20 @@ export async function replayHeldOut(dir: string, finalHeldOut: boolean, jobs: nu
   };
   await Promise.all(Array.from({ length: Math.min(jobs, pending.length) }, worker));
   process.stderr.write("\n");
-  return { replaysRun: finished, statuses };
+  return { replaysRun: finished, statuses, promptsRef, promptsCommit: pin.promptsCommit };
 }
 
 type DecidingBaseline = {
   file: string;
   hash: string;
+  prompts: RunInputs["prompts"] | undefined;
   reference: {
     rows: { range: { repo: string; partition: string }; included: boolean; caught: GateCaught | null }[];
     runNumbers: (1 | 2)[];
   };
 };
 
-export function passMarkReport(corpus: Corpus, excluded: Set<string>, jury: CalibrationJudgements, baseline: DecidingBaseline) {
+export function passMarkReport(corpus: Corpus, excluded: Set<string>, jury: CalibrationJudgements, baseline: DecidingBaseline, pin: PromptPin) {
   const { rows, runNumbers } = baseline.reference;
   const deciding = rows.filter(row => row.included && row.range.partition === "deciding");
   const empty = new Set(corpus.nothingToReview.map(row => row.snapshot));
@@ -85,13 +87,17 @@ export function passMarkReport(corpus: Corpus, excluded: Set<string>, jury: Cali
       },
       findingsJudged: findings.length,
       ...wrongRates(findings, jury),
-      realFindingsAgainstCodex: { status: "not measurable on held-out", caught },
+      realFindingsAgainstCodex: {
+        status: "not measurable on held-out", caught,
+        caughtSource: "pre-v0.0.2 deciding baseline", baselinePrompts: baseline.prompts ?? null,
+      },
       sideFigure: { opusWorthFixing: precisionOf(findings, jury.opus) },
     };
   }
   const repos = new Set(corpus.snapshots.map(row => row.repo));
   return {
     protocol: "screen", manifestSha256: corpus.manifestSha256, maximumWrongRate: 0.1,
+    ...pin,
     decidingBaseline: { file: baseline.file, hash: baseline.hash },
     repositories: Object.fromEntries([...repos].map(repo => [repo, figures(repo)])),
     total: figures(),
