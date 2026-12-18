@@ -133,6 +133,21 @@ export function format(outcome: Outcome): Formatted {
     const { selected, leftOut } = outcome.selection;
     lines.push("## Files", "", `Selected (${selected.length}):`, "");
     for (const file of selected) lines.push(`- \`${quotePath(file.path)}\`${file.from === undefined ? "" : `, renamed from \`${quotePath(file.from)}\``}`);
+    const { coverage } = outcome;
+    if (coverage && (coverage.status === "incomplete" || coverage.reviewed_files < coverage.selected_files)) {
+      const paths = new Set(selected.map(({ path }) => path));
+      const skipped = coverage.skipped?.filter(({ path }) => paths.has(path)) ?? [];
+      if (skipped.length) {
+        lines.push("", `Not reviewed (${skipped.length}):`, "");
+        for (const { path, reason } of skipped) lines.push(`- \`${quotePath(path)}\`: ${reason}`);
+      }
+      const missing = coverage.selected_files - coverage.reviewed_files - skipped.length;
+      if (missing > 0) lines.push("", `The reviewer gave no reason for ${missing} file${missing === 1 ? "" : "s"}.`);
+      if (coverage.context_limits?.length) {
+        lines.push("", "Context limits:", "");
+        for (const limit of coverage.context_limits) lines.push(`- ${limit}`);
+      }
+    }
     if (leftOut.length) {
       lines.push("", `Left out (${leftOut.length}):`, "");
       for (const file of leftOut) lines.push(`- \`${quotePath(file.path)}\`: ${file.reason}${file.from === undefined ? "" : ` (renamed from \`${quotePath(file.from)}\`)`}`);

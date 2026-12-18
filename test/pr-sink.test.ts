@@ -85,6 +85,22 @@ async function fixture() {
 }
 
 describe("PR review delivery", () => {
+  test("posts skipped files and context limits even when the report miscounts the selection", async () => {
+    const f = await fixture();
+    await f.repo.write("src/helper.ts", "export const limit = 5;\n");
+    await f.repo.git("add", "src/helper.ts");
+    f.pull.headRefOid = await f.commit(3);
+    const review = JSON.parse(report([]));
+    review.coverage.skipped = [{ path: "src/helper.ts", reason: "Diff unavailable" }, { path: "other.ts", reason: "Unrelated" }];
+    review.coverage.context_limits = ["Missing schema"];
+
+    expect((await f.run(fakeEngine({ review: JSON.stringify(review) }))).status).toBe("complete");
+    const body = f.summaries[0]!.body;
+    expect(body).toContain("Not reviewed (1):\n\n- `src/helper.ts`: Diff unavailable");
+    expect(body).toContain("Context limits:\n\n- Missing schema");
+    expect(body).not.toContain("other.ts");
+  }, subprocessTimeout);
+
   test("posts one advisory review on changed lines, keeps notes in state and edits one summary on rerun", async () => {
     const f = await fixture();
     await f.repo.write(".github/workflows/review.yml", "name: Review\n");
