@@ -1,6 +1,6 @@
 import { lstat, mkdir } from "node:fs/promises";
 import { precisionOf, wrongRates, type CalibrationJudgements } from "./gonogo-calibration.ts";
-import { CalibrationError, frozenCalibration, json, type loadCalibration } from "./gonogo-calibration-data.ts";
+import { CalibrationError, frozenCalibration, json, requireFinalPrompts, type loadCalibration } from "./gonogo-calibration-data.ts";
 import { caughtTotals, type GateCaught } from "./gonogo-calibration-gate.ts";
 import { replayOnce, runDir, runInputs, trunkrVersion, type LocalRange } from "./gonogo-replay.ts";
 import { sameInputs, type RunInputs } from "./gonogo-runs.ts";
@@ -13,7 +13,7 @@ async function localFolder(path: string) {
   if (!(await lstat(path)).isDirectory()) throw new CalibrationError("replay folders must be local directories");
 }
 
-export async function replayHeldOut(dir: string, finalHeldOut: boolean, jobs: number) {
+export async function replayHeldOut(dir: string, finalHeldOut: boolean, jobs: number, expected: RunInputs["prompts"] | undefined) {
   const manifest = await frozenCalibration(dir, false, finalHeldOut);
   if (!finalHeldOut) throw new CalibrationError("replay requires --final-held-out");
   if (frequencyChecksEnabled(process.env)) throw new CalibrationError("unset TRUNKR_TRY_FINDING_TIERS for the final measurement");
@@ -24,11 +24,8 @@ export async function replayHeldOut(dir: string, finalHeldOut: boolean, jobs: nu
   if (!key) throw new CalibrationError("TRUNKR_MODEL_KEY is not set");
   if (!process.env.TRUNKR_CODEX) throw new CalibrationError("set TRUNKR_CODEX to the codex that ci/install-codex.sh installed");
   const inputs = await runInputs({ ...process.env, TRUNKR_MODEL: manifest.settings.model });
-  const { prompts } = manifest;
-  if (prompts && (Object.keys(prompts).length !== Object.keys(inputs.prompts).length ||
-      Object.entries(inputs.prompts).some(([name, hash]) => prompts[name] !== hash))) {
-    throw new CalibrationError("prompts/ changed since the ranges were frozen");
-  }
+  requireFinalPrompts(expected, inputs.prompts);
+  if (manifest.prompts) requireFinalPrompts(expected, manifest.prompts);
   const trunkr = await trunkrVersion();
   const pending: LocalRange[] = [];
   await localFolder(`${dir}/runs`);
@@ -41,7 +38,7 @@ export async function replayHeldOut(dir: string, finalHeldOut: boolean, jobs: nu
       if (done.manifestSha256 !== manifest.manifestSha256 || done.trunkr !== trunkr || !sameInputs([done, { inputs }]).identical) {
         throw new CalibrationError("resume requires the same frozen manifest, trunkr revision and replay inputs");
       }
-    } else pending.push({ id, source, base, head });
+    } else pending.push({ id, source, base, head, prompts: inputs.prompts });
   }
 
   let next = 0;

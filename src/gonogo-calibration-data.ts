@@ -1,4 +1,4 @@
-import { lstat, mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
+import { link, lstat, mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import type { CalibrationFinding } from "./gonogo-calibration.ts";
 import { parseManifest, toReplay, type Cohort, type GateSnapshot, type Manifest } from "./gonogo-corpus.ts";
@@ -23,11 +23,14 @@ const exists = (path: string) => lstat(path).then(() => true, () => false);
 
 export const json = async <T>(path: string): Promise<T> => JSON.parse(await text(path)) as T;
 
-export async function writeCalibrationJson(path: string, value: unknown) {
+export async function writeCalibrationJson(path: string, value: unknown, mode: "replace" | "exclusive" = "replace") {
   const scratch = await mkdtemp(`${dirname(path)}/.save-`);
   try {
     await writeFile(`${scratch}/data`, `${JSON.stringify(value, null, 2)}\n`);
-    await rename(`${scratch}/data`, path);
+    // Publish only complete JSON. A hard link also guarantees that two
+    // concurrent final scorers cannot both claim the same destination.
+    if (mode === "exclusive") await link(`${scratch}/data`, path);
+    else await rename(`${scratch}/data`, path);
   } finally {
     await rm(scratch, { recursive: true, force: true });
   }
@@ -56,6 +59,15 @@ export async function judgingDirectory(dir: string, stage: "calibration" | "caug
   const seed = (await text(seedPath)).trim();
   if (!/^[a-f0-9-]{36}$/.test(seed)) throw new CalibrationError("invalid calibration seed");
   return { path, seed };
+}
+
+export function requireFinalPrompts(expected: RunInputs["prompts"] | undefined, actual: RunInputs["prompts"] | undefined) {
+  if (!expected || !actual ||
+      ["pi-system.md", "review.md", "verify.md"].some(name => !expected[name]) ||
+      Object.keys(expected).length !== Object.keys(actual).length ||
+      Object.entries(expected).some(([name, hash]) => !/^[0-9a-f]{64}$/.test(hash) || actual[name] !== hash)) {
+    throw new CalibrationError("the final measurement requires all prompts to match the deciding baseline");
+  }
 }
 
 type CompletedReplay = { manifestSha256?: string; status: string; trunkr?: string; inputs?: RunInputs };

@@ -6,7 +6,7 @@ import {
   type Assessments, type CalibrationFinding, type ScoringProtocol,
 } from "./gonogo-calibration.ts";
 import { checkFableBudget, reserveFable } from "./gonogo-calibration-budget.ts";
-import { CalibrationError, json, judgingDirectory, loadCalibration, privateDirectory, writeCalibrationJson } from "./gonogo-calibration-data.ts";
+import { CalibrationError, json, judgingDirectory, loadCalibration, privateDirectory, requireFinalPrompts, writeCalibrationJson } from "./gonogo-calibration-data.ts";
 import { caughtGuardrail, caughtSession, caughtTotals, gateCaught, readCaught, type GateCaught } from "./gonogo-calibration-gate.ts";
 import { claudeJudge, JudgeModelMismatch, JudgeToolError, waitForJudgeRetry, type Judge, type JudgeDiagnostics, type JudgeFailureReason } from "./gonogo-judges.ts";
 import { passMarkReport, replayHeldOut } from "./gonogo-held-out.ts";
@@ -78,7 +78,7 @@ function options(args: string[]) {
     const value = rest[i++];
     if (!value) throw new CalibrationError(usage);
     if (flag === "--baseline" && value.startsWith("/")) baseline = value;
-    else if (flag === "--deciding-baseline" && command === "score" && value.startsWith("/")) decidingBaseline = value;
+    else if (flag === "--deciding-baseline" && value.startsWith("/")) decidingBaseline = value;
     else if (flag === "--protocol" && (value === "screen" || value === "confirm")) protocol = value;
     else if (flag === "--runs" && (value === "1" || value === "2")) repetitions = value === "1" ? 1 : 2;
     else if (flag === "--judge" && command === "judge" && isJudgeName(value)) judge = value;
@@ -94,11 +94,11 @@ function options(args: string[]) {
       throw new CalibrationError("the final held-out measurement uses one screen run with Opus and Neon only");
     }
     repetitions = 1;
-    if (command === "score" && !decidingBaseline) throw new CalibrationError("supply --deciding-baseline <absolute report-screen.json>");
+    if (!decidingBaseline) throw new CalibrationError("supply --deciding-baseline <absolute report-screen.json>");
   } else if (decidingBaseline) throw new CalibrationError("--deciding-baseline requires --final-held-out");
   if (command === "replay") {
     if (baseline || decidingOnly || seen.has("--protocol") || (seen.has("--runs") && repetitions !== 1)) throw new CalibrationError(usage);
-    return { command, directory, finalHeldOut, jobs } as const;
+    return { command, directory, finalHeldOut, jobs, decidingBaseline } as const;
   }
   const caught = stage === "caught";
   if (caught && judge === "fable") throw new CalibrationError("caught is judged by Opus and Neon");
@@ -107,8 +107,8 @@ function options(args: string[]) {
   return { command, directory, baseline, repetitions, jobs, names, stage, decidingOnly, protocol, finalHeldOut, decidingBaseline } as const;
 }
 
-const usage = "usage: bun src/gonogo-calibration-cli.ts replay <dir> --final-held-out [--jobs <n>]\n" +
-  "       bun src/gonogo-calibration-cli.ts judge <dir> [--final-held-out] [--protocol screen|confirm] [--stage caught] [--judge opus|neon|fable] [--baseline <report.json>] [--cohort deciding] [--runs 1|2] [--jobs <n>]\n" +
+const usage = "usage: bun src/gonogo-calibration-cli.ts replay <dir> --final-held-out --deciding-baseline <report-screen.json> [--jobs <n>]\n" +
+  "       bun src/gonogo-calibration-cli.ts judge <dir> [--final-held-out --deciding-baseline <report-screen.json>] [--protocol screen|confirm] [--stage caught] [--judge opus|neon|fable] [--baseline <report.json>] [--cohort deciding] [--runs 1|2] [--jobs <n>]\n" +
   "       bun src/gonogo-calibration-cli.ts score <dir> [--final-held-out --deciding-baseline <report-screen.json>] [--protocol screen|confirm] [--baseline <report.json>] [--cohort deciding] [--runs 1|2]\n" +
   "       bun src/gonogo-calibration-cli.ts advance <tuning-dir> --best <report-screen.json>\n" +
   "screen (default) uses Opus and Neon. judge --protocol confirm dispatches Fable after both stages are complete.\n";
@@ -140,7 +140,13 @@ function requireSameSystemPrompt(previous: string | undefined, trial: string | u
 
 // Rebuild the report without writing seeds, reports or progress. This also
 // checks each upstream baseline against its own current replays and answers.
-async function referenceOf(file: string, protocol: ScoringProtocol, seen = new Set<string>()): Promise<{ reference: Reference; baseline: string | null; hash: string; systemPrompt: string | undefined }> {
+async function referenceOf(file: string, protocol: ScoringProtocol, seen = new Set<string>()): Promise<{
+  reference: Reference;
+  baseline: string | null;
+  hash: string;
+  systemPrompt: string | undefined;
+  prompts: Record<string, string> | undefined;
+}> {
   const report = await json<{ protocol?: string; partitions?: Record<string, unknown>; scoring?: Binding; baseline?: string | null }>(file);
   if (report.partitions?.["held-out"]) throw new CalibrationError("held-out results cannot be used for tuning or baseline comparisons");
   if (report.protocol !== protocol) throw new CalibrationError(`comparison requires the ${protocol} scoring protocol on both reports`);
@@ -156,21 +162,21 @@ async function referenceOf(file: string, protocol: ScoringProtocol, seen = new S
     const current = await json<{ attempt: string }>(currentPath(dir, protocol));
     const hash = digest(report);
     if (current.attempt !== attempt || !result || hash !== digest(result.report)) throw stale;
-    return { reference: result.report.reference, baseline, hash, systemPrompt: systemPromptHash(result.report.replays) };
+    const prompts = result.report.replays.inputs?.prompts;
+    return { reference: result.report.reference, baseline, hash, systemPrompt: prompts?.["pi-system.md"], prompts };
   } catch {
     throw stale;
   }
 }
 
-async function decidingReference(path: string, corpus: Corpus) {
+async function decidingReference(path: string) {
   const file = await realpath(path).catch(() => { throw new CalibrationError("the deciding baseline does not exist"); });
   await privateDirectory(dirname(file));
-  const { reference, hash, systemPrompt, baseline } = await referenceOf(file, "screen");
+  const { reference, hash, prompts, baseline } = await referenceOf(file, "screen");
   if (baseline || !reference.rows.some(({ range }) => range.partition === "deciding")) {
     throw new CalibrationError("use a deciding screen baseline for the caught reference");
   }
-  requireSameSystemPrompt(systemPrompt, systemPromptHash(corpus.replays));
-  return { file, hash, reference };
+  return { file, hash, reference, prompts };
 }
 
 async function tuningRows(path: string) {
@@ -644,6 +650,8 @@ async function evaluate(dir: string, args: Evaluation) {
   const readOnly = args.command === "verify";
   const seen = readOnly ? args.seen : new Set([dir]);
   const corpus = await loadCalibration(dir, repetitions, decidingOnly, args.finalHeldOut);
+  const deciding = args.decidingBaseline ? await decidingReference(args.decidingBaseline) : null;
+  if (args.finalHeldOut) requireFinalPrompts(deciding?.prompts, corpus.replays.inputs?.prompts);
   const baseline = args.baseline ? await baselineOf(args.baseline, dir, corpus, decidingOnly, protocol, seen) : null;
   const { path, seed } = await judgingDirectory(dir, "calibration", readOnly);
   await checkHold(path, primaryNames);
@@ -686,8 +694,8 @@ async function evaluate(dir: string, args: Evaluation) {
   if (args.command === "judge") throw new CalibrationError(usage);
   const inputsSha256 = digest([corpus.replayHashes, seed, caught.seed, ordinary.hashes, gate.hashes, baseline?.hash]);
   const result = scoreAll(corpus, ordinary, baseline, gate, protocol, { attempt: args.attempt, repetitions, decidingOnly, inputsSha256 });
-  const passMark = args.decidingBaseline
-    ? passMarkReport(corpus, result.excluded, ordinary.judgements, await decidingReference(args.decidingBaseline, corpus))
+  const passMark = deciding
+    ? passMarkReport(corpus, result.excluded, ordinary.judgements, deciding)
     : null;
   return { ...result, passMark };
 }
@@ -697,7 +705,8 @@ async function main() {
   const args = options(process.argv.slice(2));
   const dir = await privateDirectory(args.directory);
   if (args.command === "replay") {
-    print(await replayHeldOut(dir, args.finalHeldOut, args.jobs));
+    const deciding = args.decidingBaseline ? await decidingReference(args.decidingBaseline) : null;
+    print(await replayHeldOut(dir, args.finalHeldOut, args.jobs, deciding?.prompts));
     return;
   }
   if (args.command === "advance") {
@@ -708,14 +717,27 @@ async function main() {
     await evaluate(dir, { ...args, command: "judge" });
     return;
   }
-  // Invalidate before loading inputs. A failed or interrupted score leaves
-  // its predecessor on disk for history, but it cannot win a comparison.
+  const passMarkPath = `${dir}/report-passmark.json`;
+  const alreadyScored = new CalibrationError("report-passmark.json already exists; the final measurement cannot be overwritten");
+  if (args.finalHeldOut && await Bun.file(passMarkPath).exists()) throw alreadyScored;
+
+  // Invalidate comparisons before loading inputs, even if a rescore fails.
+  // Final scores never enter comparisons. Only the process that exclusively
+  // publishes the pass mark may update the accompanying screen files.
   const attempt = crypto.randomUUID();
-  await writeCalibrationJson(currentPath(dir, args.protocol), { attempt });
+  if (!args.finalHeldOut) await writeCalibrationJson(currentPath(dir, args.protocol), { attempt });
   const result = await evaluate(dir, { ...args, command: "score", attempt });
   if (result) {
+    if (result.passMark) {
+      try {
+        await writeCalibrationJson(passMarkPath, { attempt, ...result.passMark }, "exclusive");
+      } catch (error) {
+        if ((error as { code?: string }).code === "EEXIST") throw alreadyScored;
+        throw error;
+      }
+      await writeCalibrationJson(currentPath(dir, args.protocol), { attempt });
+    }
     await writeCalibrationJson(reportPath(dir, args.protocol), result.report);
-    if (result.passMark) await writeCalibrationJson(`${dir}/report-passmark.json`, { attempt, ...result.passMark });
     print(result.summary);
   }
 }

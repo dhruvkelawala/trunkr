@@ -2,6 +2,7 @@
 import { lstat, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { git } from "./git.ts";
+import { requireFinalPrompts } from "./gonogo-calibration-data.ts";
 import type { GateSnapshot, Manifest } from "./gonogo-corpus.ts";
 import { engineInputs, type RunInputs } from "./gonogo-runs.ts";
 import { piPath, piVersion } from "./pi-engine.ts";
@@ -61,7 +62,7 @@ export async function runInputs(env: Record<string, string | undefined>): Promis
 
 export const runDir = (dir: string, snapshot: { id: string }, run: 1 | 2) => `${dir}/runs/${snapshot.id}/run${run}`;
 
-export type LocalRange = { id: string; source: string; base: string; head: string };
+export type LocalRange = { id: string; source: string; base: string; head: string; prompts: RunInputs["prompts"] };
 
 export async function replayOnce(dir: string, manifest: Pick<Manifest, "settings"> & { manifestSha256?: string }, snapshot: GateSnapshot | LocalRange, run: 1 | 2, key: string, secrets: string[]): Promise<{ status: string }> {
   const out = runDir(dir, snapshot, run);
@@ -89,6 +90,7 @@ export async function replayOnce(dir: string, manifest: Pick<Manifest, "settings
     TRUNKR_VERIFY_EFFORT: manifest.settings.verifyEffort,
   };
   const inputs = await runInputs(env);
+  if ("source" in snapshot) requireFinalPrompts(snapshot.prompts, inputs.prompts);
   const started = Date.now();
   const child = Bun.spawn([`${home}/bin/trunkr`, ...args], { cwd: out, env, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
   const [stdout, stderr, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);

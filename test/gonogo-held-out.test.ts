@@ -1,10 +1,11 @@
 import { expect, test } from "bun:test";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { labelPrompt, labelSchema } from "../src/gonogo-bakeoff.ts";
 import { caughtSession } from "../src/gonogo-calibration-gate.ts";
 import type { GateSnapshot } from "../src/gonogo-corpus.ts";
+import { promptHashes } from "../src/gonogo-replay.ts";
 import { sha256 } from "../src/selector-gate.ts";
-import { dummyKey, finding, makeRepo, run, savedReview, subprocessTimeout, tempDir, testEnv } from "./support.ts";
+import { dummyKey, finding, makeRepo, run, savedReview, subprocessTimeout, tempDir, testEnv, trunkrHome } from "./support.ts";
 
 const settings = { model: "review-model", effort: "high", verifyEffort: "high", url: "http://127.0.0.1:1/v1" };
 async function freeze(dir: string, manifest: object) {
@@ -65,43 +66,79 @@ test("only an explicit final screen replays and scores held-out ranges, with no 
   const manifest = { kind: "calibration-ranges", snapshots };
   await freeze(dir, manifest);
   const saved = await savedReview([finding(), finding({ title: "Different risk", category: "data" })]);
-  const cli = (...args: string[]) => run([process.execPath, "--preload", `${import.meta.dir}/fixtures/held-out-judges.js`,
-    `${import.meta.dir}/../src/gonogo-calibration-cli.ts`, ...args], {
+  const from = (root: string, ...args: string[]) => run([process.execPath, "--preload", `${import.meta.dir}/fixtures/held-out-judges.js`,
+    `${root}/src/gonogo-calibration-cli.ts`, ...args], {
     cwd: home, allowFailure: true, env: {
       ...testEnv, HOME: home, SAVED: saved, TRUNKR_ENGINE: "codex", TRUNKR_CODEX: "/usr/bin/true", TRUNKR_MODEL_KEY: dummyKey,
     },
   });
+  const cli = (...args: string[]) => from(trunkrHome, ...args);
   const final = "--final-held-out";
+  const flags = ["--deciding-baseline", baseline, final];
+  const prompts = await promptHashes();
+  await deciding(prior, snapshots[0]!.head, base, first, prompts);
+  expect((await cli("score", prior, "--cohort", "deciding")).code).toBe(0);
+  const original = await readFile(baseline);
+
+  // Range manifests have no prompt hashes. Change only the review prompt in
+  // an isolated copy of the runner and check that not even runs/ was created.
+  const changed = await tempDir();
+  await run(["cp", "-R", "bin", "src", "rules", "docs", "prompts", "package.json", "bun.lock", changed], { cwd: trunkrHome });
+  await writeFile(`${changed}/prompts/review.md`, "Different instructions");
+  const refused = await from(changed, "replay", dir, ...flags);
+  expect(refused.code).toBe(1);
+  expect(refused.stderr).toContain("prompts");
+  expect(await readdir(dir)).not.toContain("runs");
   for (const mode of ["replay", "judge", "score"]) {
+    expect((await cli(mode, dir, final)).stderr).toContain("--deciding-baseline");
     expect(await cli(mode, dir)).toMatchObject({ code: 1, stderr: "held-out ranges stay sealed during initial calibration\n" });
   }
   await freeze(dir, { ...manifest, prompts: { "pi-system.md": sha256("different") } });
-  expect((await cli("replay", dir, final)).stderr).toContain("prompts");
+  expect((await cli("replay", dir, ...flags)).stderr).toContain("prompts");
   await freeze(dir, { ...manifest, settings: { ...settings, model: "claude-fable-5-2" } });
-  expect((await cli("replay", dir, final)).stderr).toContain("Fable");
+  expect((await cli("replay", dir, ...flags)).stderr).toContain("Fable");
   await freeze(dir, manifest);
-  const replay = await cli("replay", dir, final, "--jobs", "2");
+  const replay = await cli("replay", dir, ...flags, "--jobs", "2");
   expect(replay.code).toBe(0);
   expect(JSON.parse(replay.stdout).replaysRun).toBe(4);
-  expect(JSON.parse((await cli("replay", dir, final)).stdout).replaysRun).toBe(0);
+  expect(JSON.parse((await cli("replay", dir, ...flags)).stdout).replaysRun).toBe(0);
   const done = JSON.parse(await Bun.file(`${dir}/runs/first/run1/done.json`).text());
   expect(done.inputs.prompts["pi-system.md"].length).toBe(64);
   await freeze(dir, { ...manifest, snapshots: [...snapshots].reverse() });
-  expect((await cli("replay", dir, final)).stderr).toContain("resume");
-  expect((await cli("judge", dir, final)).stderr).toContain("frozen manifest");
+  expect((await cli("replay", dir, ...flags)).stderr).toContain("resume");
+  expect((await cli("judge", dir, ...flags)).stderr).toContain("frozen manifest");
   await freeze(dir, manifest);
-  expect(await cli("judge", dir, final, "--protocol", "screen")).toMatchObject({ code: 0 });
+  const other = `${home}/other`;
+  await deciding(other, snapshots[0]!.head, base, first, {});
+  expect((await cli("score", other, "--cohort", "deciding")).code).toBe(0);
+  expect((await cli("replay", dir, final, "--deciding-baseline", `${other}/report-screen.json`)).stderr).toContain("prompts");
+  await deciding(other, snapshots[0]!.head, base, first, { ...prompts, "verify.md": sha256("changed verify") });
+  expect((await cli("score", other, "--cohort", "deciding")).code).toBe(0);
+  for (const mode of ["judge", "score"]) {
+    expect((await cli(mode, dir, final, "--deciding-baseline", `${other}/report-screen.json`)).stderr).toContain("prompts");
+  }
+  expect(await Bun.file(`${home}/calls`).exists()).toBe(false);
+  expect(await cli("judge", dir, ...flags, "--protocol", "screen")).toMatchObject({ code: 0 });
   for (const extra of [["--protocol", "confirm"], ["--judge", "fable"], ["--stage", "caught"], ["--runs", "2"], [final]]) {
-    expect((await cli("judge", dir, final, ...extra)).code).toBe(1);
+    expect((await cli("judge", dir, ...flags, ...extra)).code).toBe(1);
   }
   expect((await Bun.file(`${home}/calls`).text()).trim().split("\n").sort()).toEqual(["neon", "neon", "neon", "opus", "opus", "opus"]);
-  await deciding(prior, snapshots[0]!.head, base, first, done.inputs.prompts);
-  expect((await cli("score", prior, "--cohort", "deciding")).code).toBe(0);
-  const original = await readFile(baseline);
-  const flags = ["--deciding-baseline", baseline, final];
+
   expect((await cli("score", dir, ...flags, "--protocol", "confirm")).code).toBe(1);
-  expect((await cli("score", dir, ...flags)).code).toBe(0);
+  const current = await readFile(`${prior}/current-screen.json`);
+  await writeFile(`${prior}/current-screen.json`, "{}");
+  expect((await cli("score", dir, ...flags)).stderr).toContain("stale");
+  await writeFile(`${prior}/current-screen.json`, current);
+  const attempts = await Promise.all([cli("score", dir, ...flags), cli("score", dir, ...flags)]);
+  expect(attempts.map(result => result.code).sort()).toEqual([0, 1]);
+  expect(attempts.find(result => result.code === 1)?.stderr).toContain("report-passmark.json already exists");
+  const passmark = await readFile(`${dir}/report-passmark.json`);
   const report = JSON.parse(await Bun.file(`${dir}/report-passmark.json`).text());
+  const repeat = await cli("score", dir, ...flags);
+  expect(repeat.code).toBe(1);
+  expect(repeat.stderr).toContain("report-passmark.json already exists");
+  expect(await readFile(`${dir}/report-passmark.json`)).toEqual(passmark);
+  expect(await Bun.file(`${dir}/current-screen.json`).json()).toEqual({ attempt: report.attempt });
   expect(report.total).toMatchObject({
     snapshots: { replayed: 4, failed: 1, excluded: 1 }, findingsJudged: 4,
     opus: { wrong: 1, unsure: 0, judged: 4, wrongRate: 0.25, passed: false },
@@ -124,12 +161,11 @@ test("only an explicit final screen replays and scores held-out ranges, with no 
   expect((await cli("advance", dir, "--best", `${dir}/report-screen.json`)).stderr).toContain("tuning");
   expect(await readFile(baseline)).toEqual(original);
   expect(await Bun.file(`${prior}/report-passmark.json`).exists()).toBe(false);
-  await writeFile(`${prior}/current-screen.json`, "{}");
-  expect((await cli("score", dir, ...flags)).stderr).toContain("stale");
-  await freeze(dir, { ...manifest, snapshots: snapshots.map(row => ({ ...row, partition: "tuning" })) });
-  for (const input of [dir, prior]) {
+  const tuning = `${home}/tuning`;
+  await freeze(tuning, { ...manifest, snapshots: snapshots.map(row => ({ ...row, partition: "tuning" })) });
+  for (const input of [tuning, prior]) {
     for (const mode of ["replay", "judge", "score"]) {
-      expect((await cli(mode, input, ...mode === "score" ? flags : [final])).stderr).toContain("requires a held-out range manifest");
+      expect((await cli(mode, input, ...flags)).stderr).toContain("requires a held-out range manifest");
     }
   }
 }, subprocessTimeout);
