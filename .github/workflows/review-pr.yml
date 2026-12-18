@@ -136,7 +136,7 @@ jobs:
         id: trunkr
         if: steps.settings.outcome == 'success' && steps.app.outcome != 'failure'
         continue-on-error: true
-        uses: dhruvkelawala/trunkr@v0.0.3 # zizmor: ignore[unpinned-uses] The self-reference uses the same immutable release tag.
+        uses: dhruvkelawala/trunkr@v0.0.4 # zizmor: ignore[unpinned-uses] The self-reference uses the same immutable release tag.
         with:
           model-url: ${{ inputs.model-url }}
           model: ${{ inputs.model }}
