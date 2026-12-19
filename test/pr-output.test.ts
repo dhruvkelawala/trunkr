@@ -154,6 +154,26 @@ test("model text cannot inject markers, mentions, tags, fences or table rows", (
   }
 });
 
+test("balanced code spans in model text render as inert code", () => {
+  const text = "Call `tokenInfo(a | b)` before `<script>@user` or `*a* [b](c)`, see #12, and keep a stray ` tick";
+  const outcome = complete([finding({ title: text, input: text, operation: text, consequence: text, suggestion: text })]);
+  for (const body of [prSummary(outcome, context), inlineBody(outcome.state!.findings[0]!, head, base)]) {
+    const visible = structural(body);
+    expect(visible).toContain("<code>tokenInfo(a &#124; b)</code>");
+    expect(visible).toContain("<code>&lt;script&gt;&#64;user</code>");
+    expect(visible).toContain("<code>&#42;a&#42; &#91;b&#93;(c)</code>");
+    expect(visible).toContain("see #\u200b12,");
+    expect(visible).toContain("keep a stray &#96; tick");
+    expect(visible).not.toMatch(/<script>|@user/);
+  }
+});
+
+test("a file name with backticks shows as one code element", () => {
+  const body = structural(prSummary(complete([finding({ path: "src/`x`.ts" })]), context));
+  expect(body).toContain("<code>\"src/&#96;x&#96;.ts\"</code>");
+  expect(body).not.toMatch(/<code>[^<]*<code>/);
+});
+
 test("large reviews keep every finding, then shed Files, prompt and detail folds in order", () => {
   const many = complete(Array.from({ length: 35 }, (_, n) => finding({ title: `Finding ${n}`, start_line: n + 1, end_line: n + 1 })));
   expect(structural(prSummary(many, context)).match(/\| 🟠&nbsp;\*\*High\*\* \|/g)?.length).toBe(35);

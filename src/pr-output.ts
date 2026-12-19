@@ -20,10 +20,16 @@ const fold = (label: string, body: string, open = false) =>
 // Keep untrusted text on one line. Encode Markdown punctuation in prose and table cells,
 // but allow the renderer's own Markdown and HTML through unchanged.
 // GitHub expands &#64; before it links mentions. Separate the name even after decoding.
-const literal = (text: string) => text.replace(/[\r\n]+/g, " ").replaceAll("@", "@\u200b");
-const prose = (text: string) => literal(text).replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;")
+const oneLine = (text: string) => text.replace(/[\r\n]+/g, " ");
+const literal = (text: string) => oneLine(text).replaceAll("@", "@\u200b");
+// Outside code, GitHub would link `#12` and `GH-12` style references too, which cross-links other repos' issues.
+const unlinked = (text: string) => text.replaceAll("@", "@\u200b").replaceAll("#", "#\u200b");
+const escaped = (text: string) => text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;")
   .replace(/[@\\`|*_~[\]]/g, (char) => `&#${char.charCodeAt(0)};`);
-const pathCode = (path: string) => /[`|<>@]/.test(path) ? `<code>${prose(quotePath(path))}</code>` : `\`${quotePath(path)}\``;
+/** Model text as inert Markdown, except that each balanced `code` span shows as code. GitHub links nothing inside `<code>`. */
+const prose = (text: string) => oneLine(text).split(/(`[^`]+`)/)
+  .map((part, index) => index % 2 ? `<code>${escaped(part.slice(1, -1))}</code>` : escaped(unlinked(part))).join("");
+const pathCode = (path: string) => /[`|<>@]/.test(path) ? `<code>${escaped(literal(quotePath(path)))}</code>` : `\`${quotePath(path)}\``;
 
 const icons = { critical: "🔴", high: "🟠", medium: "🟡", low: "⚪", note: "💬" };
 function mark(finding: KeyedFinding, html = false, gap = " ") {
