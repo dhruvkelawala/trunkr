@@ -1,0 +1,6 @@
+doctor: run issue43-86a7c3e4-final ok (proxy group 3603748 on 127.0.0.1:47310 only, trunkr 86a7c3e493bc, uncommitted digest e3b0c44298fc)
+0 to act on.
+Confidence 5/5 · 0 open notes.
+Report: /home/omus/.cache/trunkr/verify/captures/issue43-86a7c3e4-final/retry/report.json
+Summary: /home/omus/.cache/trunkr/verify/captures/issue43-86a7c3e4-final/retry/summary.md
+{"attempts":2,"completed":true,"reviewed":2}

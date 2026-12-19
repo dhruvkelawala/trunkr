@@ -1,0 +1,32 @@
++ jq '{status,attempts:([.timings[]|select(.pass=="review")]|length),score:.score.score}' /home/omus/.cache/trunkr/verify/captures/issue43-86a7c3e4-final/zero/report.json
+{
+  "status": "failed",
+  "attempts": 2,
+  "score": null
+}
++ jq '{status,attempts:([.timings[]|select(.pass=="review")]|length),selected:(.selection.selected|length),reviewed:.coverage.reviewed_files}' /home/omus/.cache/trunkr/verify/captures/issue43-86a7c3e4-final/retry/report.json
+{
+  "status": "complete",
+  "attempts": 2,
+  "selected": 2,
+  "reviewed": 2
+}
++ grep -E 'Files</b>|reviewed, no findings|Verify \|' /home/omus/.cache/trunkr/verify/captures/issue43-86a7c3e4-final/clean-pr.md
+<details><summary><b>Files</b> · 2 reviewed</summary>
+2 reviewed, no findings
+| Verify | not run (no findings) |
++ jq -e '.status=="complete" and .coverage.reviewed_files==2 and (.selection.selected|length)==2 and (.timings|length)==1' /home/omus/.cache/trunkr/verify/captures/issue43-86a7c3e4-final/clean/report.json
+true
++ [[ final != before* ]]
++ jq -e '.status=="failed" and .score==null and (.reason|contains("zero files")) and [.timings[].pass]==["review","review"]' /home/omus/.cache/trunkr/verify/captures/issue43-86a7c3e4-final/zero/report.json
+true
++ jq -e '.status=="complete" and .coverage.reviewed_files==2 and .verify_ran==false and [.timings[].pass]==["review","review"]' /home/omus/.cache/trunkr/verify/captures/issue43-86a7c3e4-final/retry/report.json
+true
++ grep -F '<summary><b>Files</b> · 2 reviewed</summary>' /home/omus/.cache/trunkr/verify/captures/issue43-86a7c3e4-final/pr-summary.md
+<details><summary><b>Files</b> · 2 reviewed</summary>
++ grep -Fx '2 reviewed, no findings' /home/omus/.cache/trunkr/verify/captures/issue43-86a7c3e4-final/pr-summary.md
+2 reviewed, no findings
++ grep -Fx '| Verify | not run (no findings) |' /home/omus/.cache/trunkr/verify/captures/issue43-86a7c3e4-final/pr-summary.md
+| Verify | not run (no findings) |
++ bun .agents/skills/verify-trunkr/scripts/verify.ts doctor --run issue43-86a7c3e4-final
+doctor: run issue43-86a7c3e4-final ok (proxy group 3603748 on 127.0.0.1:47310 only, trunkr 86a7c3e493bc, uncommitted digest e3b0c44298fc)
