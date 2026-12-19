@@ -178,6 +178,53 @@ describe("Pipeline.run", () => {
     expect(sink.delivered[0]?.outcome.findings).toEqual([]);
   });
 
+  test("zero reviewed is valid without a retry when the selector left everything out", async () => {
+    const repo = await makeRepo();
+    await repo.write("icon.png", new Uint8Array([0, 1]));
+    const engine = fakeEngine({ review: report([], 0) });
+    const sink = recordingSink();
+    const result = await Pipeline.run(localTree({ repo: repo.dir, runDir: await tempDir() }), config(), engine, sink, fakeClock());
+    expect(result.status).toBe("complete");
+    expect(sink.delivered[0]?.outcome.selection?.selected).toEqual([]);
+    expect(engine.calls).toEqual(["preflight", "review"]);
+  });
+
+  test("a zero-coverage retry shares the original deadline and records both attempts", async () => {
+    const repo = await makeRepo();
+    await repo.write("src/app.ts", "export const a = 3;\n");
+    const deadline = Promise.withResolvers<void>();
+    let now = 0;
+    const clock = { now: () => now, sleep: () => deadline.promise };
+    const engine = fakeEngine({ review: () => {
+      if (now === 0) {
+        now = 800;
+        return report([], 0);
+      }
+      now = 1000;
+      deadline.resolve();
+      return new Promise<string>(() => {});
+    } });
+    const sink = recordingSink();
+    const result = await Pipeline.run(localTree({ repo: repo.dir, runDir: await tempDir() }), config({ deadlineMs: 1000 }), engine, sink, clock);
+    expect(result.status).toBe("failed");
+    expect(result.warning).toContain("deadline");
+    expect(sink.delivered[0]?.outcome.timings).toEqual([{ pass: "review", ms: 800 }, { pass: "review", ms: 200 }]);
+  });
+
+  test("zero coverage cannot start another session once the deadline has elapsed", async () => {
+    const repo = await makeRepo();
+    await repo.write("src/app.ts", "export const a = 3;\n");
+    let now = 0;
+    const clock = { ...fakeClock(), now: () => now };
+    const engine = fakeEngine({ review: () => {
+      now = 60_000;
+      return report([], 0);
+    } });
+    const result = await Pipeline.run(localTree({ repo: repo.dir, runDir: await tempDir() }), config({ deadlineMs: 60_000 }), engine, recordingSink(), clock);
+    expect(result.warning).toContain("deadline");
+    expect(engine.calls).toEqual(["preflight", "review"]);
+  });
+
   test("records how long each pass took, including a pass that failed", async () => {
     const repo = await makeRepo();
     await repo.write("src/app.ts", "export const a = 4;\n");
@@ -199,6 +246,7 @@ describe("Pipeline.run", () => {
 
     const outcome = sink.delivered[0]?.outcome;
     expect(outcome?.status).toBe("failed");
+    expect(outcome?.verify_ran).toBe(true);
     expect(outcome?.timings).toEqual([
       { pass: "review", ms: 90_000 },
       { pass: "verify", ms: 12_500 },

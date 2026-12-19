@@ -22,9 +22,7 @@ type Options = {
 };
 
 /** Reads trusted history and publishes one head-pinned summary and, if needed, one advisory review. */
-export function prSink({ target, source, forge, secrets, appendSummary, dryRun = false, resolveThreads = false, reviewDrafts = false }: Options): Sink & {
-  validateOutcome(outcome: Outcome): void;
-} {
+export function prSink({ target, source, forge, secrets, appendSummary, dryRun = false, resolveThreads = false, reviewDrafts = false }: Options): Sink {
   let previous: History | undefined;
 
   const current = (signal: AbortSignal) => currentPull(forge, target, reviewDrafts, signal);
@@ -99,11 +97,6 @@ export function prSink({ target, source, forge, secrets, appendSummary, dryRun =
 
   return {
     walkthrough: true,
-    validateOutcome(outcome) {
-      if ((outcome.selection?.selected.length ?? 0) > 0 && (outcome.coverage?.reviewed_files ?? 0) <= 0) {
-        throw new Error("the review read zero files despite a nonempty selection");
-      }
-    },
     async earlier(signal) {
       await retryGitHub(() => current(signal), signal);
       previous = await retryGitHub(() => readHistory(forge, target, signal), signal);

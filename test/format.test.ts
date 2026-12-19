@@ -5,7 +5,7 @@ import type { Report } from "../src/report.ts";
 function summary(coverage: Partial<Report["coverage"]>): string {
   const outcome: Outcome = {
     status: "complete", reason: null, head: null, base: null, engine: "fake", model: null,
-    findings: [], fix_count: 0, fixed: [], since: null, score: null, state: null, dropped: 0,
+    findings: [], fix_count: 0, fixed: [], since: null, score: null, state: null, verify_ran: false, dropped: 0,
     coverage: { status: "incomplete", all_changed_files: 3, selected_files: 3, reviewed_files: 1, ...coverage },
     selection: {
       selected: [{ path: "app.ts", status: "M" }, { path: "lib.ts", status: "A" }, { path: "a\nb.ts", status: "A" }],

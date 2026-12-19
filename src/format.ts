@@ -24,6 +24,8 @@ export type Outcome = {
   score: { score: number; reason: string; scope: string } | null;
   /** The state the next run starts from. A failed run carries the earlier state forward. */
   state: FindingsState | null;
+  /** Whether this review sent new candidates to verify, independent of rechecks. */
+  verify_ran: boolean;
   dropped: number;
   coverage: Report["coverage"] | null;
   /** Which changed files were reviewed, and why each other one was left out. Null when no selection ran. */

@@ -5,7 +5,7 @@ import { loadPolicy } from "./policy.ts";
 import { renderPrompt, renderVerifyPrompt, renderWalkthroughPrompt } from "./prompt.ts";
 import { redact } from "./redact.ts";
 import { actOn, advance, recheckFixed, score, trustedState, type FindingsState, type StateFinding } from "./findings.ts";
-import { applyVerdicts, parseReport, parseVerdicts, parseWalkthrough, passSchemas, walkthroughSchema, type Walkthrough, type Finding, type Verdict } from "./report.ts";
+import { applyVerdicts, InvalidOutput, parseReport, parseVerdicts, parseWalkthrough, passSchemas, walkthroughSchema, type Walkthrough, type Finding, type Verdict } from "./report.ts";
 import { resolveRules } from "./rules.ts";
 import { select } from "./select.ts";
 import type { Sink } from "./terminal-sink.ts";
@@ -32,8 +32,6 @@ export type PipelineConfig = {
   secrets: readonly string[];
   model: string | null;
   frequencyChecks?: boolean;
-  /** A sink's admission check for a completed outcome. */
-  validateOutcome?(outcome: Outcome): void;
 };
 
 export type RunResult = {
@@ -60,6 +58,8 @@ async function readEarlier(sink: Sink, signal: AbortSignal): Promise<FindingsSta
   return trustedState(records, self);
 }
 
+type Stage = PassTiming["pass"] | "recheck";
+
 async function review(
   change: Change,
   earlier: FindingsState | null,
@@ -67,26 +67,37 @@ async function review(
   config: PipelineConfig,
   schemas: ReturnType<typeof passSchemas>,
   signal: AbortSignal,
-  walkthrough: { clock: Clock; deadline: number } | null,
-  timed: <T>(pass: PassTiming["pass"], work: () => Promise<T>) => Promise<T>,
+  { clock, deadline, walkthrough }: { clock: Clock; deadline: number; walkthrough: boolean },
+  timed: <T>(stage: Stage, work: () => Promise<T>) => Promise<T>,
 ): Promise<Outcome> {
   const policy = await loadPolicy(change);
   const selection = await select(change, policy);
   const rules = await resolveRules(policy, selection);
   const prompt = await renderPrompt(change, selection, rules, config.frequencyChecks);
-  const verify = async (items: Finding[]) => {
+  const verify = async (stage: "verify" | "recheck", items: Finding[]) => {
     const findings = items.map(({ key: _key, status: _status, fixed_in: _fixedIn, tier: _tier, answer: _answer, frequency: _frequency, ...finding }: Finding & Partial<StateFinding>) =>
       finding,
     );
     const prompt = await renderVerifyPrompt(change, rules, findings, config.frequencyChecks);
-    return parseVerdicts(findings, await timed("verify", () => engine.verify({ prompt, findings, schema: schemas.verify, change }, signal)));
+    return parseVerdicts(findings, await timed(stage, () => engine.verify({ prompt, findings, schema: schemas.verify, change }, signal)));
   };
-  const reviewing = timed("review", () => engine.review({ prompt, schema: schemas.review, change }, signal)).then(parseReport);
+  // Coverage is self-reported. Retry only the review, using the selector's count
+  // and the original deadline, before any candidates reach verify or state.
+  const reviewOnce = () => timed("review", () => engine.review({ prompt, schema: schemas.review, change }, signal)).then(parseReport);
+  const reviewing = reviewOnce().then(async (report) => {
+    if (!selection.selected.length || report.coverage.reviewed_files > 0) return report;
+    if (report.coverage.reviewed_files === 0) {
+      signal.throwIfAborted();
+      if (clock.now() >= deadline) throw new DeadlineReached(config.deadlineMs);
+      const retry = await reviewOnce();
+      if (retry.coverage.reviewed_files > 0) return retry;
+    }
+    throw new InvalidOutput("the review read zero files despite a nonempty selection");
+  });
   // A walkthrough may use only the time the findings already need. Never join its
   // promise, even if a runner ignores cancellation. The run signal stops both.
   let narrative: Walkthrough | null = null;
   if (walkthrough && !signal.aborted) {
-    const { clock, deadline } = walkthrough;
     const limit = Math.min(5 * 60_000, Math.floor((deadline - clock.now()) / 2));
     if (limit > 0) {
       const stop = new AbortController();
@@ -105,11 +116,11 @@ async function review(
     : [];
   const [report, rechecked] = await Promise.all([
     reviewing,
-    recheckable.length ? verify(recheckable) : Promise.resolve([]),
+    recheckable.length ? verify("recheck", recheckable) : Promise.resolve([]),
   ]);
   const fixedKeys = new Set(recheckable.filter((_, index) => recheckFixed(rechecked[index] as Verdict)).map(({ key }) => key));
   const { kept, dropped } = report.findings.length
-    ? applyVerdicts(report.findings, await verify(report.findings), config.frequencyChecks)
+    ? applyVerdicts(report.findings, await verify("verify", report.findings), config.frequencyChecks)
     : { kept: [], dropped: [] };
   const { open, fixed, since, state } = advance(earlier, kept, fixedKeys, { head: change.head, base: change.base });
   return {
@@ -125,6 +136,7 @@ async function review(
     since,
     score: score(open, report.coverage),
     state,
+    verify_ran: report.findings.length > 0,
     dropped: dropped.length,
     coverage: report.coverage,
     selection: {
@@ -150,7 +162,11 @@ async function run(source: ChangeSource, config: PipelineConfig, engine: Engine,
   const timings: PassTiming[] = [];
   // Passes still running; when the run stops, each is timed up to the stop.
   const inFlight = new Set<{ pass: PassTiming["pass"]; started: number }>();
-  const timed = async <T>(pass: PassTiming["pass"], call: () => Promise<T>): Promise<T> => {
+  let verifyRan = false;
+  const timed = async <T>(stage: Stage, call: () => Promise<T>): Promise<T> => {
+    // Rechecks use the same engine pass, but only new candidates count for the Verify row.
+    if (stage === "verify") verifyRan = true;
+    const pass = stage === "recheck" ? "verify" : stage;
     const entry = { pass, started: clock.now() };
     inFlight.add(entry);
     try {
@@ -166,8 +182,8 @@ async function run(source: ChangeSource, config: PipelineConfig, engine: Engine,
     if (!preflight.ok) throw new Error(`engine preflight refused: ${preflight.reason}`);
     earlier ??= await readEarlier(sink, work.signal);
     change = await source.resolve(work.signal);
-    const walkthrough = sink.walkthrough || change.snapshot?.pr.value ? { clock, deadline: deadlineAt } : null;
-    return review(change, earlier, engine, config, schemas, work.signal, walkthrough, timed);
+    const walkthrough = !!(sink.walkthrough || change.snapshot?.pr.value);
+    return review(change, earlier, engine, config, schemas, work.signal, { clock, deadline: deadlineAt, walkthrough }, timed);
   };
   const deadline = clock.sleep(config.deadlineMs, work.signal).then(() => {
     throw new DeadlineReached(config.deadlineMs);
@@ -184,7 +200,6 @@ async function run(source: ChangeSource, config: PipelineConfig, engine: Engine,
   };
   try {
     outcome = await Promise.race([running, deadline]);
-    config.validateOutcome?.(outcome);
   } catch (error) {
     const stopped = error instanceof StopReview;
     const message = messageOf(error);
@@ -203,6 +218,7 @@ async function run(source: ChangeSource, config: PipelineConfig, engine: Engine,
       since: null,
       score: null,
       state: earlier as FindingsState | null,
+      verify_ran: verifyRan,
       dropped: 0,
       coverage: null,
       selection: null,

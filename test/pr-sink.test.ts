@@ -79,7 +79,7 @@ async function fixture() {
       const target = { repo: repoName, number: 7, head: pull.headRefOid };
       const source = pullRequest({ target, checkout: repo.dir, forge });
       const sink = prSink({ target, source, forge, secrets: [key], appendSummary: async (body) => { previews.push(body); }, ...options });
-      return Pipeline.run(source, config({ secrets: [key], validateOutcome: sink.validateOutcome }), engine, sink, fakeClock());
+      return Pipeline.run(source, config({ secrets: [key] }), engine, sink, fakeClock());
     },
   };
 }
@@ -191,6 +191,7 @@ describe("PR review delivery", () => {
     expect(f.reviews.length).toBe(1);
     expect(f.threads[0]?.root?.body).toContain(`Fixed in \`${f.pull.headRefOid.slice(0, 7)}\``);
     expect(parseState(f.summaries[0]!.body)?.findings[0]?.status).toBe("fixed");
+    expect(f.summaries[0]?.body).toContain("| Verify | not run (no findings) |");
   }, subprocessTimeout);
 
   test("dry run renders the would-be review to the step summary and makes zero forge writes", async () => {
@@ -339,9 +340,40 @@ describe("PR review delivery", () => {
     expect(f.summaries[0]?.body).not.toContain(btoa(key));
   }, subprocessTimeout);
 
-  test("zero files read with a nonempty selection fails even when the report claims nothing was selected", async () => {
+  test("only the fresh review's findings are verified and posted after zero coverage", async () => {
     const f = await fixture();
-    const result = await f.run(fakeEngine({ review: report([], 0) }));
+    let attempts = 0;
+    const engine = fakeEngine({ review: () => ++attempts === 1
+      ? report([finding({ title: "Discarded" })], 0)
+      : report([finding({ title: "Confirmed" })]) });
+    const result = await f.run(engine);
+    expect(result.status).toBe("complete");
+    expect(engine.calls).toEqual(["preflight", "review", "walkthrough", "review", "verify"]);
+    expect(engine.prompts[1]).toBe(engine.prompts[0]!);
+    expect(f.writes).toEqual(["review", "create summary"]);
+    expect(f.summaries[0]?.body).toContain("Confirmed");
+    expect(f.summaries[0]?.body).not.toContain("Discarded");
+    expect(f.summaries[0]?.body).toContain("| Verify | 0 dropped by the verify pass |");
+  }, subprocessTimeout);
+
+  test("a retry does not repeat recheck or mistake a carried finding for a new candidate", async () => {
+    const f = await fixture();
+    await f.run();
+    f.pull.headRefOid = await f.commit(3);
+    let attempts = 0;
+    const engine = fakeEngine({ review: () => report([], attempts++) });
+    const result = await f.run(engine);
+    expect(result.status).toBe("complete");
+    expect(result.findings).toBe(1);
+    expect(engine.calls.filter(call => call === "verify").length).toBe(1);
+    expect(f.summaries[0]?.body).toContain("| Verify | not run (no findings) |");
+  }, subprocessTimeout);
+
+  test("zero files read twice fails even when the report claims nothing was selected", async () => {
+    const f = await fixture();
+    const engine = fakeEngine({ review: report([], 0) });
+    const result = await f.run(engine);
+    expect(engine.calls).toEqual(["preflight", "review", "walkthrough", "review"]);
     expect(result.status).toBe("failed");
     expect(result.warning).toContain("zero files");
     expect(f.summaries[0]?.body).toContain("**Failed:**");

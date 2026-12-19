@@ -252,7 +252,7 @@ async function reviewPr(options: Record<string, string>, from: string): Promise<
     }
     const result = await Pipeline.run(source, {
       deadlineMs: budget, secrets, model: env.TRUNKR_MODEL ?? null,
-      frequencyChecks: frequencyChecksEnabled(env), validateOutcome: sink.validateOutcome,
+      frequencyChecks: frequencyChecksEnabled(env),
     }, engine, sink, systemClock);
     if (result.warning) warn(result.warning);
   } catch (error) {

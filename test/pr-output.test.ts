@@ -15,7 +15,7 @@ function complete(found: Finding[], previous: FindingsState | null = null, fixed
   const coverage = { status: "complete" as const, all_changed_files: 3, selected_files: 2, reviewed_files: 2 };
   return {
     status: "complete", reason: null, head, base, engine: "fake", model: "example",
-    findings: open, fixed, since, state, fix_count: 0, dropped: 2, score: score(open, coverage), coverage,
+    findings: open, fixed, since, state, fix_count: 0, verify_ran: true, dropped: 2, score: score(open, coverage), coverage,
     selection: { selected: [{ path: "src/app.ts", status: "M" }, { path: "src/lib.ts", status: "A" }],
       leftOut: [{ path: "assets/icon.png", reason: "binary" }] },
     snapshot: null, usage: [], timings: [],
@@ -41,13 +41,24 @@ test("clean review has a single TIP, compact run details and short footer", () =
   expect(body).not.toContain("Finding | Where");
   expect(body).not.toContain("Prompt for AI agents");
   expect(body).toContain("<details><summary><b>Files</b> · 2 reviewed · 1 left out</summary>");
-  expect(body).toContain("2 more reviewed, no findings");
+  expect(body).toContain("2 reviewed, no findings");
   expect(body).toContain("- `assets/icon.png`: binary");
   expect(body).toContain("<details><summary><b>Review details</b></summary>\n\n|");
   expect(body).toContain("| Coverage | 2 of 2 selected files reviewed (3 changed), complete |");
   expect(body).toContain("| Verify | 2 dropped by the verify pass |");
   expect(body.trimEnd().endsWith("<sub>Advisory only: trunkr never approves or blocks. Reviewed `aaaaaaa` against `bbbbbbb`.</sub>")).toBe(true);
   expect(body).not.toContain(head);
+});
+
+test("a clean review with no exclusions or candidates omits empty counts and reports skipped verification", () => {
+  const outcome = complete([]);
+  outcome.selection!.leftOut = [];
+  outcome.coverage!.all_changed_files = 2;
+  outcome.verify_ran = false;
+  outcome.dropped = 0;
+  const body = structural(prSummary(outcome, context));
+  expect(body).toContain("<summary><b>Files</b> · 2 reviewed</summary>\n\n2 reviewed, no findings");
+  expect(body).toContain("| Verify | not run (no findings) |");
 });
 
 test("medium, low and notes have folds, linked tables and one numbered prompt", () => {

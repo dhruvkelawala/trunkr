@@ -201,7 +201,7 @@ function files(outcome: Outcome, coverage: Outcome["coverage"]) {
     `- ${pathCode(path)} · ${group.length} finding${group.length === 1 ? "" : "s"} · ${mark(group[0]!)}`);
   const unreviewed = new Set(skipped.map(({ path }) => path));
   const more = reviewed - selected.filter(({ path }) => byPath.has(path) && !unreviewed.has(path)).length;
-  if (more > 0) lines.push("", `${more} more reviewed, no findings`);
+  if (more > 0) lines.push("", `${more}${byPath.size ? " more" : ""} reviewed, no findings`);
   if (leftOut.length) {
     lines.push("", `Left out (${leftOut.length}):`, "");
     for (const file of leftOut) lines.push(`- ${pathCode(file.path)}: ${file.reason}${file.from === undefined ? "" : ` (renamed from ${pathCode(file.from)})`}`);
@@ -215,7 +215,8 @@ function files(outcome: Outcome, coverage: Outcome["coverage"]) {
     if (missing > 0) lines.push("", `The reviewer gave no reason for ${missing} file${missing === 1 ? "" : "s"}.`);
     if (coverage.context_limits?.length) lines.push("", "Context limits:", "", ...coverage.context_limits.map((limit) => `- ${prose(limit)}`));
   }
-  return fold(`<b>Files</b> · ${reviewed} reviewed · ${leftOut.length} left out`, lines.join("\n").trim() || "No files selected.");
+  const exclusions = leftOut.length ? ` · ${leftOut.length} left out` : "";
+  return fold(`<b>Files</b> · ${reviewed} reviewed${exclusions}`, lines.join("\n").trim() || "No files selected.");
 }
 
 const compact = (n: number) => n < 1000 ? String(n) : `${Number((n / 1000).toFixed(1))}k`;
@@ -231,7 +232,10 @@ function reviewDetails(outcome: Outcome, coverage: Outcome["coverage"], context:
     const { reviewed_files, selected_files, all_changed_files, status } = coverage;
     rows.push(`| Coverage | ${reviewed_files} of ${selected_files} selected files reviewed (${all_changed_files} changed), ${status} |`);
   }
-  if (outcome.status === "complete") rows.push(`| Verify | ${outcome.dropped} dropped by the verify pass |`);
+  if (outcome.status === "complete") {
+    const verify = outcome.verify_ran ? `${outcome.dropped} dropped by the verify pass` : "not run (no findings)";
+    rows.push(`| Verify | ${verify} |`);
+  }
   if (outcome.walkthrough === null) rows.push("| Walkthrough | Unavailable for this review. |");
   if (outcome.usage.length) {
     // Review and recheck run concurrently, but the review's verify always starts after both.
