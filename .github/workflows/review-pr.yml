@@ -82,7 +82,7 @@ jobs:
           TS_AUDIENCE_SET: ${{ inputs.ts-audience != '' }}
         run: |
           if [[ "$GITHUB_EVENT_NAME" == pull_request && "$APP_KEY_SET" == true ]]; then
-            warning='Every writer to this repository can read the App private key and model key by changing a workflow in a same-repo PR. Install the App only where you trust every writer. trunkr #45 will move review posting to the base branch context.'
+            warning='Every writer to this repository can read the App private key and model key by changing a workflow in a same-repo PR. Install the App only where you trust every writer.'
             echo "::warning::$warning"
             echo "$warning" >> "$GITHUB_STEP_SUMMARY"
           fi

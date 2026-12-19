@@ -186,7 +186,7 @@ describe("reusable PR review", () => {
       expect(code).toBe(keySet === idSet ? 0 : 1);
       const message = (await Bun.file(summary).text()).trim();
       if (warn) {
-        expect(message).toMatch(/Every writer.*App private key and model key.*#45/);
+        expect(message).toMatch(/Every writer.*App private key and model key.*trust every writer\.$/);
         expect(stdout.split("\n")).toContain(`::warning::${message}`);
       } else {
         expect(message).toBe("");
