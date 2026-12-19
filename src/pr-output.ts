@@ -25,10 +25,10 @@ const prose = (text: string) => literal(text).replaceAll("&", "&amp;").replaceAl
 const pathCode = (path: string) => /[`|<>@]/.test(path) ? `<code>${prose(quotePath(path))}</code>` : `\`${quotePath(path)}\``;
 
 const icons = { critical: "🔴", high: "🟠", medium: "🟡", low: "⚪", note: "💬" };
-function mark(finding: KeyedFinding, html = false) {
+function mark(finding: KeyedFinding, html = false, gap = " ") {
   const kind = finding.tier === "note" ? "note" : finding.severity;
   const label = capitalize(kind);
-  return `${icons[kind]} ${html ? `<b>${label}</b>` : `**${label}**`}`;
+  return `${icons[kind]}${gap}${html ? `<b>${label}</b>` : `**${label}**`}`;
 }
 
 function explanation(finding: Finding, tip = false) {
@@ -137,7 +137,7 @@ function findingSections(outcome: Outcome, context: SummaryContext, repo: string
     "| | Finding | Where |", "| --- | --- | --- |",
     ...items.map((item) => {
       const fresh = outcome.since && !known.has(item.key) ? "**new** " : "";
-      return `| ${mark(item)} | ${fresh}${prose(item.title)} <sub>${item.category}</sub> | ${where(item, repo, target.head)} |`;
+      return `| ${mark(item, false, "&nbsp;")} | ${fresh}${prose(item.title)} <sub>${item.category}</sub> | ${where(item, repo, target.head)} |`;
     }),
   ].join("\n") : "";
   const main = outcome.findings.filter((item) => item.tier === "fix" && item.severity !== "low");

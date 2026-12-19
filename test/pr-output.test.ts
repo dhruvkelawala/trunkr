@@ -59,9 +59,9 @@ test("medium, low and notes have folds, linked tables and one numbered prompt", 
   ]), context));
   expect(body).toContain("> [!WARNING]\n> **2 medium findings to act on.** Tests not run.");
   expect(body).toContain("| | Finding | Where |");
-  expect(body).toContain("| 🟡 **Medium** | Boundary <sub>correctness</sub> |");
+  expect(body).toContain("| 🟡&nbsp;**Medium** | Boundary <sub>correctness</sub> |");
   expect(body).toContain("[`next/a #b(1).ts:9`](https://github.com/invented/ledger/blob/" + head + "/lib/next/a%20%23b%281%29.ts#L9-L12)");
-  expect(body).toMatch(/💬 Notes and low findings \(2\)<\/summary>\n\n\| \| Finding \| Where \|[^]*⚪ \*\*Low\*\*[^]*💬 \*\*Note\*\*/);
+  expect(body).toMatch(/💬 Notes and low findings \(2\)<\/summary>\n\n\| \| Finding \| Where \|[^]*⚪&nbsp;\*\*Low\*\*[^]*💬&nbsp;\*\*Note\*\*/);
   expect(body).toContain("<summary>🟡 <b>Medium</b> · Boundary</summary>\n\n**When.**");
   expect(body).not.toContain("outside the diff");
   expect(body.match(/\*\*When\.\*\*/g)?.length).toBe(4);
@@ -87,8 +87,8 @@ test("delta uses stable keys, separate verify passes and the previous commit", (
   outcome.usage = [{ pass: "review", ...tokens }, { pass: "verify", ...tokens }, { pass: "verify", ...tokens }];
   const body = structural(prSummary(outcome, { ...context, previous }));
   expect(body).toContain("**1** new · **1** still open · **0** fixed since [`ddddddd`](https://github.com/invented/ledger/commit/" + previous.head + ")");
-  expect(body).toContain("🔴 **Critical** | **new** Race");
-  expect(body).toContain("🟠 **High** | Off by one");
+  expect(body).toContain("🔴&nbsp;**Critical** | **new** Race");
+  expect(body).toContain("🟠&nbsp;**High** | Off by one");
   expect(body).toContain("| Pass | Input | Cached | Output |");
   for (const pass of ["Review", "Recheck", "Verify"]) expect(body).toContain(`| ${pass} | 58.4k | 20 | 500 |`);
 });
@@ -145,7 +145,7 @@ test("model text cannot inject markers, mentions, tags, fences or table rows", (
 
 test("large reviews keep every finding, then shed Files, prompt and detail folds in order", () => {
   const many = complete(Array.from({ length: 35 }, (_, n) => finding({ title: `Finding ${n}`, start_line: n + 1, end_line: n + 1 })));
-  expect(structural(prSummary(many, context)).match(/\| 🟠 \*\*High\*\* \|/g)?.length).toBe(35);
+  expect(structural(prSummary(many, context)).match(/\| 🟠&nbsp;\*\*High\*\* \|/g)?.length).toBe(35);
   const bigFiles = complete([finding()]);
   bigFiles.selection!.leftOut.push({ path: "x".repeat(66_000), reason: "binary" });
   for (const [outcome, prompt, details] of [
@@ -159,7 +159,7 @@ test("large reviews keep every finding, then shed Files, prompt and detail folds
     expect(visible).not.toContain("<b>Files</b>");
     expect(visible.includes("Prompt for AI agents")).toBe(prompt);
     expect(visible.includes("(outside the diff)")).toBe(details);
-    expect(visible).toContain("🟠 **High**");
+    expect(visible).toContain("🟠&nbsp;**High**");
     expect(visible).toContain("Advisory only");
   }
 });

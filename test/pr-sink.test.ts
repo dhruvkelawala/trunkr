@@ -152,7 +152,7 @@ describe("PR review delivery", () => {
     for (const title of titles) expect(summary).toContain(title);
     expect(summary.match(/Prompt for AI agents/g)?.length).toBe(1);
     expect(summary).toContain("5. src/app.ts:1");
-    expect(summary).toMatch(/🔴 \*\*Critical\*\*[^]*🟠 \*\*High\*\*[^]*🟡 \*\*Medium\*\*[^]*Notes and low findings[^]*⚪ \*\*Low\*\*[^]*💬 \*\*Note\*\*/);
+    expect(summary).toMatch(/🔴&nbsp;\*\*Critical\*\*[^]*🟠&nbsp;\*\*High\*\*[^]*🟡&nbsp;\*\*Medium\*\*[^]*Notes and low findings[^]*⚪&nbsp;\*\*Low\*\*[^]*💬&nbsp;\*\*Note\*\*/);
     expect(summary.match(/\*\*When\.\*\*/g)?.length).toBe(3);
     expect(parseState(summary)?.findings.map(({ title }) => title)).toEqual(titles);
   }, subprocessTimeout);
