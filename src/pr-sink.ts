@@ -4,7 +4,7 @@ import type { Formatted, Outcome } from "./format.ts";
 import { GitHubRequestError } from "./forge.ts";
 import { markers } from "./markers.ts";
 import { GitHubWriteError, type InlineComment, type PrComment, type PrForge, type PrThread } from "./pr-forge.ts";
-import { inlineBody, inlineComments, interruptedReview, prSummary, summaryMarker } from "./pr-output.ts";
+import { inlineBody, inlineComments, interruptedReview, previewWithInline, prSummary, summaryMarker } from "./pr-output.ts";
 import { currentPull, type PrTarget } from "./pull-request.ts";
 import { redact } from "./redact.ts";
 import type { Sink } from "./terminal-sink.ts";
@@ -98,6 +98,7 @@ export function prSink({ target, source, forge, secrets, appendSummary, dryRun =
   const stopped = (reason: string) => appendSummary(interruptedReview("stopped", redact(reason, secrets)) + "\n");
 
   return {
+    walkthrough: true,
     validateOutcome(outcome) {
       if ((outcome.selection?.selected.length ?? 0) > 0 && (outcome.coverage?.reviewed_files ?? 0) <= 0) {
         throw new Error("the review read zero files despite a nonempty selection");
@@ -128,8 +129,7 @@ export function prSink({ target, source, forge, secrets, appendSummary, dryRun =
         });
         if (dryRun) {
           await retryGitHub(() => current(signal), signal);
-          const comments = [...inline.values()].map(({ path, line, body }) => `\n### Would post inline at \`${path}:${line}\`\n\n${body}\n`);
-          stepSummary = body + comments.join("");
+          stepSummary = previewWithInline(body, inline);
         } else {
           stepSummary = await publish(outcome, body, inline, history, base, signal);
         }

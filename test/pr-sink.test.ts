@@ -348,3 +348,48 @@ describe("PR review delivery", () => {
     expect(f.reviews).toEqual([]);
   }, subprocessTimeout);
 });
+
+test("the parallel walkthrough gets the same change and policy but no findings", async () => {
+  const f = await fixture();
+  f.pull.body = "Adjust the initial value.";
+  const started = Promise.withResolvers<void>();
+  const engine = fakeEngine({ review: async () => {
+    await started.promise;
+    return report([finding({ title: "Private finding" })]);
+  } });
+  let seen = "";
+  engine.walkthrough = async (input) => {
+    started.resolve();
+    seen = JSON.stringify(input);
+    return JSON.stringify({ summary: "Starts at two.", changes: [{ area: "Counter", files: ["src/app.ts"], what: "Sets the default." }] });
+  };
+  const result = await f.run(engine);
+  expect(result.status).toBe("complete");
+  expect(seen).toContain(f.head);
+  expect(seen).toContain("Adjust the initial value.");
+  expect(seen).toContain("src/app.ts");
+  expect(seen).not.toMatch(/Private finding|"findings":/);
+  expect(f.summaries[0]?.body).toContain("**What this PR does.** Starts at two.");
+  expect(f.reviews[0]?.comments[0]?.body).toContain("Private finding");
+  expect(f.reviews[0]?.comments[0]?.body).not.toContain("Starts at two.");
+}, subprocessTimeout);
+
+test("walkthrough failures, invalid output and an engine that ignores abort never hold up the review", async () => {
+  const f = await fixture();
+  for (const mode of ["throw", "invalid", "pending"]) {
+    const engine = fakeEngine({ review: report([finding()]) });
+    let aborted = false;
+    engine.walkthrough = async (_, signal) => {
+      if (mode === "throw") throw new Error(key);
+      if (mode === "invalid") return '{"summary":"Wrong shape","changes":[],"findings":[]}';
+      signal.addEventListener("abort", () => { aborted = true; });
+      return new Promise(() => {});
+    };
+    expect(await f.run(engine)).toEqual({ exitCode: 0, status: "complete", warning: null, findings: 1 });
+    const body = f.summaries[0]!.body;
+    expect(body).toMatch(/<b>Review details<\/b>[^]*\| Walkthrough \| Unavailable/);
+    expect(body).toContain("Off by one");
+    expect(body).not.toMatch(/What this PR does|inert-model-secret/);
+    if (mode === "pending") expect(aborted).toBe(true);
+  }
+}, subprocessTimeout);

@@ -7,7 +7,7 @@ import { Pipeline } from "../src/pipeline.ts";
 import { replay } from "../src/replay.ts";
 import { terminalSink } from "../src/terminal-sink.ts";
 import { commitLink, fakeForge, fakeGitHub, pastPullRequest } from "./fake-forge.ts";
-import { config, fakeClock, fakeEngine, recordingSink, report, run, subprocessTimeout, tempDir, testEnv } from "./support.ts";
+import { config, fakeClock, fakeEngine, finding, makeRepo, recordingSink, report, run, subprocessTimeout, tempDir, testEnv } from "./support.ts";
 
 describe("replay", () => {
   test("records where repo, PR, head, base and text came from, in report.json and summary.md", async () => {
@@ -502,3 +502,37 @@ async function expectExpiredReplay(forge: Forge, deadline: Promise<void>): Promi
   expect(await readdir(runDir)).toEqual([]);
 }
 
+
+test("PR replay uses the frozen diff for inline placement and the setup notice, with local fallback for large state", async () => {
+  const repo = await makeRepo();
+  const base = (await repo.git("rev-parse", "HEAD")).trim();
+  await repo.write("src/app.ts", "export const a = 2;\n");
+  await repo.write("AGENTS.md", "Use the project conventions.\n");
+  await repo.git("add", ".");
+  await repo.git("-c", "commit.gpgsign=false", "commit", "-qm", "change the default and setup");
+  const head = (await repo.git("rev-parse", "HEAD")).trim();
+  const forge = fakeForge({ remote: repo.dir, pull: { title: "Adjust default", body: "", createdAt: "2026-11-01T00:00:00Z",
+    headRefOid: head, baseRefOid: base, baseRefName: "main" } });
+  for (const large of [false, true]) {
+    const out = await tempDir();
+    let printed = "";
+    const issue = finding(large ? { operation: "x".repeat(65_000) } : {});
+    const result = await Pipeline.run(
+      replay({ forge, repo: "octo/app", pr: 7, base, head, runDir: await tempDir() }), config(),
+      fakeEngine({ review: report([issue], 2) }), terminalSink(out, text => { printed += text; }), fakeClock(),
+    );
+    expect(result.warning).toBe(null);
+    expect(printed).toContain("HIGH src/app.ts:1");
+    const summary = await Bun.file(`${out}/summary.md`).text();
+    expect(summary).toContain("## Snapshot");
+    if (large) {
+      expect(summary).toContain("exceeds GitHub's comment limit");
+      expect(summary.includes(issue.operation)).toBe(true);
+    } else {
+      expect(summary).toContain("**Review setup changed**");
+      expect(summary).not.toContain("(outside the diff)");
+      expect(summary).toContain("Would post inline at `src/app.ts:1`");
+      expect(summary).toContain("**What this PR does.**");
+    }
+  }
+}, subprocessTimeout);

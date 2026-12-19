@@ -3,7 +3,7 @@ import type { ChangedPath, Snapshot, Sourced } from "./change.ts";
 import type { PassTiming, PassUsage } from "./engine.ts";
 import { actOn, renderState, type FindingsState, type KeyedFinding, type Since, type StateFinding } from "./findings.ts";
 import { markers } from "./markers.ts";
-import type { Finding, Report } from "./report.ts";
+import type { Finding, Report, Walkthrough } from "./report.ts";
 import type { LeftOut } from "./select.ts";
 
 export type Outcome = {
@@ -30,6 +30,8 @@ export type Outcome = {
   selection: { selected: Pick<ChangedPath, "path" | "status" | "from">[]; leftOut: LeftOut[] } | null;
   /** Where a replay's inputs came from; null for other sources. */
   snapshot: Snapshot | null;
+  /** Absent outside PR reviews and replays, null if the optional pass was unavailable. */
+  walkthrough?: Walkthrough | null;
   usage: PassUsage[];
   timings: PassTiming[];
 };
@@ -63,7 +65,7 @@ function sourced<T>(label: string, field: Sourced<T>, show: (value: T) => string
     : `- ${label}: ${shown} (${field.provenance}: ${field.how})`;
 }
 
-function snapshotLines(snapshot: Snapshot): string[] {
+export function snapshotLines(snapshot: Snapshot): string[] {
   const commit = (sha: string) => `\`${sha.slice(0, 12)}\``;
   return [
     "## Snapshot",

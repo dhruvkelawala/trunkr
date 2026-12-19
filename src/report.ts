@@ -1,10 +1,12 @@
 // The review report and verify verdicts, ported from Lakitu's report.schema.json
 // and codex-review.mjs (Argent Labs, with permission; see NOTICE).
 
+import { plainFlowchart } from "./flowchart.ts";
+
 type Schema =
   | { type: "string"; enum?: readonly string[] }
   | { type: "integer" }
-  | { type: "array"; items: Schema }
+  | { type: "array"; items: Schema; maxItems?: number }
   | { type: "object"; required?: readonly string[]; properties: Record<string, Schema> };
 
 const severity = ["critical", "high", "medium", "low"] as const;
@@ -60,6 +62,33 @@ export const reportSchema = {
     },
   },
 } as const satisfies Schema;
+
+export const walkthroughSchema = {
+  type: "object",
+  required: ["summary", "changes"],
+  properties: {
+    summary: { type: "string" },
+    changes: {
+      type: "array", maxItems: 8,
+      items: {
+        type: "object",
+        required: ["area", "files", "what"],
+        properties: {
+          area: { type: "string" },
+          files: { type: "array", items: { type: "string" } },
+          what: { type: "string" },
+        },
+      },
+    },
+    flow: { type: "string" },
+  },
+} as const satisfies Schema;
+
+export type Walkthrough = {
+  summary: string;
+  changes: { area: string; files: string[]; what: string }[];
+  flow?: string;
+};
 
 const reviewFindingSchema = reportSchema.properties.findings.items;
 const savedFindingSchema = {
@@ -186,13 +215,14 @@ function check(value: unknown, schema: Schema, at: string, strict = false): void
       return;
     case "array":
       if (!Array.isArray(value)) fail("is not an array");
+      if (schema.maxItems !== undefined && (value as unknown[]).length > schema.maxItems) fail("has too many items");
       (value as unknown[]).forEach((item, index) => check(item, schema.items, `${at}[${index}]`, strict));
       return;
     case "object": {
       if (typeof value !== "object" || value === null || Array.isArray(value)) fail("is not an object");
       const record = value as Record<string, unknown>;
       for (const name of schema.required ?? []) if (!(name in record)) fail(`is missing ${name}`);
-      if (strict) for (const name of Object.keys(record)) if (!(name in schema.properties)) fail(`has ${name}, which the schema doesn't name`);
+      if (strict) for (const name of Object.keys(record)) if (!Object.hasOwn(schema.properties, name)) fail(`has ${name}, which the schema doesn't name`);
       for (const [name, property] of Object.entries(schema.properties)) {
         if (record[name] !== undefined && record[name] !== null) check(record[name], property, `${at}.${name}`, strict);
       }
@@ -256,7 +286,7 @@ function withoutNulls(value: unknown): unknown {
   );
 }
 
-function parse(text: string, schema: Schema, what: string): unknown {
+function parse(text: string, schema: Schema, what: string, strict = false): unknown {
   let value: unknown;
   try {
     value = JSON.parse(text);
@@ -264,8 +294,19 @@ function parse(text: string, schema: Schema, what: string): unknown {
     throw new InvalidOutput(`${what} is not valid JSON`);
   }
   value = withoutNulls(value);
-  check(value, schema, what);
+  check(value, schema, what, strict);
   return value;
+}
+
+export function parseWalkthrough(text: string): Walkthrough {
+  if (text.length > 128 * 1024) throw new InvalidOutput("walkthrough is too large");
+  const result = parse(text, walkthroughSchema, "walkthrough", true) as Walkthrough;
+  const { summary, changes } = result;
+  if (!summary.trim() || changes.some(row => !row.area.trim() || !row.what.trim() || !row.files.length || row.files.some(path => !path.trim()))) {
+    throw new InvalidOutput("walkthrough contains an empty field");
+  }
+  const flow = plainFlowchart(result.flow);
+  return { summary, changes, ...(flow ? { flow } : {}) };
 }
 
 export function parseReport(text: string): Omit<Report, "findings"> & { findings: TieredFinding[] } {

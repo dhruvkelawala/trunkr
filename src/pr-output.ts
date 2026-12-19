@@ -1,5 +1,6 @@
 import type { Change } from "./change.ts";
 import { actOn, renderState, score, type FindingsState, type KeyedFinding, type StateFinding } from "./findings.ts";
+import { plainFlowchart } from "./flowchart.ts";
 import { location, quotePath, type Outcome } from "./format.ts";
 import { git } from "./git.ts";
 import { markers } from "./markers.ts";
@@ -122,12 +123,39 @@ function headline(outcome: Outcome, coverage: Outcome["coverage"]) {
   return `${heading}\n\n> [!${alert}]\n> **${count} ${what}${count === 1 ? "" : "s"} to ${alert === "NOTE" ? "consider" : "act on"}.** ${scope}`;
 }
 
+function fileLink(repo: string, head: string, path: string, label = path, lines = "") {
+  const encoded = path.split("/").map((part) => encodeURIComponent(part.toWellFormed()).replaceAll("(", "%28").replaceAll(")", "%29")).join("/");
+  return `[${pathCode(label)}](${repo}/blob/${head}/${encoded}${lines})`;
+}
+
 function where(finding: Finding, repo: string, head: string) {
   const { path, start_line: start, end_line: end } = finding;
   const label = path.split("/").slice(-2).join("/") + (start ? `:${start}` : "");
-  const encoded = path.split("/").map((part) => encodeURIComponent(part.toWellFormed()).replaceAll("(", "%28").replaceAll(")", "%29")).join("/");
   const lines = start ? `#L${start}${end && end > start ? `-L${end}` : ""}` : "";
-  return `[${pathCode(label)}](${repo}/blob/${head}/${encoded}${lines})`;
+  return fileLink(repo, head, path, label, lines);
+}
+
+function walkthroughSections(outcome: Outcome, repo: string, head: string, change: Change | null) {
+  const data = outcome.status === "complete" && outcome.walkthrough;
+  if (!data) return { summary: "", walkthrough: "" };
+  // Only git supplies link targets. A model path can otherwise traverse out of the repository.
+  const commits = new Map(outcome.selection?.selected.map(({ path, status }) => [path, status === "D" ? change?.mergeBase : head]));
+  const table = [
+    "| Area | Files | What changed |", "| --- | --- | --- |",
+    ...data.changes.map(({ area, files, what }) => {
+      const paths = files.filter(path => commits.get(path));
+      const links = paths.slice(0, 3).map(path => fileLink(repo, commits.get(path)!, path));
+      if (paths.length > 3) links.push(`+${paths.length - 3} more`);
+      return `| ${prose(area)} | ${links.join(", ")} | ${prose(what)} |`;
+    }),
+  ].join("\n");
+  const count = data.changes.length;
+  const flow = plainFlowchart(data.flow);
+  const body = blocks(table, flow ? "```mermaid\n" + flow + "\n```" : "");
+  return {
+    summary: `**What this PR does.** ${prose(data.summary)}`,
+    walkthrough: fold(`<b>Walkthrough</b> · ${count} area${count === 1 ? "" : "s"}`, body),
+  };
 }
 
 function findingSections(outcome: Outcome, context: SummaryContext, repo: string) {
@@ -204,18 +232,21 @@ function reviewDetails(outcome: Outcome, coverage: Outcome["coverage"], context:
     rows.push(`| Coverage | ${reviewed_files} of ${selected_files} selected files reviewed (${all_changed_files} changed), ${status} |`);
   }
   if (outcome.status === "complete") rows.push(`| Verify | ${outcome.dropped} dropped by the verify pass |`);
+  if (outcome.walkthrough === null) rows.push("| Walkthrough | Unavailable for this review. |");
   if (outcome.usage.length) {
     // Review and recheck run concurrently, but the review's verify always starts after both.
     let recheck = previous && previous.head !== target.head && previous.findings.some((item) => item.status === "open" && (item.tier === "fix" || !item.answer));
     rows.push("", "| Pass | Input | Cached | Output |", "| --- | ---: | ---: | ---: |");
     for (const pass of outcome.usage) {
-      const label = pass.pass === "review" ? "Review" : recheck ? "Recheck" : "Verify";
+      const label = pass.pass === "verify" && recheck ? "Recheck" : capitalize(pass.pass);
       if (pass.pass === "verify") recheck = false;
       rows.push(`| ${label} | ${compact(pass.input_tokens)} | ${compact(pass.cached_input_tokens)} | ${compact(pass.output_tokens)} |`);
     }
   }
   return fold("<b>Review details</b>", rows.join("\n"));
 }
+
+export class SummaryTooLarge extends Error {}
 
 function summaryHeader(state: FindingsState | null) {
   const mark = `${summaryMarker}\n`;
@@ -224,13 +255,16 @@ function summaryHeader(state: FindingsState | null) {
   if (header.length > commentLimit - 1000) {
     header = `${mark}${renderState({ ...state, findings: state.findings.filter(({ status }) => status === "open") })}\n`;
   }
-  if (header.length > commentLimit - 1000) throw new Error("open findings exceed GitHub's summary comment limit");
+  if (header.length > commentLimit - 1000) throw new SummaryTooLarge("open findings exceed GitHub's summary comment limit");
   return header;
 }
 
 export function prSummary(outcome: Outcome, context: SummaryContext): string {
   const { target, base, previous, change } = context;
   const repo = `https://github.com/${target.repo}`;
+  // Reserve space for the visible sentence even when state occupies all but 1,000 characters.
+  // Treat an oversized sentence as invalid before it can crowd out any review sections.
+  if (outcome.walkthrough && prose(outcome.walkthrough.summary).length > 512) outcome = { ...outcome, walkthrough: null };
   const header = summaryHeader(outcome.state ?? previous);
   const coverage = reviewCoverage(outcome, change);
   const title = headline(outcome, coverage);
@@ -242,12 +276,12 @@ export function prSummary(outcome: Outcome, context: SummaryContext): string {
   const delta = since ? `**${since.new}** new · **${since.stillOpen}** still open · **${since.fixed}** fixed since [${short(since.head)}](${repo}/commit/${since.head})` : "";
   const { tables, outsideDetails, details, fixed } = findingSections(outcome, context, repo);
   const sections = {
-    title, setup, rejected, delta, tables, outsideDetails, details, fixed, prompt: promptForAgent(outcome.findings, target.head, true),
+    title, setup, rejected, delta, ...walkthroughSections(outcome, repo, target.head, change), tables, outsideDetails, details, fixed, prompt: promptForAgent(outcome.findings, target.head, true),
     files: files(outcome, coverage), review: reviewDetails(outcome, coverage, context), notice: "", footer,
   };
   const render = () => header + blocks(...Object.values(sections)) + "\n";
   // Drop complete sections, never slice through Markdown, HTML or state.
-  for (const key of ["files", "prompt", "outsideDetails", "details", "fixed", "review", "tables", "delta"] as const) {
+  for (const key of ["walkthrough", "files", "prompt", "outsideDetails", "details", "fixed", "review", "tables", "delta"] as const) {
     const body = render();
     if (body.length <= commentLimit) return body;
     if (sections[key]) {
@@ -258,6 +292,12 @@ export function prSummary(outcome: Outcome, context: SummaryContext): string {
   if (setup) sections.setup = "> [!IMPORTANT]\n> **Review setup changed**";
   if (render().length > commentLimit) sections.title = interruptedReview(outcome.status === "stopped" ? "stopped" : "failed", "The reason exceeds GitHub's limit.");
   return render();
+}
+
+/** Dry runs and replays show the inline comments alongside the summary without posting them. */
+export function previewWithInline(summary: string, inline: ReadonlyMap<string, InlineComment>): string {
+  return summary + [...inline.values()].map(({ path, line, body }) =>
+    `\n### Would post inline at ${pathCode(`${path}:${line}`)}\n\n${body}\n`).join("");
 }
 
 /** Anchors within one changed hunk, or leaves the finding in the summary alone. */

@@ -83,9 +83,13 @@ describe("trunkr replay", () => {
     const github = await localGitHub();
     const out = await tempDir();
     const caller = await makeRepo();
+    const saved = await savedReview();
+    await Bun.write(`${saved}/walkthrough.json`, JSON.stringify({
+      summary: "Changes the counter.", changes: [{ area: "Counter", files: ["src/app.ts"], what: "Updates the default." }],
+    }));
     try {
       const { code, stdout } = await run(
-        [`${trunkrHome}/bin/trunkr`, "replay", "octo/app", "7", "--head", github.remote.head, "--at", "2026-11-12T00:00:00Z", "--saved-report", await savedReview(), "--out", out],
+        [`${trunkrHome}/bin/trunkr`, "replay", "octo/app", "7", "--head", github.remote.head, "--at", "2026-11-12T00:00:00Z", "--saved-report", saved, "--out", out],
         { cwd: caller.dir, env: github.env, allowFailure: true },
       );
 
@@ -99,7 +103,11 @@ describe("trunkr replay", () => {
         provenance: "inferred",
         how: "branch-at-time: the last first-parent commit on main committed at or before 2026-11-12T00:00:00.000Z",
       });
-      expect(await Bun.file(`${out}/summary.md`).text()).toContain("## Snapshot");
+      const summary = await Bun.file(`${out}/summary.md`).text();
+      expect(summary).toContain("## Snapshot");
+      expect(summary).toContain("**What this PR does.** Changes the counter.");
+      expect(summary).toContain("<b>Walkthrough</b>");
+      expect(written.walkthrough.summary).toBe("Changes the counter.");
       expect(github.requests.length).toBeGreaterThan(0);
       for (const request of github.requests) {
         expect(request.method === "GET" || (request.path === "/graphql" && /^\s*query\b/.test(request.query ?? ""))).toBe(true);

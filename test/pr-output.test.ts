@@ -188,3 +188,77 @@ test("the copyable text block preserves comparisons and generic types", () => {
     expect(prompt).toContain("Check n >= 0.");
   }
 });
+
+const walkthrough = {
+  summary: "Groups invoices by account.",
+  changes: [{ area: "Billing", files: ["src/billing/a #1.ts", "b.ts", "c.ts", "d.ts", "e.ts"], what: "Groups the rows." }],
+  flow: "flowchart LR\n  A[Read invoices] --> B[Group rows] --> C[Print]",
+};
+
+test("walkthrough follows the delta, precedes findings and labels its own tokens", () => {
+  const previous = { ...complete([finding()]).state!, head: "c".repeat(40) };
+  const outcome = complete([finding()], previous);
+  const tokens = { input_tokens: 1300, cached_input_tokens: 50, output_tokens: 47, reasoning_output_tokens: 0 };
+  outcome.usage = [{ pass: "walkthrough", ...tokens }, { pass: "verify", ...tokens }];
+  outcome.walkthrough = walkthrough;
+  for (const path of walkthrough.changes[0]!.files) outcome.selection!.selected.push({ path, status: "M" });
+  const body = structural(prSummary(outcome, { ...context, previous }));
+  expect(body).toMatch(/fixed since [^]*\*\*What this PR does\.\*\* Groups invoices by account\.[^]*<details><summary><b>Walkthrough<\/b> · 1 area<\/summary>\n\n\| Area \| Files \| What changed \|[^]*\| \| Finding \| Where \|/);
+  expect(body).toContain("| Billing | [`src/billing/a #1.ts`](https://github.com/invented/ledger/blob/" + head + "/src/billing/a%20%231.ts)");
+  expect(body).toContain("+2 more | Groups the rows. |");
+  expect(body).not.toContain("d.ts");
+  expect(body).toContain("```mermaid\n" + walkthrough.flow + "\n```\n\n</details>");
+  for (const label of ["Walkthrough", "Recheck"]) expect(body).toContain(`| ${label} | 1.3k | 50 | 47 |`);
+});
+
+test("all walkthrough fields are literal and unsafe Mermaid cannot break out of the fold", () => {
+  const text = "</details> @user |\n``` <script> [x](bad) <!-- trunkr:state -->";
+  const outcome = complete([]);
+  outcome.selection!.selected.push({ path: text, status: "A" });
+  outcome.walkthrough = { summary: text, changes: [{ area: text, what: text, files: [text] }], flow: "flowchart TD\nA --> B\n```\n" + text };
+  const body = prSummary(outcome, context);
+  expect(parseState(body)).toEqual(outcome.state);
+  const visible = structural(body);
+  expect(visible.replaceAll("&#64;", "@")).not.toMatch(/@user|<script>|-->|<!--|\[x\]|\x60\x60\x60/);
+  expect(visible).toContain("&lt;/details&gt;");
+});
+
+test("the walkthrough fold goes before Files and its visible sentence survives both cuts", () => {
+  const outcome = complete([]);
+  outcome.walkthrough = { ...walkthrough, changes: [{ area: "A", files: ["app.ts"], what: "a".repeat(66_000) }] };
+  for (const bigFiles of [false, true]) {
+    if (bigFiles) outcome.selection!.leftOut.push({ path: "x".repeat(66_000), reason: "binary" });
+    const body = prSummary(outcome, context);
+    const visible = structural(body);
+    expect(parseState(body)).toEqual(outcome.state);
+    expect(visible).toContain("**What this PR does.** " + walkthrough.summary);
+    expect(visible).not.toContain("<b>Walkthrough</b>");
+    expect(visible.includes("<b>Files</b>")).toBe(!bigFiles);
+  }
+});
+
+test("an oversized walkthrough sentence cannot displace the review", () => {
+  const outcome = complete([finding()]);
+  outcome.walkthrough = { ...walkthrough, summary: "@".repeat(70_000) };
+  const visible = structural(prSummary(outcome, context));
+  expect(visible).toContain("| Walkthrough | Unavailable");
+  expect(visible).toContain("Off by one");
+  expect(visible).toContain("<b>Files</b>");
+});
+
+test("walkthrough links only selected files and pins deletions to the merge base", () => {
+  const outcome = complete([]);
+  const mergeBase = "c".repeat(40);
+  const change = { repo: target.repo, checkout: null, head, base, mergeBase, policyCommit: base, paths: [],
+    text: { body: "", origin: "unavailable" as const }, git: { GIT_DIR: "", GIT_ATTR_SOURCE: base } };
+  outcome.selection!.selected.push({ path: "removed.ts", status: "D" });
+  const row = { area: "Cleanup", what: "Drops obsolete code.", files: ["removed.ts", "src/app.ts"] };
+  outcome.walkthrough = { ...walkthrough, changes: [row] };
+  const visible = structural(prSummary(outcome, { ...context, change }));
+  expect(visible).toContain(`/blob/${mergeBase}/removed.ts)`);
+  expect(visible).toContain(`/blob/${head}/src/app.ts)`);
+  for (const path of ["../../../../unrelated/project", "assets/icon.png", "invented.ts"]) {
+    outcome.walkthrough = { ...walkthrough, changes: [{ ...row, files: [path] }] };
+    expect(prSummary(outcome, { ...context, change })).not.toContain(`/blob/${head}/${path})`);
+  }
+});

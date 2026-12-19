@@ -1,3 +1,4 @@
+import { lstatSync, readFileSync } from "node:fs";
 import type { Change } from "./change.ts";
 import type { Finding } from "./report.ts";
 
@@ -5,7 +6,7 @@ export type Preflight = { ok: true } | { ok: false; reason: string };
 
 /** Tokens one model session used, as the engine reported them. */
 export type PassUsage = {
-  pass: "review" | "verify";
+  pass: "review" | "verify" | "walkthrough";
   input_tokens: number;
   cached_input_tokens: number;
   output_tokens: number;
@@ -20,6 +21,7 @@ export interface Engine {
   readonly name: string;
   preflight(signal: AbortSignal, reviewSchema?: object): Promise<Preflight>;
   review(input: { prompt: string; schema: object; change: Change }, signal: AbortSignal): Promise<string>;
+  walkthrough(input: { prompt: string; schema: object; change: Change }, signal: AbortSignal): Promise<string>;
   verify(input: { prompt: string; findings: Finding[]; schema: object; change: Change }, signal: AbortSignal): Promise<string>;
   /** Token usage of every session so far, for engines that report it. */
   usage?(): PassUsage[];
@@ -30,10 +32,10 @@ export function refusingEngine(reason: string): Engine {
   const refused = async (): Promise<never> => {
     throw new Error(reason);
   };
-  return { name: "none", preflight: async () => ({ ok: false, reason }), review: refused, verify: refused };
+  return { name: "none", preflight: async () => ({ ok: false, reason }), review: refused, verify: refused, walkthrough: refused };
 }
 
-/** Replays a saved review: `report.json` and `verdicts.json` in one directory. */
+/** Replays a saved review: `report.json`, `verdicts.json` and optionally `walkthrough.json` in one directory. */
 export function savedReportEngine(dir: string): Engine {
   const read = (name: string) => Bun.file(`${dir}/${name}`);
   return {
@@ -45,6 +47,11 @@ export function savedReportEngine(dir: string): Engine {
       return { ok: true };
     },
     review: () => read("report.json").text(),
+    async walkthrough() {
+      const path = `${dir}/walkthrough.json`;
+      if (!lstatSync(path).isFile()) throw new Error("expected a saved walkthrough file");
+      return readFileSync(path, "utf8");
+    },
     verify: () => read("verdicts.json").text(),
   };
 }

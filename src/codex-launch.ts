@@ -6,7 +6,7 @@ import { mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from "node
 import { dirname } from "node:path";
 import type { Change } from "./change.ts";
 import type { PassUsage } from "./engine.ts";
-import { filesystemPolicy, gitBinDir, refuseCredentialConfig, type Runner } from "./sandbox-policy.ts";
+import { filesystemPolicy, gitBinDir, refuseCredentialConfig, type PassWorkspace, type Runner } from "./sandbox-policy.ts";
 
 export type { Runner } from "./sandbox-policy.ts";
 
@@ -14,6 +14,7 @@ export type LaunchOptions = {
   /** `bin/codex` of a codex-package install, with `codex-resources/bwrap` and `codex-path/rg` beside it. */
   codex: string;
   runDir: string;
+  workspace?: PassWorkspace;
   runner: Runner;
   baseUrl: string;
   model: string;
@@ -89,7 +90,7 @@ export async function openSession(options: LaunchOptions, change: Change): Promi
   await refuseCredentialConfig(change, "Codex");
   const codex = await realpath(options.codex);
   const launch = { ...options, codex };
-  const dir = await mkdtemp(`${options.runDir}/codex-`);
+  const dir = await mkdtemp(`${options.workspace?.root ?? options.runDir}/codex-`);
   const home = `${dir}/home`;
   const codexHome = `${dir}/codex-home`;
   await mkdir(home, { recursive: true });
@@ -159,6 +160,7 @@ export async function openSession(options: LaunchOptions, change: Change): Promi
       ];
       const stoppedFor: string[] = [];
       // On stdin, because one command-line argument is capped at 128 KiB on Linux.
+      signal.throwIfAborted();
       const ran = await run(codex, args, { cwd: workDir, env, signal, input: prompt }, (line, stop) => {
         const item = parseEvents(line)[0]?.item;
         if (!item?.type || allowedItems.has(item.type)) return;

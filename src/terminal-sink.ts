@@ -1,13 +1,16 @@
 import { mkdir, rm, writeFile } from "node:fs/promises";
+import type { Change } from "./change.ts";
 import { actOn, type FindingsState, type KeyedFinding, type StateRecord } from "./findings.ts";
-import { location, openNotes, toActOn, type Formatted } from "./format.ts";
+import { inlineComments, previewWithInline, prSummary, SummaryTooLarge } from "./pr-output.ts";
+import { location, snapshotLines, openNotes, toActOn, type Formatted } from "./format.ts";
 import { readPreviousReview } from "./note-answers.ts";
 
 export interface Sink {
+  readonly walkthrough?: boolean;
   localState?(): Promise<FindingsState>;
   /** Forge records ordered oldest first, and trunkr's own identity. */
   earlier?(signal: AbortSignal): Promise<{ self: number; records: StateRecord[] }>;
-  deliver(result: Formatted): Promise<void>;
+  deliver(result: Formatted, change?: Change | null): Promise<void>;
 }
 
 /** Replaces whatever is at `path`, so an existing symlink is removed rather than written through. */
@@ -20,9 +23,26 @@ async function writeFresh(path: string, text: string): Promise<void> {
 export function terminalSink(outDir: string, print: (text: string) => void = (text) => process.stdout.write(text), previous?: string): Sink {
   return {
     ...(previous === undefined ? {} : { localState: () => readPreviousReview(previous) }),
-    async deliver({ outcome, summary }) {
+    async deliver({ outcome, summary }, change) {
       await mkdir(outDir, { recursive: true });
       await writeFresh(`${outDir}/report.json`, `${JSON.stringify(outcome, null, 2)}\n`);
+      const { snapshot, head, base } = outcome;
+      if (change && snapshot?.pr.value && snapshot.repo.value && head && base && outcome.status === "complete") {
+        const target = { repo: snapshot.repo.value, number: snapshot.pr.value, head };
+        try {
+          const selected = new Set(outcome.selection?.selected.map(file => file.path));
+          const fresh = (outcome.state?.findings ?? []).filter(item => actOn(item) && selected.has(item.path));
+          const inline = await inlineComments(change, fresh, AbortSignal.timeout(75_000));
+          const body = prSummary(outcome, { target, base, previous: null, change, inlineKeys: new Set(inline.keys()) });
+          summary = previewWithInline(body, inline) + "\n" + snapshotLines(snapshot).join("\n");
+        } catch (error) {
+          // A local replay must still show the complete review when GitHub cannot represent it.
+          const reason = error instanceof SummaryTooLarge
+            ? "The review state exceeds GitHub's comment limit."
+            : "The PR preview could not be rendered.";
+          summary = `${reason} Showing the local review.\n\n${summary}`;
+        }
+      }
       await writeFresh(`${outDir}/summary.md`, summary);
       if (outcome.status === "complete") {
         const line = (finding: KeyedFinding) =>

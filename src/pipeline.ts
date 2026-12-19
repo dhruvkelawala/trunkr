@@ -2,10 +2,10 @@ import { StopReview, type Change, type ChangeSource } from "./change.ts";
 import type { Engine, PassTiming } from "./engine.ts";
 import { format, type Outcome } from "./format.ts";
 import { loadPolicy } from "./policy.ts";
-import { renderPrompt, renderVerifyPrompt } from "./prompt.ts";
+import { renderPrompt, renderVerifyPrompt, renderWalkthroughPrompt } from "./prompt.ts";
 import { redact } from "./redact.ts";
 import { actOn, advance, recheckFixed, score, trustedState, type FindingsState, type StateFinding } from "./findings.ts";
-import { applyVerdicts, parseReport, parseVerdicts, passSchemas, type Finding, type Verdict } from "./report.ts";
+import { applyVerdicts, parseReport, parseVerdicts, parseWalkthrough, passSchemas, walkthroughSchema, type Walkthrough, type Finding, type Verdict } from "./report.ts";
 import { resolveRules } from "./rules.ts";
 import { select } from "./select.ts";
 import type { Sink } from "./terminal-sink.ts";
@@ -67,6 +67,7 @@ async function review(
   config: PipelineConfig,
   schemas: ReturnType<typeof passSchemas>,
   signal: AbortSignal,
+  walkthrough: { clock: Clock; deadline: number } | null,
   timed: <T>(pass: PassTiming["pass"], work: () => Promise<T>) => Promise<T>,
 ): Promise<Outcome> {
   const policy = await loadPolicy(change);
@@ -80,12 +81,30 @@ async function review(
     const prompt = await renderVerifyPrompt(change, rules, findings, config.frequencyChecks);
     return parseVerdicts(findings, await timed("verify", () => engine.verify({ prompt, findings, schema: schemas.verify, change }, signal)));
   };
+  const reviewing = timed("review", () => engine.review({ prompt, schema: schemas.review, change }, signal)).then(parseReport);
+  // A walkthrough may use only the time the findings already need. Never join its
+  // promise, even if a runner ignores cancellation. The run signal stops both.
+  let narrative: Walkthrough | null = null;
+  if (walkthrough && !signal.aborted) {
+    const { clock, deadline } = walkthrough;
+    const limit = Math.min(5 * 60_000, Math.floor((deadline - clock.now()) / 2));
+    if (limit > 0) {
+      const stop = new AbortController();
+      const optional = AbortSignal.any([signal, stop.signal]);
+      void timed("walkthrough", async () => {
+        void clock.sleep(limit, optional).then(() => stop.abort(), () => stop.abort());
+        const prompt = renderWalkthroughPrompt(change, selection, rules);
+        const text = await engine.walkthrough({ prompt, schema: walkthroughSchema, change }, optional);
+        if (!optional.aborted) narrative = parseWalkthrough(text);
+      }).catch(() => {}).finally(() => stop.abort());
+    }
+  }
   // Earlier open findings are rechecked at the new head, in a fresh session beside the review.
   const recheckable = earlier && earlier.head !== change.head
     ? earlier.findings.filter(({ status, tier, answer }) => status === "open" && (tier === "fix" || answer === undefined))
     : [];
   const [report, rechecked] = await Promise.all([
-    timed("review", () => engine.review({ prompt, schema: schemas.review, change }, signal)).then(parseReport),
+    reviewing,
     recheckable.length ? verify(recheckable) : Promise.resolve([]),
   ]);
   const fixedKeys = new Set(recheckable.filter((_, index) => recheckFixed(rechecked[index] as Verdict)).map(({ key }) => key));
@@ -113,6 +132,7 @@ async function review(
       leftOut: selection.leftOut,
     },
     snapshot: change.snapshot ?? null,
+    ...(walkthrough ? { walkthrough: narrative } : {}),
     usage: engine.usage?.() ?? [],
     timings: [],
   };
@@ -139,13 +159,15 @@ async function run(source: ChangeSource, config: PipelineConfig, engine: Engine,
       if (inFlight.delete(entry)) timings.push({ pass, ms: clock.now() - entry.started });
     }
   };
+  const deadlineAt = clock.now() + config.deadlineMs;
   const body = async (): Promise<Outcome> => {
     if (sink.localState) earlier = await sink.localState();
     const preflight = await engine.preflight(work.signal, schemas.review);
     if (!preflight.ok) throw new Error(`engine preflight refused: ${preflight.reason}`);
     earlier ??= await readEarlier(sink, work.signal);
     change = await source.resolve(work.signal);
-    return review(change, earlier, engine, config, schemas, work.signal, timed);
+    const walkthrough = sink.walkthrough || change.snapshot?.pr.value ? { clock, deadline: deadlineAt } : null;
+    return review(change, earlier, engine, config, schemas, work.signal, walkthrough, timed);
   };
   const deadline = clock.sleep(config.deadlineMs, work.signal).then(() => {
     throw new DeadlineReached(config.deadlineMs);
@@ -194,15 +216,16 @@ async function run(source: ChangeSource, config: PipelineConfig, engine: Engine,
   const stoppedAt = clock.now();
   outcome.timings = [...timings, ...[...inFlight].map(({ pass, started }) => ({ pass, ms: stoppedAt - started }))];
   inFlight.clear();
+  // PR replay needs its frozen git store until the sink has anchored inline comments.
+  try {
+    await sink.deliver(format(outcome), change);
+  } catch (error) {
+    warn(`could not write the review: ${messageOf(error)}`);
+  }
   try {
     await source.dispose();
   } catch (error) {
     warn(`could not remove the private snapshot: ${messageOf(error)}`);
-  }
-  try {
-    await sink.deliver(format(outcome));
-  } catch (error) {
-    warn(`could not write the review: ${messageOf(error)}`);
   }
   return { exitCode: 0, status: outcome.status, warning, findings: outcome.findings.length };
 }

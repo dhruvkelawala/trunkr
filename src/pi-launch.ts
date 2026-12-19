@@ -9,7 +9,7 @@ import type { Change } from "./change.ts";
 import type { PassUsage } from "./engine.ts";
 import { reviewTools, type ExtensionConfig } from "./pi/extension.ts";
 import type { Sandbox } from "./pi/sandbox.ts";
-import { filesystemPolicy, gitBinDir, refuseCredentialConfig, type Runner } from "./sandbox-policy.ts";
+import { filesystemPolicy, gitBinDir, refuseCredentialConfig, type PassWorkspace, type Runner } from "./sandbox-policy.ts";
 
 export type PiLaunchOptions = {
   /** Pi's `dist/bundle/cli.js`, as ci/install-pi.sh installs it. It runs under Bun. */
@@ -17,6 +17,7 @@ export type PiLaunchOptions = {
   /** The bubblewrap used on Linux. */
   bwrap: string;
   runDir: string;
+  workspace?: PassWorkspace;
   runner: Runner;
   baseUrl: string;
   key: string;
@@ -106,6 +107,7 @@ export async function piSandbox(options: PiLaunchOptions, change: Change | null,
     hostEnv: options.hostEnv,
     readable: gitBin,
     engineHome: `${dir}/pi`,
+    ...(options.workspace ? { workspace: options.workspace } : {}),
   });
   return {
     bwrap: options.bwrap,
@@ -151,7 +153,7 @@ export async function runPi(
   signal: AbortSignal,
 ): Promise<PiRun> {
   if (input.change) await refuseCredentialConfig(input.change, "Pi");
-  const dir = await mkdtemp(`${options.runDir}/pi-`);
+  const dir = await mkdtemp(`${options.workspace?.root ?? options.runDir}/pi-`);
   try {
     // Everything of Pi's own (its config, home and temp files) is under one folder the session's tools can't read.
     const own = `${dir}/pi`;
@@ -199,6 +201,7 @@ export async function runPi(
     const allowed = new Set<string>(reviewTools);
     const result = { ready: false, settled: false, stoppedFor: null as string | null, modelError: null as string | null, usage: null as Usage | null, promptError: null as string | null, submitError: null as string | null, refused: 0 };
 
+    signal.throwIfAborted();
     const ran = await session(bun, args, { cwd: workDir, env, signal, startupMs: input.startupMs ?? 60_000 }, (event, send, stop) => {
       if (event.type === "response" && event.id === "ready") {
         // Read at once, so a Pi that exits right after answering can't be mistaken for one without the extension.

@@ -6,6 +6,7 @@ import type { Change } from "./change.ts";
 import type { Engine, PassUsage, Preflight } from "./engine.ts";
 import { refusedSubmissions, runPi, type PiLaunchOptions } from "./pi-launch.ts";
 import { sandboxProblem } from "./pi/sandbox.ts";
+import { passWorkspace } from "./sandbox-policy.ts";
 import { parseReport, reportSchema } from "./report.ts";
 
 /** The Pi release trunkr is tested with, as ci/install-pi.sh pins it. */
@@ -78,7 +79,10 @@ export function piEngine(options: PiEngineOptions): Engine {
     input: { change: Change; prompt: string; schema: object; model: string; effort: string },
     signal: AbortSignal,
   ): Promise<string> {
-    const ran = await runPi(options, input, signal);
+    const launch = name === "walkthrough" || options.runner === "ci" || input.change.snapshot?.pr.value
+      ? { ...options, workspace: await passWorkspace(options.runDir, name === "walkthrough") } : options;
+    signal.throwIfAborted();
+    const ran = await runPi(launch, input, signal);
     if (ran.usage) usage.push({ pass: name, ...ran.usage });
     const problem = failure(ran, name);
     if (problem) throw new Error(problem);
@@ -121,6 +125,8 @@ export function piEngine(options: PiEngineOptions): Engine {
     },
     review: ({ prompt, schema, change }, signal) =>
       pass("review", { change, prompt: prompt + hostNote("report"), schema, model: options.model, effort: options.effort }, signal),
+    walkthrough: ({ prompt, schema, change }, signal) =>
+      pass("walkthrough", { change, prompt: prompt + hostNote("walkthrough"), schema, model: verifyModel, effort: options.verifyEffort }, signal),
     verify: ({ prompt, schema, change }, signal) =>
       pass("verify", { change, prompt: prompt + hostNote("list of verdicts"), schema, model: verifyModel, effort: options.verifyEffort }, signal),
     usage: () => [...usage],

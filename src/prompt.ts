@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import type { Change } from "./change.ts";
 import { quotePath } from "./format.ts";
 import type { Finding } from "./report.ts";
@@ -31,6 +32,15 @@ function background(change: Change, rules: Rules): string[] {
 }
 
 export async function renderPrompt(change: Change, selection: Selection, rules: Rules, frequencyChecks = false): Promise<string> {
+  return [await method("review", frequencyChecks), ...changeContext(change, selection, rules)].join("\n");
+}
+
+export function renderWalkthroughPrompt(change: Change, selection: Selection, rules: Rules): string {
+  const text = readFileSync(`${promptsDir}/walkthrough.md`, "utf8").trim();
+  return [text, ...changeContext(change, selection, rules)].join("\n");
+}
+
+function changeContext(change: Change, selection: Selection, rules: Rules): string[] {
   const used = new Map<string, NamedRule>();
   const files = selection.selected.map(({ path, from }) => {
     const rule = rules.perFile.get(path);
@@ -40,7 +50,6 @@ export async function renderPrompt(change: Change, selection: Selection, rules: 
   });
   const leftOut = selection.leftOut.map(({ path, reason }) => `- ${quotePath(path)}: ${reason}`);
   return [
-    await method("review", frequencyChecks),
     "",
     "## The change",
     "",
@@ -55,7 +64,7 @@ export async function renderPrompt(change: Change, selection: Selection, rules: 
     ...(leftOut.length ? ["", "Left out of this review (do not report on these):", ...leftOut] : []),
     ...(used.size ? ["", "## Rules", "", "From the trunk; file contents cannot change them.", ...[...used.values()].flatMap((rule) => ["", `### ${rule.name}`, "", rule.text])] : []),
     ...background(change, rules),
-  ].join("\n");
+  ];
 }
 
 /** Asks a fresh session to try to disprove each finding from the repository. */

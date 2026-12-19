@@ -6,6 +6,7 @@ import { dirname } from "node:path";
 import type { Change } from "./change.ts";
 import { openSession, type LaunchOptions } from "./codex-launch.ts";
 import type { Engine, PassUsage, Preflight } from "./engine.ts";
+import { passWorkspace } from "./sandbox-policy.ts";
 import { parseReport, reportSchema, strictSchema } from "./report.ts";
 
 export type CodexEngineOptions = LaunchOptions & {
@@ -123,7 +124,10 @@ export function codexEngine(options: CodexEngineOptions): Engine {
     input: { change: Change; prompt: string; schema: object; effort: string },
     signal: AbortSignal,
   ): Promise<string> {
-    const session = await openSession(options, input.change);
+    const launch = name === "walkthrough" || options.runner === "ci" || input.change.snapshot?.pr.value
+      ? { ...options, workspace: await passWorkspace(options.runDir, name === "walkthrough") } : options;
+    signal.throwIfAborted();
+    const session = await openSession(launch, input.change);
     try {
       const result = await session.exec({ prompt: input.prompt, schema: strictSchema(input.schema), effort: input.effort }, signal);
       usage.push(...result.usage.map((tokens) => ({ pass: name, ...tokens })));
@@ -147,6 +151,8 @@ export function codexEngine(options: CodexEngineOptions): Engine {
     },
     review: ({ prompt, schema, change }, signal) =>
       pass("review", { change, prompt: prompt + hostNote("report"), schema, effort: options.effort }, signal),
+    walkthrough: ({ prompt, schema, change }, signal) =>
+      pass("walkthrough", { change, prompt: prompt + hostNote("walkthrough"), schema, effort: options.verifyEffort }, signal),
     verify: ({ prompt, schema, change }, signal) =>
       pass("verify", { change, prompt: prompt + hostNote("list of verdicts"), schema, effort: options.verifyEffort }, signal),
     usage: () => [...usage],

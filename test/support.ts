@@ -155,6 +155,10 @@ export function fakeEngine(script: {
       const step = script.review ?? report([]);
       return typeof step === "string" ? step : step(input);
     },
+    async walkthrough() {
+      calls.push("walkthrough");
+      return JSON.stringify({ summary: "Updates the application.", changes: [] });
+    },
     async verify(input) {
       calls.push("verify");
       const step = script.verify ?? verdicts(input.findings.map(() => ({})));

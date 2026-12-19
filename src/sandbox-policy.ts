@@ -1,7 +1,7 @@
 // What an engine's sandboxed shell may read, shared by the Codex and Pi engines, and the guard
 // that refuses to start an engine on a checkout whose git config could hold a credential.
 // Ported from Lakitu's scripts/codex-launch.mjs (Argent Labs, with permission; see NOTICE).
-import { readdir, realpath } from "node:fs/promises";
+import { mkdir, readdir, realpath } from "node:fs/promises";
 import { dirname } from "node:path";
 import type { Change } from "./change.ts";
 import { git } from "./git.ts";
@@ -33,6 +33,17 @@ async function denyAround(root: string, keep: string[], policy: Record<string, A
   }
 }
 
+/** Keep concurrent PR sessions from reading the other pass's prompts or output.
+ * Both roots must exist before either deny list is resolved, even for later verify sessions. */
+export type PassWorkspace = { root: string; hidden: string };
+
+export async function passWorkspace(runDir: string, walkthrough: boolean): Promise<PassWorkspace> {
+  const findings = `${runDir}/findings`;
+  const narrative = `${runDir}/walkthrough`;
+  await Promise.all([mkdir(findings, { recursive: true }), mkdir(narrative, { recursive: true })]);
+  return walkthrough ? { root: narrative, hidden: findings } : { root: findings, hidden: narrative };
+}
+
 export type PolicyInput = {
   /** The working tree the engine reads, or null when the change has none. */
   checkout: string | null;
@@ -46,6 +57,7 @@ export type PolicyInput = {
   readable: string[];
   /** The engine's own state, such as CODEX_HOME or Pi's agent directory, which is denied. */
   engineHome: string;
+  workspace?: PassWorkspace;
 };
 
 /**
@@ -81,6 +93,7 @@ export async function filesystemPolicy(input: PolicyInput): Promise<Record<strin
   const { checkout } = input;
   const deniedPaths = [
     input.engineHome,
+    ...(input.workspace ? [input.workspace.hidden] : []),
     ...(checkout === null ? [] : compactSecretPaths(input.secretPaths).map((path) => `${checkout}/${path}`)),
     ...(checkout !== null && input.runner === "local" ? await userGitDirs(checkout) : []),
   ];
