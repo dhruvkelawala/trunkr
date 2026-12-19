@@ -63,8 +63,15 @@ function promptForAgent(findings: Finding[], head: string, all = false) {
   return fold(`<b>Prompt for AI agents</b>${all ? " · all open findings" : ""}`, `${fence}text\n${prompt}\n${fence}`);
 }
 
+function resolution(item: StateFinding) {
+  const action = item.status === "tracked" ? `tracked in #${item.issue}` : "declined";
+  const reason = item.reason ? ` — ${prose(item.reason)}` : "";
+  return `${action} by ${prose(item.resolved_by!.login)}${reason}`;
+}
+
 export function inlineBody(finding: StateFinding, head: string, base: string, original?: FindingsState | null): string {
   const fixed = finding.status === "fixed";
+  const resolved = finding.status === "tracked" || finding.status === "declined";
   const prior = fixed && original?.findings.find(({ key }) => key === finding.key);
   const shown = prior || finding;
   const reviewed = prior ? original!.head : head;
@@ -76,9 +83,10 @@ export function inlineBody(finding: StateFinding, head: string, base: string, or
       `${mark(shown)} · ${capitalize(shown.category)} · <sub>certainty ${shown.confidence}</sub>`,
       `### ${title}`, explanation(shown, !fixed), prompt, `<sub>trunkr · reviewed at ${short(reviewed)}</sub>`,
     );
+    if (resolved) return marker + blocks(`**Resolved** · ${resolution(finding)}`, fold("Original finding", body));
     return marker + (fixed ? blocks(banner + title, fold("Original finding", body)) : body);
   };
-  const full = render(promptForAgent([shown], reviewed));
+  const full = render(resolved ? "" : promptForAgent([shown], reviewed));
   // New comments that do not fit stay in the summary. An existing thread still needs its banner.
   if (full.length <= commentLimit || (!fixed && original === undefined)) return full;
   const withoutPrompt = render("");
@@ -95,6 +103,7 @@ type SummaryContext = {
   previous: FindingsState | null;
   inlineKeys: ReadonlySet<string>;
   placementRejected?: boolean;
+  notices?: string[];
   push?: { introduced: ReadonlyMap<string, string>; details: string };
 };
 
@@ -273,7 +282,7 @@ function summaryHeader(state: FindingsState | null) {
   if (!state) return mark;
   let header = `${mark}${renderState(state)}\n`;
   if (header.length > commentLimit - 1000) {
-    header = `${mark}${renderState({ ...state, findings: state.findings.filter(({ status }) => status === "open") })}\n`;
+    header = `${mark}${renderState({ ...state, findings: state.findings.filter(({ status }) => status !== "fixed") })}\n`;
   }
   if (header.length > commentLimit - 1000) throw new SummaryTooLarge("open findings exceed GitHub's summary comment limit");
   return header;
@@ -295,13 +304,16 @@ export function prSummary(outcome: Outcome, context: SummaryContext): string {
   const since = outcome.status === "complete" && outcome.since;
   const delta = since ? `**${since.new}** new · **${since.stillOpen}** still open · **${since.fixed}** fixed since [${short(since.head)}](${repo}/commit/${since.head})` : "";
   const { tables, outsideDetails, details, fixed } = findingSections(outcome, context, repo);
+  const resolved = outcome.state?.findings.filter(item => item.status === "tracked" || item.status === "declined") ?? [];
+  const resolutions = resolved.length ? fold(`<b>Resolved findings</b> (${resolved.length})`,
+    resolved.map(item => `- ${prose(item.title)} · ${where(item, repo, target.head)} · ${resolution(item)}`).join("\n")) : "";
   const sections = {
-    title, setup, rejected, delta, ...walkthroughSections(outcome, repo, target.head, change), tables, outsideDetails, details, fixed, prompt: promptForAgent(outcome.findings, target.head, true),
+    title, setup, rejected, notices: context.notices?.join("\n\n") ?? "", delta, ...walkthroughSections(outcome, repo, target.head, change), tables, outsideDetails, details, fixed, resolutions, prompt: promptForAgent(outcome.findings, target.head, true),
     files: files(outcome, coverage), review: reviewDetails(outcome, coverage, context), notice: "", footer,
   };
   const render = () => header + blocks(...Object.values(sections)) + "\n";
   // Drop complete sections, never slice through Markdown, HTML or state.
-  for (const key of ["walkthrough", "files", "prompt", "outsideDetails", "details", "fixed", "review", "tables", "delta"] as const) {
+  for (const key of ["walkthrough", "files", "prompt", "outsideDetails", "details", "fixed", "review", "tables", "delta", "resolutions", "notices"] as const) {
     const body = render();
     if (body.length <= commentLimit) return body;
     if (sections[key]) {

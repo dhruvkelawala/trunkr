@@ -69,7 +69,7 @@ async function review(
   config: PipelineConfig,
   schemas: ReturnType<typeof passSchemas>,
   signal: AbortSignal,
-  { clock, deadline, walkthrough }: { clock: Clock; deadline: number; walkthrough: boolean },
+  { clock, deadline, walkthrough, triageState }: { clock: Clock; deadline: number; walkthrough: boolean; triageState: boolean },
   timed: <T>(stage: Stage, work: () => Promise<T>) => Promise<T>,
 ): Promise<Outcome> {
   const policy = await loadPolicy(change);
@@ -124,7 +124,7 @@ async function review(
   const { kept, dropped } = report.findings.length
     ? applyVerdicts(report.findings, await verify("verify", report.findings), config.frequencyChecks)
     : { kept: [], dropped: [] };
-  const { open, fixed, since, state } = advance(earlier, kept, fixedKeys, { head: change.head, base: change.base });
+  const { open, fixed, since, state } = advance(earlier, kept, fixedKeys, { head: change.head, base: change.base }, triageState);
   return {
     status: "complete",
     reason: null,
@@ -187,7 +187,7 @@ async function run(source: ChangeSource, config: PipelineConfig, engine: Engine,
     earlier ??= await readEarlier(sink, work.signal);
     change = await source.resolve(work.signal);
     const walkthrough = !!(sink.walkthrough || change.snapshot?.pr.value);
-    return review(change, earlier, engine, config, schemas, work.signal, { clock, deadline: deadlineAt, walkthrough }, timed);
+    return review(change, earlier, engine, config, schemas, work.signal, { clock, deadline: deadlineAt, walkthrough, triageState: !!sink.triageState }, timed);
   };
   const deadline = clock.sleep(config.deadlineMs, work.signal).then(() => {
     throw new DeadlineReached(config.deadlineMs);

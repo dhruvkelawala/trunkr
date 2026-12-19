@@ -1,15 +1,16 @@
 import { StopReview, type Change } from "./change.ts";
-import { actOn, parseState, renderState, type FindingsState, type StateFinding } from "./findings.ts";
+import { actOn, parseState, renderState, withoutTriage, type FindingsState, type StateFinding } from "./findings.ts";
 import type { Formatted, Outcome } from "./format.ts";
 import { retryGitHub } from "./forge.ts";
 import { markers } from "./markers.ts";
 import { GitHubWriteError, type InlineComment, type PrComment, type PrForge, type PrThread } from "./pr-forge.ts";
 import { inlineBody, inlineComments, interruptedReview, previewWithInline, prSummary, summaryMarker } from "./pr-output.ts";
+import { triageReview, withBucket } from "./pr-triage.ts";
 import { currentPull, type PrTarget } from "./pull-request.ts";
 import { redact } from "./redact.ts";
 import type { Sink } from "./terminal-sink.ts";
 
-type History = { self: number; threads: Map<string, PrThread>; state: FindingsState | null };
+type History = { self: number; threads: Map<string, PrThread>; state: FindingsState | null; stored: FindingsState | null };
 type Options = {
   target: PrTarget;
   source: { readonly reviewed: Change | null };
@@ -18,11 +19,12 @@ type Options = {
   appendSummary: (text: string) => Promise<void>;
   reviewDrafts?: boolean;
   dryRun?: boolean;
+  triageState?: boolean;
   resolveThreads?: boolean;
 };
 
 /** Reads trusted history and publishes one head-pinned summary and, if needed, one advisory review. */
-export function prSink({ target, source, forge, secrets, appendSummary, dryRun = false, resolveThreads = false, reviewDrafts = false }: Options): Sink {
+export function prSink({ target, source, forge, secrets, appendSummary, dryRun = false, triageState = false, resolveThreads = false, reviewDrafts = false }: Options): Sink {
   let previous: History | undefined;
 
   const current = (signal: AbortSignal) => currentPull(forge, target, reviewDrafts, signal);
@@ -37,7 +39,7 @@ export function prSink({ target, source, forge, secrets, appendSummary, dryRun =
     }, signal);
   }
 
-  async function publish(outcome: Outcome, body: string, inline: Map<string, InlineComment>, history: History, base: string, signal: AbortSignal) {
+  async function publish(outcome: Outcome, body: string, inline: Map<string, InlineComment>, history: History, base: string, notices: string[], signal: AbortSignal) {
     let placementRejected = false;
     if (inline.size) {
       await retryGitHub(async () => {
@@ -60,7 +62,8 @@ export function prSink({ target, source, forge, secrets, appendSummary, dryRun =
         if (!thread || !root) continue;
         const original = parseState(root.body);
         const prior = original?.findings[0];
-        if (prior?.status !== finding.status || prior.fixed_in !== finding.fixed_in) {
+        if (prior?.status !== finding.status || prior.fixed_in !== finding.fixed_in ||
+            prior.bucket !== finding.bucket || (triageState && JSON.stringify(prior) !== JSON.stringify(finding))) {
           const patched = inlineBody(finding, target.head, base, original);
           await retryGitHub(async () => {
             await current(signal);
@@ -76,17 +79,23 @@ export function prSink({ target, source, forge, secrets, appendSummary, dryRun =
       }
     }
     const summary = placementRejected
-      ? prSummary(outcome, { target, base, change: source.reviewed, previous: history.state, inlineKeys: new Set(history.threads.keys()), placementRejected: true })
+      ? prSummary(outcome, { target, base, change: source.reviewed, previous: history.state, inlineKeys: new Set(history.threads.keys()), placementRejected: true, notices })
       : body;
     await save(summary, signal);
     return summary;
   }
 
-  async function failed(outcome: Outcome, error: unknown, signal: AbortSignal) {
+  async function failed(outcome: Outcome, error: unknown, commandsRead: boolean, signal: AbortSignal) {
     const reason = redact(`could not publish the review: ${error instanceof Error ? error.message : String(error)}`, secrets);
     const pr = await retryGitHub(() => current(signal), signal);
-    const earlier = previous?.state ?? (await ownSummary(forge, await forge.identity(signal), signal).then((comment) => comment && parseState(comment.body))) ?? null;
-    const body = prSummary({ ...outcome, status: "failed", reason, score: null, fixed: [], findings: [], state: earlier }, {
+    const earlier = previous?.stored ?? (await ownSummary(forge, await forge.identity(signal), signal).then((comment) => comment && parseState(comment.body))) ?? null;
+    // A failed read can only report the prior snapshot, stamped with its original head.
+    // Once comments were read, don't revive a deleted command on a subsequent write failure.
+    const state = earlier && { ...earlier, findings: earlier.findings.map(item => {
+      if (!triageState) return withoutTriage(item);
+      return withBucket(commandsRead ? withoutTriage(item) : item);
+    }) };
+    const body = prSummary({ ...outcome, status: "failed", reason, score: null, fixed: [], findings: [], state }, {
       target, base: source.reviewed?.base ?? pr.baseRefOid, previous: earlier, change: source.reviewed, inlineKeys: new Set(),
     });
     if (!dryRun) await save(body, signal);
@@ -97,6 +106,7 @@ export function prSink({ target, source, forge, secrets, appendSummary, dryRun =
 
   return {
     walkthrough: true,
+    triageState,
     async earlier(signal) {
       await retryGitHub(() => current(signal), signal);
       previous = await retryGitHub(() => readHistory(forge, target, signal), signal);
@@ -107,10 +117,16 @@ export function prSink({ target, source, forge, secrets, appendSummary, dryRun =
       if (outcome.status === "stopped") return stopped(outcome.reason ?? "the pull request is no longer eligible");
       const signal = AbortSignal.timeout(75_000);
       let stepSummary: string;
+      let commandsRead = false;
       try {
         const pr = await retryGitHub(() => current(signal), signal);
         const base = source.reviewed?.base ?? pr.baseRefOid;
         const history = previous ?? await retryGitHub(() => readHistory(forge, target, signal), signal);
+        let notices: string[] = [];
+        if (triageState) {
+          ({ outcome, notices } = await triageReview(outcome, history.state, forge, history.self, signal));
+          commandsRead = true;
+        }
         const state = outcome.state ?? history.state;
         const change = source.reviewed;
         const selected = new Set(outcome.selection?.selected.map(({ path }) => path));
@@ -118,17 +134,17 @@ export function prSink({ target, source, forge, secrets, appendSummary, dryRun =
           actOn(finding) && selected.has(finding.path) && !history.threads.has(finding.key)) : [];
         const inline = change && fresh.length ? await inlineComments(change, fresh, signal) : new Map<string, InlineComment>();
         const body = prSummary(outcome, {
-          target, base, change, previous: history.state, inlineKeys: new Set([...history.threads.keys(), ...inline.keys()]),
+          target, base, change, notices, previous: history.state, inlineKeys: new Set([...history.threads.keys(), ...inline.keys()]),
         });
         if (dryRun) {
           await retryGitHub(() => current(signal), signal);
           stepSummary = previewWithInline(body, inline);
         } else {
-          stepSummary = await publish(outcome, body, inline, history, base, signal);
+          stepSummary = await publish(outcome, body, inline, history, base, notices, signal);
         }
       } catch (error) {
         if (error instanceof StopReview) await stopped(error.message).catch(() => {});
-        else await failed(outcome, error, AbortSignal.timeout(30_000)).catch(() => {});
+        else await failed(outcome, error, commandsRead, AbortSignal.timeout(30_000)).catch(() => {});
         throw error;
       }
       await appendSummary(stepSummary);
@@ -169,6 +185,7 @@ async function readHistory(forge: PrForge, target: PrTarget, signal: AbortSignal
     findings.set(key, finding);
     if (!stamp || (stamp.head === target.head && inline.head !== target.head)) stamp = inline;
   }
-  const state = stamp ? { version: 1 as const, head: stamp.head, base: stamp.base, findings: [...findings.values()] } : null;
-  return { self, threads, state };
+  const snapshot = stamp ? { version: 1 as const, head: stamp.head, base: stamp.base, findings: [...findings.values()] } : null;
+  const state = snapshot && { ...snapshot, findings: snapshot.findings.map(withoutTriage) };
+  return { self, threads, state, stored: snapshot };
 }

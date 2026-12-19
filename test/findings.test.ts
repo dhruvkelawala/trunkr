@@ -110,6 +110,12 @@ describe("hidden state", () => {
     ["a base that is not hex", (value) => (value.base = "g".repeat(40))],
     ["a fixed finding with a bad fixed_in", (value) => (value.findings[1].fixed_in = `${sha("c")} `)],
     ["a fixed finding without fixed_in", (value) => delete value.findings[1].fixed_in],
+    ["an unrecognized bucket", (value) => (value.findings[0].bucket = "skip")],
+    ["a fixed finding marked act", (value) => (value.findings[1].bucket = "act")],
+    ["a tracked finding without a resolver", (value) => Object.assign(value.findings[0], {
+      status: "tracked", bucket: "consider", issue: 42, resolved_at: "2026-11-01T00:00:00Z",
+      comment_url: "https://github.com/invented/ledger/pull/3#issuecomment-20",
+    })],
     ["an unknown status", (value) => (value.findings[0].status = "filed")],
     ["a malformed key", (value) => (value.findings[0].key = "../etc")],
     ["the same key twice", (value) => (value.findings[1].key = value.findings[0].key)],

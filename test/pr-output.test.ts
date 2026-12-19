@@ -293,3 +293,25 @@ test("walkthrough links only selected files and pins deletions to the merge base
     expect(prSummary(outcome, { ...context, change })).not.toContain(`/blob/${head}/${path})`);
   }
 });
+
+test("resolved findings have a separate fold, escaped reasons and durable state even when fixed history must shrink", () => {
+  const outcome = complete([]);
+  const state = outcome.state!;
+  const declined: StateFinding = {
+    ...complete([finding()]).state!.findings[0]!, status: "declined", bucket: "consider",
+    resolved_by: { login: "river", databaseId: 21 }, resolved_at: "2026-11-01T00:00:00Z",
+    comment_url: "https://github.com/invented/ledger/pull/3#issuecomment-20",
+    reason: "Not applicable --> </details> @octo #33",
+  };
+  const fixed: StateFinding = {
+    ...complete([finding({ title: "Closed", input: "x".repeat(65_000) })]).state!.findings[0]!,
+    status: "fixed", bucket: "consider", fixed_in: head,
+  };
+  state.findings = [declined, fixed];
+  const body = prSummary(outcome, context);
+  expect(parseState(body)?.findings).toEqual([declined]);
+  const visible = structural(body);
+  expect(visible).toContain("<details><summary><b>Resolved findings</b> (1)</summary>");
+  expect(visible).toContain("declined by river");
+  expect(visible).not.toMatch(/-->|@octo|#33|Prompt for AI agents|Finding \| Where/);
+});

@@ -89,7 +89,7 @@ test("the CLI writes the dry-run output to GITHUB_STEP_SUMMARY and sends only Gi
     const { code, stderr } = await run([`${trunkrHome}/bin/trunkr`, "review-pr", "--dry-run", "--saved-report", saved], {
       cwd: repo.dir,
       env: {
-        ...testEnv, HOME: runDir, GITHUB_EVENT_NAME: "pull_request", GITHUB_REPOSITORY: target.repo, GITHUB_EVENT_PATH: eventFile,
+        ...testEnv, TRUNKR_TRIAGE_STATE: "true", HOME: runDir, GITHUB_EVENT_NAME: "pull_request", GITHUB_REPOSITORY: target.repo, GITHUB_EVENT_PATH: eventFile,
         GITHUB_STEP_SUMMARY: summaryFile, GITHUB_TOKEN: "inert-token", GITHUB_API_URL: `http://127.0.0.1:${server.port}`,
       },
     });
@@ -99,6 +99,7 @@ test("the CLI writes the dry-run output to GITHUB_STEP_SUMMARY and sends only Gi
     const summary = await Bun.file(summaryFile).text();
     expect(summary).toContain("Would post inline at `src/app.ts:1`");
     expect(parseState(summary)?.head).toBe(head);
+    expect(parseState(summary)?.findings[0]?.bucket).toBe("act");
 
     const failures: [Record<string, string>, string][] = [
       [{ TRUNKR_TIMEOUT_MINUTES: "5", TRUNKR_JOB_STARTED_AT: String(Math.floor(Date.now() / 1_000) - 600) }, "deadline"],
@@ -154,3 +155,41 @@ test("the CLI refuses fork, bot, draft and disabled events before opening a chec
   }
   expect((await Bun.file(summaryFile).text()).split("\n").filter((line) => line.startsWith("> **Stopped:**")).length).toBe(cases.length);
 }, subprocessTimeout);
+
+test("command reads require real users or the configured App, and track only repository issues", async () => {
+  const author = { __typename: "User", databaseId: 26, login: "sky" };
+  const createdAt = "2026-12-10T10:00:00Z";
+  const editedAt = "2026-12-10T10:10:00Z";
+  const node = { body: "fixture", author, editor: null, createdAt, lastEditedAt: null, authorAssociation: "OWNER" };
+  const nodes = [
+    node, { ...node, author: bot }, { ...node, author: { ...bot, login: "other" } },
+    { ...node, author: null }, { ...node, author: { ...author, databaseId: null } },
+    { ...node, editor: author, lastEditedAt: editedAt }, { ...node, lastEditedAt: editedAt },
+    { ...node, editor: { ...author, databaseId: 30 }, lastEditedAt: editedAt },
+    { ...node, author: { ...bot, login: "github-actions" } },
+  ].map((item, index) => ({ ...item, fullDatabaseId: String(index + 1), url: `https://github.com/octo/app/pull/7#issuecomment-${index + 1}` }));
+  const fake = async (url: string, init: { body?: string; redirect?: string }) => {
+    if (url.endsWith("/graphql")) {
+      const { query } = JSON.parse(String(init.body));
+      expect(query).toContain("authorAssociation");
+      expect(query).toContain("... on User { databaseId }");
+      return Response.json({ data: { repository: { pullRequest: { comments: page(nodes) } } } });
+    }
+    const number = Number(url.split("/").at(-1));
+    expect(url).toBe(`https://api.github.com/repos/octo/app/issues/${number}`);
+    expect(init.redirect).toBe("error");
+    if (number > 100) return new Response("", { status: number });
+    return Response.json({ number, ...(number === 7 ? { pull_request: {} } : {}) });
+  };
+  const options = { target, token: "inert-token", fetch: fake as unknown as typeof fetch };
+  const forge = githubPrForge({ ...options, appSlug: "trunkr-octo" });
+  const signal = new AbortController().signal;
+  const commands = await forge.commandComments(signal);
+  expect(commands.map(c => c.id)).toEqual([1, 2, 6]);
+  expect(commands[2]).toMatchObject({ at: editedAt, editor: 26, author: { login: "sky", databaseId: 26 } });
+  expect((await githubPrForge(options).commandComments(signal)).map(c => c.id)).toEqual([1, 6]);
+  const shared = githubPrForge({ ...options, appSlug: "github-actions" });
+  expect((await shared.commandComments(signal)).map(c => c.id)).toEqual([1, 6]);
+  expect(await forge.issueExists(42, signal)).toBe(true);
+  for (const number of [7, 301, 403, 404, 410]) expect(await forge.issueExists(number, signal)).toBe(false);
+});

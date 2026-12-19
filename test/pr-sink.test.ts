@@ -1,8 +1,8 @@
 import { describe, expect, test } from "bun:test";
-import { parseState, renderState } from "../src/findings.ts";
+import { findingKey, parseState, renderState } from "../src/findings.ts";
 import { GitHubRequestError, type LivePullRequest } from "../src/forge.ts";
 import { Pipeline } from "../src/pipeline.ts";
-import { GitHubWriteError, type InlineComment, type PrComment, type PrThread } from "../src/pr-forge.ts";
+import { GitHubWriteError, type CommandComment, type InlineComment, type PrComment, type PrThread } from "../src/pr-forge.ts";
 import { prSink } from "../src/pr-sink.ts";
 import { pullRequest } from "../src/pull-request.ts";
 import { config, fakeClock, fakeEngine, finding, makeRepo, report, subprocessTimeout, verdicts } from "./support.ts";
@@ -26,12 +26,16 @@ async function fixture() {
     headRefOid: head, state: "open", authorType: "User", baseRepo: repoName, headRepo: repoName, draft: false,
   };
   const summaries: PrComment[] = [];
+  const commands: CommandComment[] = [];
+  const issues = new Set<number>();
+  const lookups: number[] = [];
   const threads: PrThread[] = [];
   const reviews: { head: string; comments: InlineComment[] }[] = [];
   const writes: string[] = [];
   let afterWrite = (_name: string) => {};
   let beforeWrite = (_name: string) => {};
   let beforeThreads = () => {};
+  let beforeCommands = () => {};
   function write(name: string, change: () => void) {
     writes.push(name);
     beforeWrite(name);
@@ -42,6 +46,8 @@ async function fixture() {
     async getLivePullRequest() { return { ...pull }; },
     async identity() { return self; },
     async summaries() { return summaries.map((comment) => ({ ...comment })); },
+    async commandComments() { beforeCommands(); return commands; },
+    async issueExists(number: number) { lookups.push(number); return issues.has(number); },
     async threads() {
       beforeThreads();
       return threads.map((thread) => ({ ...thread, root: thread.root && { ...thread.root } }));
@@ -71,11 +77,12 @@ async function fixture() {
   };
   const previews: string[] = [];
   return {
-    repo, pull, head, base, summaries, threads, reviews, writes, previews, commit,
+    repo, pull, head, base, summaries, commands, issues, lookups, threads, reviews, writes, previews, commit,
     before(hook: typeof beforeWrite) { beforeWrite = hook; },
     after(hook: typeof afterWrite) { afterWrite = hook; },
+    readCommands(hook: typeof beforeCommands) { beforeCommands = hook; },
     readThreads(hook: () => void) { beforeThreads = hook; },
-    run(engine = fakeEngine({ review: report([finding()]) }), options: { dryRun?: boolean; resolveThreads?: boolean } = {}) {
+    run(engine = fakeEngine({ review: report([finding()]) }), options: { dryRun?: boolean; resolveThreads?: boolean; triageState?: boolean } = {}) {
       const target = { repo: repoName, number: 7, head: pull.headRefOid };
       const source = pullRequest({ target, checkout: repo.dir, forge });
       const sink = prSink({ target, source, forge, secrets: [key], appendSummary: async (body) => { previews.push(body); }, ...options });
@@ -425,3 +432,195 @@ test("walkthrough failures, invalid output and an engine that ignores abort neve
     if (mode === "pending") expect(aborted).toBe(true);
   }
 }, subprocessTimeout);
+
+const triage = { triageState: true };
+const counterKey = findingKey(finding());
+const resolver = { login: "river", databaseId: 21 };
+const at = "2026-11-05T12:00:00Z";
+function command(body: string, changes: Partial<CommandComment> = {}): CommandComment {
+  return {
+    id: 90, body, author: resolver, kind: "User", association: "MEMBER", editor: null, at,
+    url: "https://github.com/octo/app/pull/7#issuecomment-90", ...changes,
+  };
+}
+
+describe("opt-in PR triage", () => {
+  test("default and explicit false preserve the original summary, inline and hidden state bytes", async () => {
+    const f = await fixture();
+    f.commands.push(command(`trunkr: tracked ${counterKey} #42`));
+    f.issues.add(42);
+    await f.run(undefined, { dryRun: true });
+    await f.run(undefined, { dryRun: true, triageState: false });
+    expect(f.lookups).toEqual([]);
+    expect(f.previews[1]).toBe(f.previews[0]);
+    const stable = f.previews[0]!.replaceAll(f.head, "HEAD").replaceAll(f.base, "BASE")
+      .replaceAll(f.head.slice(0, 7), "head").replaceAll(f.base.slice(0, 7), "base");
+    // Digest captured before introducing triage, including both hidden comments.
+    expect(new Bun.CryptoHasher("sha256").update(stable).digest("hex")).toBe("d757f712c5f01ed288f10d4a836bd4ce722158f332ef9b75d684222b3d750fbc");
+  }, subprocessTimeout);
+
+  test("only open high and critical fixes act, across all tier and severity pairs", async () => {
+    const f = await fixture();
+    const findings = (["fix", "note"] as const).flatMap(tier => (["critical", "high", "medium", "low"] as const)
+      .map(severity => finding({ tier, severity, title: `${severity} ${tier}` })));
+    await f.run(fakeEngine({ review: report(findings) }), triage);
+    const state = parseState(f.summaries[0]!.body)!;
+    expect(state.findings.map(item => item.bucket)).toEqual(["act", "act", ...Array(6).fill("consider")]);
+    expect(f.threads.map(t => parseState(t.root!.body)?.findings[0]?.bucket)).toEqual(["act", "act"]);
+  }, subprocessTimeout);
+
+  test("only trusted users and the posting App can resolve, with attributable edits", async () => {
+    const f = await fixture();
+    const actors: Partial<CommandComment>[] = [
+      { association: "OWNER" }, { association: "MEMBER" }, { association: "COLLABORATOR", editor: 21 },
+      { kind: "Bot", author: { login: "trunkr", databaseId: self }, association: "NONE" },
+      { association: "NONE" }, { association: "CONTRIBUTOR" }, { association: "FIRST_TIMER" },
+      { association: "FIRST_TIME_CONTRIBUTOR" }, { association: "MANNEQUIN" },
+      { kind: "Bot", author: { login: "other", databaseId: 30 }, association: "OWNER" },
+      { editor: 22 }, { editor: -1 },
+    ];
+    const findings = actors.map((_, index) => finding({ title: `Counter ${index}` }));
+    f.commands.push(...actors.map((actor, index) => command(`trunkr: decline ${findingKey(findings[index]!)} unnecessary`, actor)));
+    await f.run(fakeEngine({ review: report(findings) }), triage);
+    const items = parseState(f.summaries[0]!.body)!.findings;
+    expect(items.map(f => f.status)).toEqual([...Array(4).fill("declined"), ...Array(8).fill("open")]);
+    expect(items[3]?.resolved_by).toEqual({ login: "trunkr", databaseId: self });
+    expect(f.threads.length).toBe(8);
+  }, subprocessTimeout);
+
+  test("rereads edited and deleted commands at the same head and updates the existing thread", async () => {
+    const f = await fixture();
+    await f.run();
+    const state = () => parseState(f.summaries[0]!.body)!.findings[0]!;
+    const comment = command(`Some context\r\ntrunkr: tracked ${counterKey} #42\r\ntrunkr: decline 111111111111 stale`);
+    f.commands.push(comment);
+    f.issues.add(42);
+    await f.run(undefined, triage);
+    expect(state()).toMatchObject({ status: "tracked", issue: 42, bucket: "consider", resolved_by: resolver, resolved_at: at, comment_url: comment.url });
+    expect(f.summaries[0]!.body).toContain("unknown finding `111111111111`");
+    expect(f.summaries[0]!.body).toMatch(/<summary>.*Resolved findings.*<\/summary>[^]*tracked[^]*river/);
+    expect(f.summaries[0]!.body).not.toContain("Prompt for AI agents");
+    expect(f.summaries[0]!.body).toContain("No open findings.");
+    expect(f.threads[0]!.root!.body).not.toContain("Prompt for AI agents");
+    comment.at = "2026-11-06T12:00:00Z";
+    comment.editor = resolver.databaseId;
+    comment.body = `trunkr: decline ${counterKey} intentional @octo -->`;
+    await f.run(undefined, triage);
+    expect(state()).toMatchObject({ status: "declined", reason: "intentional @octo -->", resolved_at: comment.at, resolved_by: resolver });
+    expect(state().issue).toBe(undefined);
+    expect(parseState(f.threads[0]!.root!.body)?.findings[0]).toEqual(state());
+    expect(f.summaries[0]!.body.split("## trunkr review")[1]).not.toContain("@octo");
+    comment.body = `trunkr: decline ${counterKey} different reason`;
+    await f.run(undefined, triage);
+    expect(parseState(f.threads[0]!.root!.body)?.findings[0]?.reason).toBe("different reason");
+    f.commands.pop();
+    await f.run(undefined, triage);
+    expect(state()).toMatchObject({ status: "open", bucket: "act" });
+    expect(state().resolved_by).toBe(undefined);
+    expect(f.threads[0]!.root!.body).toContain("Prompt for AI agents");
+    expect(f.reviews.length).toBe(1);
+    await f.run();
+    expect(state().bucket).toBe(undefined);
+    expect(f.threads[0]!.root!.body).not.toContain('"bucket"');
+  }, subprocessTimeout);
+
+  test("ignores missing issues, foreign references, quoted examples, blank reasons and unknown keys", async () => {
+    const f = await fixture();
+    f.commands.push(command([
+      `trunkr: tracked ${counterKey} #404`, `trunkr: tracked ${counterKey} other/repo#42`,
+      `trunkr: tracked ${counterKey} #42 trailing`, `> trunkr: decline ${counterKey} quoted`,
+      `trunkr: decline ${counterKey}   `, "trunkr: tracked 111111111111 #4",
+    ].join("\n")));
+    await f.run(undefined, triage);
+    expect(f.lookups).toEqual([404]);
+    expect(parseState(f.summaries[0]!.body)!.findings[0]).toMatchObject({ status: "open", bucket: "act" });
+    expect(f.summaries[0]!.body).toContain("Could not verify `#404`");
+    expect(f.summaries[0]!.body).toContain("unknown finding `111111111111`");
+  }, subprocessTimeout);
+
+  test("a nearby new critical finding cannot inherit a decline from a rechecked fix", async () => {
+    const f = await fixture();
+    const old = finding({ severity: "low", title: "Extra count", start_line: 3, end_line: 3 });
+    f.commands.push(command(`trunkr: decline ${findingKey(old)} intentional`));
+    await f.run(fakeEngine({ review: report([old]) }), triage);
+    f.pull.headRefOid = await f.commit(3);
+    const fresh = finding({ severity: "critical", title: "Count lost" });
+    const engine = fakeEngine({ review: report([fresh]), verify: ({ findings }) =>
+      findings[0]?.title === old.title ? verdicts([{}]).replace('"premise":"holds"', '"premise":"fails"') : verdicts([{}]) });
+    await f.run(engine, triage);
+    const items = parseState(f.summaries[0]!.body)!.findings;
+    expect(items.map(item => [item.key, item.status, item.bucket])).toEqual([
+      [findingKey(fresh), "open", "act"], [findingKey(old), "fixed", "consider"],
+    ]);
+    expect(f.reviews[0]?.comments[0]?.body).toContain("Count lost");
+    expect(f.summaries[0]!.body).toContain("**1** new · **0** still open · **1** fixed");
+  }, subprocessTimeout);
+
+  test("a failed command read preserves the trusted prior snapshot with a failure notice", async () => {
+    const f = await fixture();
+    f.commands.push(command(`trunkr: decline ${counterKey} intentional`));
+    await f.run(undefined, triage);
+    const before = parseState(f.summaries[0]!.body)!;
+    expect(before.findings[0]?.status).toBe("declined");
+    f.pull.headRefOid = await f.commit(3);
+    f.readCommands(() => { throw new GitHubRequestError("comments unavailable", 403); });
+    await f.run(undefined, triage);
+    expect(f.summaries[0]!.body).toContain("**Failed:**");
+    expect(parseState(f.summaries[0]!.body)).toEqual(before);
+  }, subprocessTimeout);
+
+  test("a previously verified issue must still exist on the next run", async () => {
+    const f = await fixture();
+    f.commands.push(command(`trunkr: tracked ${counterKey} #42`));
+    f.issues.add(42);
+    await f.run(undefined, triage);
+    f.issues.delete(42);
+    await f.run(undefined, triage);
+    expect(f.lookups).toEqual([42, 42]);
+    expect(f.summaries[0]!.body).toContain("Could not verify `#42`");
+    expect(parseState(f.summaries[0]!.body)?.findings[0]).toMatchObject({ status: "open", bucket: "act" });
+  }, subprocessTimeout);
+
+  test("a failed publication keeps prior buckets without reviving a deleted command", async () => {
+    const f = await fixture();
+    f.commands.push(command(`trunkr: decline ${counterKey} intentional`));
+    await f.run(undefined, triage);
+    f.commands.pop();
+    f.before(name => { if (name === "review") throw new GitHubWriteError(403, "create review"); });
+    await f.run(undefined, triage);
+    expect(f.summaries[0]!.body).toContain("**Failed:**");
+    expect(parseState(f.summaries[0]!.body)?.findings[0]).toMatchObject({ status: "open", bucket: "act" });
+  }, subprocessTimeout);
+
+  test("orders valid commands by last edit, comment ID, then line", async () => {
+    const f = await fixture();
+    const decline = `trunkr: decline ${counterKey}`;
+    f.commands.push(command(`${decline} first\n${decline} last`, { id: 91 }),
+      command(`${decline} earlier`), command(`${decline} oldest`, { id: 92, at: "2026-11-01T12:00:00Z" }));
+    await f.run(undefined, triage);
+    expect(parseState(f.summaries[0]!.body)!.findings[0]?.reason).toBe("last");
+    f.commands[1]!.at = "2026-11-07T12:00:00Z";
+    await f.run(undefined, triage);
+    expect(parseState(f.summaries[0]!.body)!.findings[0]?.reason).toBe("earlier");
+  }, subprocessTimeout);
+
+  test("rechecks both resolution types without showing any triage fields to verify and fixed wins", async () => {
+    const f = await fixture();
+    const other = finding({ title: "Second counter" });
+    f.commands.push(command(`trunkr: tracked ${counterKey} #42\ntrunkr: decline ${findingKey(other)} intentional`));
+    f.issues.add(42);
+    await f.run(fakeEngine({ review: report([finding(), other]) }), triage);
+    expect(parseState(f.summaries[0]!.body)!.findings.map(f => f.status)).toEqual(["tracked", "declined"]);
+    f.pull.headRefOid = await f.commit(3);
+    let checked: unknown;
+    const engine = fakeEngine({ review: report([]), verify: ({ findings }) => {
+      checked = findings;
+      return verdicts([{}, {}]).replaceAll('"premise":"holds"', '"premise":"fails"');
+    } });
+    await f.run(engine, triage);
+    expect(checked).toEqual([finding(), other]);
+    expect(parseState(f.summaries[0]!.body)!.findings.map(f => [f.status, f.bucket, f.resolved_by]))
+      .toEqual([["fixed", "consider", undefined], ["fixed", "consider", undefined]]);
+    expect(f.summaries[0]!.body).not.toContain("Resolved findings");
+  }, subprocessTimeout);
+});

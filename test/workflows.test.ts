@@ -136,6 +136,17 @@ describe("reusable PR review", () => {
     return { workflow, job };
   }
 
+  test("triage defaults off and requests issue reads only on the opted-in App token", async () => {
+    const { workflow, job } = await review();
+    const on = workflow.on as { workflow_call: { inputs: Record<string, unknown> } };
+    expect(on.workflow_call.inputs["triage-state"]).toMatchObject({ type: "boolean", default: false });
+    expect(job.steps?.find(step => step.id === "app")?.with?.["permission-issues"]).toBe("${{ inputs.triage-state && 'read' || '' }}");
+    expect(job.steps?.find(step => step.id === "trunkr")?.with?.["triage-state"]).toBe("${{ inputs.triage-state }}");
+    const action = await loadAction() as CompositeAction & { inputs: Record<string, unknown> };
+    expect(action.inputs["triage-state"]).toMatchObject({ default: "false" });
+    expect(action.runs.steps.find(step => step.env?.TRUNKR_MODEL)?.env?.TRUNKR_TRIAGE_STATE).toBe("${{ inputs.triage-state }}");
+  });
+
   test("admits eligible PR events only, before checkout or concurrency", async () => {
     const { job } = await review();
     const expression = job.if?.trim().replace(/^\$\{\{\s*|\s*\}\}$/g, "");

@@ -10,7 +10,25 @@ export type KeyedFinding = TieredFinding & { key: string };
 
 export type NoteAnswer = `filed ${string}` | `ignored: ${string}`;
 
-export type StateFinding = KeyedFinding & { status: "open" | "fixed"; fixed_in?: string; answer?: NoteAnswer };
+export type StateFinding = KeyedFinding & {
+  status: "open" | "fixed" | "tracked" | "declined";
+  fixed_in?: string;
+  answer?: NoteAnswer;
+  bucket?: "act" | "consider";
+  resolved_by?: { login: string; databaseId: number };
+  resolved_at?: string;
+  comment_url?: string;
+  issue?: number;
+  reason?: string;
+};
+
+/** PR commands are a current view, never evidence for recheck or a future resolution. */
+export function withoutTriage(finding: StateFinding): StateFinding {
+  if (finding.bucket === undefined) return finding;
+  const { bucket, resolved_by, resolved_at, comment_url, issue, reason, ...original } = finding;
+  if (original.status !== "fixed") original.status = "open";
+  return original;
+}
 
 /** What one run hands the next: the commits it reviewed and every finding it knows of. */
 export type FindingsState = { version: 1; head: string; base: string; findings: StateFinding[] };
@@ -47,7 +65,7 @@ function distance(a: Finding, b: Finding): number {
  * Pairs new findings with earlier ones: equal keys first, then, on the same path and category,
  * the nearest lines within `maxDistance`. A matched finding keeps the earlier key.
  */
-export function matchFindings(current: Finding[], earlier: KeyedFinding[], maxDistance = 15) {
+export function matchFindings(current: Finding[], earlier: KeyedFinding[], maxDistance = 15, exactOnly?: ReadonlySet<string>) {
   const usedEarlier = new Set<number>();
   const pairs = new Map<number, number>();
   current.forEach((finding, index) => {
@@ -61,7 +79,7 @@ export function matchFindings(current: Finding[], earlier: KeyedFinding[], maxDi
   current.forEach((finding, index) => {
     if (pairs.has(index)) return;
     earlier.forEach((candidate, at) => {
-      if (usedEarlier.has(at) || candidate.path !== finding.path || candidate.category !== finding.category) return;
+      if (usedEarlier.has(at) || exactOnly?.has(candidate.key) || candidate.path !== finding.path || candidate.category !== finding.category) return;
       const gap = distance(finding, candidate);
       if (gap <= maxDistance) near.push({ index, at, gap });
     });
@@ -108,7 +126,7 @@ export function isNoteAnswer(value: unknown): value is NoteAnswer {
  * go inline, get an individual prompt for AI agents and count in `fix_count`; the rest are listed only as findings to consider.
  */
 export const actOn = (finding: KeyedFinding & { status?: StateFinding["status"] }): boolean =>
-  finding.status !== "fixed" && finding.tier === "fix" && (finding.severity === "high" || finding.severity === "critical");
+  (finding.status === undefined || finding.status === "open") && finding.tier === "fix" && (finding.severity === "high" || finding.severity === "critical");
 
 /** What changed since the earlier state's head. */
 export type Since = { head: string; new: number; stillOpen: number; fixed: number };
@@ -125,8 +143,13 @@ export function advance(
   found: Finding[],
   fixedKeys: ReadonlySet<string>,
   at: { head: string; base: string },
+  triageState = false,
 ): { open: KeyedFinding[]; fixed: StateFinding[]; since: Since | null; state: FindingsState } {
-  const { matched, fresh: hashed, unmatched } = matchFindings(found, earlier?.findings ?? []);
+  // With live commands, a nearby new defect must never inherit the resolution of a fixed one.
+  // Still allow a returning finding to reopen under its own exact key.
+  const prior = earlier?.findings ?? [];
+  const exactOnly = triageState ? new Set(prior.filter(item => item.status === "fixed" || fixedKeys.has(item.key)).map(item => item.key)) : undefined;
+  const { matched, fresh: hashed, unmatched } = matchFindings(found, prior, 15, exactOnly);
   // The same defect reported in two places hashes to one key; later ones get a derived key, so
   // every key in the state stays unique and the next run matches each by key or by lines.
   const used = new Set([...matched.map(({ finding }) => finding.key), ...unmatched.map(({ key }) => key)]);
@@ -211,9 +234,21 @@ const isSha = (value: unknown): value is string => typeof value === "string" && 
 
 export function isStateFinding(value: unknown): value is Omit<StateFinding, "tier"> & Pick<Finding, "tier"> {
   if (!isFinding(value)) return false;
-  const { key, status, fixed_in, answer } = value as Partial<StateFinding>;
-  if (typeof key !== "string" || !/^[0-9a-f]{12}$/.test(key)) return false;
+  const { key, status, fixed_in, answer, bucket, resolved_by, resolved_at, comment_url, issue, reason } = value as Partial<StateFinding>;
+  if (!status || typeof key !== "string" || !/^[0-9a-f]{12}$/.test(key)) return false;
   if (answer !== undefined && !isNoteAnswer(answer)) return false;
+  if (bucket !== undefined && bucket !== (actOn(withTier({ ...value, key, status })) ? "act" : "consider")) return false;
+  if (status === "tracked" || status === "declined") {
+    if (bucket !== "consider" || fixed_in !== undefined || !resolved_by ||
+        typeof resolved_by.login !== "string" || !resolved_by.login.trim() ||
+        !Number.isSafeInteger(resolved_by.databaseId) || resolved_by.databaseId < 1 ||
+        typeof resolved_at !== "string" || !Number.isFinite(Date.parse(resolved_at)) ||
+        typeof comment_url !== "string" || !/^https:\/\/[^\s]+#issuecomment-[1-9]\d*$/.test(comment_url)) return false;
+    return status === "tracked"
+      ? reason === undefined && issue !== undefined && Number.isSafeInteger(issue) && issue > 0
+      : issue === undefined && typeof reason === "string" && !!reason.trim() && !/[\r\n]/.test(reason);
+  }
+  if ([resolved_by, resolved_at, comment_url, issue, reason].some(field => field !== undefined)) return false;
   if (status === "open") return fixed_in === undefined;
   return status === "fixed" && isSha(fixed_in);
 }

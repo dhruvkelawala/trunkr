@@ -23,6 +23,10 @@ on:
       review-drafts:
         type: boolean
         default: false
+      triage-state:
+        description: Include finding buckets and trusted PR comment resolutions
+        type: boolean
+        default: false
       resolve-threads:
         description: Resolve fixed threads with an App token granted Contents write
         type: boolean
@@ -135,6 +139,7 @@ jobs:
           client-id: ${{ inputs.app-client-id }}
           private-key: ${{ secrets.app-private-key }}
           permission-contents: ${{ inputs.resolve-threads && !inputs.dry-run && 'write' || 'read' }}
+          permission-issues: ${{ inputs.triage-state && 'read' || '' }}
           permission-pull-requests: ${{ inputs.dry-run && 'read' || 'write' }}
 
       - name: Run trunkr
@@ -149,6 +154,7 @@ jobs:
           effort: ${{ inputs.effort }}
           verify-effort: ${{ inputs.verify-effort }}
           review-drafts: ${{ inputs.review-drafts }}
+          triage-state: ${{ inputs.triage-state }}
           resolve-threads: ${{ inputs.resolve-threads }}
           timeout-minutes: ${{ inputs.timeout-minutes }}
           dry-run: ${{ inputs.dry-run }}

@@ -251,6 +251,7 @@ async function reviewPr(options: Record<string, string>, from: string): Promise<
     const source = pullRequest({ target, checkout, forge, reviewDrafts });
     const sink = prSink({
       source, forge, target, secrets, appendSummary, dryRun, reviewDrafts,
+      triageState: env.TRUNKR_TRIAGE_STATE === "true",
       resolveThreads: !!env.TRUNKR_APP_SLUG && env.TRUNKR_RESOLVE_THREADS === "true",
     });
     runDir = await newCacheFolder(env, "runs");

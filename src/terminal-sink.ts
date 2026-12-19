@@ -7,6 +7,7 @@ import { readPreviousReview } from "./note-answers.ts";
 
 export interface Sink {
   readonly walkthrough?: boolean;
+  readonly triageState?: boolean;
   localState?(): Promise<FindingsState>;
   /** Forge records ordered oldest first, and trunkr's own identity. */
   earlier?(signal: AbortSignal): Promise<{ self: number; records: StateRecord[] }>;

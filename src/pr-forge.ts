@@ -3,6 +3,16 @@ import type { StateRecord } from "./findings.ts";
 import type { PrTarget } from "./pull-request.ts";
 
 export type PrComment = StateRecord & { id: number };
+export type CommandComment = {
+  id: number;
+  body: string;
+  author: { login: string; databaseId: number };
+  kind: "User" | "Bot";
+  association: string;
+  editor: number | null;
+  at: string;
+  url: string;
+};
 export type PrThread = { id: string; resolved: boolean; replies: boolean; root: PrComment | null };
 export type InlineComment = {
   path: string;
@@ -16,6 +26,8 @@ export type InlineComment = {
 export interface PrForge extends LivePullReader {
   identity(signal: AbortSignal): Promise<number>;
   summaries(signal: AbortSignal): Promise<PrComment[]>;
+  commandComments(signal: AbortSignal): Promise<CommandComment[]>;
+  issueExists(number: number, signal: AbortSignal): Promise<boolean>;
   threads(signal: AbortSignal): Promise<PrThread[]>;
   createReview(head: string, comments: InlineComment[], signal: AbortSignal): Promise<void>;
   writeSummary(id: number | null, body: string, signal: AbortSignal): Promise<void>;
@@ -53,13 +65,17 @@ const query = (field: string, contents: string) => `query($owner: String!, $name
   } }
 }`;
 const issueComments = query("comments", commentFields);
+const commandActor = `${actorFields} ... on User { databaseId }`;
+const commands = query("comments", `fullDatabaseId body url authorAssociation createdAt lastEditedAt
+  author { ${commandActor} } editor { ${commandActor} }`);
+type CommandNode = CommentNode & { authorAssociation: string; createdAt: string; url: string };
 const reviewThreads = query("reviewThreads", `id isResolved comments(first: 1) { totalCount nodes { ${commentFields} } }`);
 const resolveMutation = `mutation($thread: ID!, $head: String!) {
   resolveReviewThread(input: { threadId: $thread, clientMutationId: $head }) { thread { isResolved } }
 }`;
 
 /** The GitHub reads and writes this PR can make. The replay forge remains read-only. */
-export function githubPrForge({ target, token, appSlug = "github-actions", apiUrl = "https://api.github.com", graphqlUrl, fetch: fetchImpl = fetch }: {
+export function githubPrForge({ target, token, appSlug, apiUrl = "https://api.github.com", graphqlUrl, fetch: fetchImpl = fetch }: {
   target: PrTarget;
   token: string;
   appSlug?: string;
@@ -80,7 +96,8 @@ export function githubPrForge({ target, token, appSlug = "github-actions", apiUr
     "User-Agent": "trunkr",
     "X-GitHub-Api-Version": "2022-11-28",
   };
-  const login = `${appSlug}[bot]`;
+  const slug = appSlug ?? "github-actions";
+  const login = `${slug}[bot]`;
   const reader = githubForge({ token, apiUrl, fetch: fetchImpl });
   let botId: number | undefined;
 
@@ -120,7 +137,7 @@ export function githubPrForge({ target, token, appSlug = "github-actions", apiUr
   }
 
   function actorId(actor: Actor | null): number | null {
-    if (actor?.__typename !== "Bot" || (actor.login !== login && actor.login !== appSlug)) return null;
+    if (actor?.__typename !== "Bot" || (actor.login !== login && actor.login !== slug)) return null;
     return actor.databaseId ?? null;
   }
 
@@ -146,6 +163,36 @@ export function githubPrForge({ target, token, appSlug = "github-actions", apiUr
     },
     async summaries(signal) {
       return (await pages<CommentNode>("comments", issueComments, signal)).flatMap((node) => comment(node) ?? []);
+    },
+    async commandComments(signal) {
+      const result: CommandComment[] = [];
+      for (const node of await pages<CommandNode>("comments", commands, signal)) {
+        const { author, editor, lastEditedAt, createdAt, body, url } = node;
+        const id = Number(node.fullDatabaseId);
+        if (!Number.isSafeInteger(id) || id < 1 || !author?.login || !author.databaseId ||
+            !Number.isSafeInteger(author.databaseId) || author.databaseId < 1) continue;
+        const kind = author.__typename;
+        // The shared github-actions bot is not a configured trunkr App.
+        if (kind !== "User" && !(kind === "Bot" && slug.toLowerCase() !== "github-actions" && actorId(author))) continue;
+        if (editor ? editor.__typename !== kind || editor.databaseId !== author.databaseId : lastEditedAt !== null) continue;
+        result.push({
+          id, body, kind, url, association: node.authorAssociation, at: lastEditedAt ?? createdAt,
+          author: { login: author.login, databaseId: author.databaseId }, editor: editor?.databaseId ?? null,
+        });
+      }
+      return result;
+    },
+    async issueExists(number, signal) {
+      // Transferred issues redirect to another repository. PRs also use the issues endpoint.
+      try {
+        const issue = await request<{ number: number; pull_request?: unknown }>(
+          `${apiUrl}${repository}/issues/${number}`, "issue lookup", signal, "GET",
+        );
+        return issue.number === number && !("pull_request" in issue);
+      } catch {
+        signal.throwIfAborted();
+        return false;
+      }
     },
     async threads(signal) {
       return (await pages<ThreadNode>("reviewThreads", reviewThreads, signal)).map(({ id, isResolved, comments }) => ({

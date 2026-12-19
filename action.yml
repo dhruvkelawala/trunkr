@@ -31,6 +31,9 @@ inputs:
   review-drafts:
     description: Include draft pull requests
     default: 'false'
+  triage-state:
+    description: Include finding buckets and trusted PR comment resolutions
+    default: 'false'
   resolve-threads:
     description: Resolve fixed review threads with an App token
     default: 'false'
@@ -80,6 +83,7 @@ runs:
         TRUNKR_ENROLL: ${{ inputs.enroll }}
         TRUNKR_RESET: ${{ inputs.reset }}
         TRUNKR_REVIEW_DRAFTS: ${{ inputs.review-drafts }}
+        TRUNKR_TRIAGE_STATE: ${{ inputs.triage-state }}
         TRUNKR_RESOLVE_THREADS: ${{ inputs.resolve-threads }}
         TRUNKR_TIMEOUT_MINUTES: ${{ inputs.timeout-minutes }}
         TRUNKR_APP_SLUG: ${{ inputs.app-slug }}
