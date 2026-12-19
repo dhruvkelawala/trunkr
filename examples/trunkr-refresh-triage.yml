@@ -1,0 +1,21 @@
+name: Refresh trunkr triage
+
+on:
+  issue_comment: # zizmor: ignore[dangerous-triggers] Read-only eligibility, pinned action, no checkout or execution of PR code.
+    types: [created, edited, deleted]
+
+permissions:
+  contents: read
+  pull-requests: write
+  issues: read
+
+jobs:
+  refresh:
+    if: github.event.issue.pull_request
+    uses: dhruvkelawala/trunkr/.github/workflows/refresh-triage.yml@v0.0.8 # zizmor: ignore[unpinned-uses] Immutable trunkr release.
+    with:
+      runs-on: ${{ vars.TRUNKR_RUNS_ON || 'ubuntu-latest' }}
+      app-client-id: ${{ vars.TRUNKR_APP_CLIENT_ID }}
+      app-slug: ${{ vars.TRUNKR_APP_SLUG }}
+    secrets:
+      app-private-key: ${{ secrets.TRUNKR_APP_PRIVATE_KEY }}

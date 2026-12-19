@@ -49,7 +49,7 @@ describe("project docs", () => {
       "## Reporting a vulnerability",
       "## Trust model",
       "### Who is trusted",
-      "### Forks and bots never reach a job that holds secrets",
+      "### Forks and untrusted bots never reach a job that holds secrets",
       "### Code under review runs only inside the engine's sandbox",
       "### Review policy comes from the policy commit",
       "## What each job can reach",

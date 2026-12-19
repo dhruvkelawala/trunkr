@@ -1,0 +1,32 @@
+name: trunkr triage
+description: Check an issue comment or refresh an existing PR summary
+inputs:
+  mode:
+    description: check or refresh
+    required: true
+  github-token:
+    description: Token for this repository's GitHub API
+    required: true
+  app-slug:
+    description: Configured GitHub App slug
+    default: ''
+outputs:
+  eligible:
+    description: Whether a refresh is allowed
+    value: ${{ steps.triage.outputs.eligible }}
+runs:
+  using: composite
+  steps:
+    - id: triage
+      shell: bash
+      working-directory: ${{ github.action_path }}/..
+      env:
+        TRUNKR_MODE: ${{ inputs.mode }}
+        TRUNKR_APP_SLUG: ${{ inputs.app-slug }}
+        GITHUB_TOKEN: ${{ inputs.github-token }}
+      run: |
+        set -euo pipefail
+        tools=$(mktemp -d "$RUNNER_TEMP/trunkr-triage.XXXXXX")
+        trap 'rm -rf -- "$tools"' EXIT
+        ci/install-tools.sh "$tools" bun
+        "$tools/bin/bun" --no-env-file --config=/dev/null src/refresh-triage-action.ts

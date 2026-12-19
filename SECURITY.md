@@ -18,9 +18,11 @@ The App private key lets its holder read code and post as the App across every r
 
 Local review treats the directory named by `--previous` as trusted findings state. Use a trunkr report directory you control. `trunkr answer` records answers there. The review and verify prompts omit the answers.
 
-### Forks and bots never reach a job that holds secrets
+### Forks and untrusted bots never reach a job that holds secrets
 
 The reusable PR workflow requires the head and base to be in the caller's repository. It skips bot authors and bot senders before checkout, token creation, or a Tailscale join. trunkr checks the live PR again before publishing and stops if the head has moved.
+
+The optional comment workflow runs on the default branch. A read-only job checks the comment author, event and live PR repositories before the writer can use the App private key. The configured App is the only bot that can issue commands. The writer uses the pinned triage action and never checks out PR code, uses a model key or passes comment text to a shell. It trusts only the posting bot’s own summary, checks the last editor and reviewed head, and applies commands from the current conversation.
 
 ### Code under review runs only inside the engine's sandbox
 

@@ -8,7 +8,7 @@ export function withBucket(item: StateFinding): StateFinding {
   return { ...item, bucket: actOn(item) ? "act" : "consider" };
 }
 
-function trusted(comment: CommandComment, self: number) {
+export function trustedCommand(comment: Pick<CommandComment, "author" | "editor" | "kind" | "association" | "body">, self: number | null) {
   const { author, editor, kind, association } = comment;
   if (editor !== null && editor !== author.databaseId) return false;
   if (kind === "Bot") return author.databaseId === self && !comment.body.startsWith(`<!-- ${markers.summary} -->`);
@@ -16,6 +16,19 @@ function trusted(comment: CommandComment, self: number) {
 }
 
 const command = /^trunkr:[ \t]+(tracked|decline)[ \t]+([0-9a-f]{12})[ \t]+(.+)$/;
+
+export function* resolutionCommands(body: string) {
+  for (const line of body.split(/\r?\n/)) {
+    const match = command.exec(line);
+    if (!match) continue;
+    const key = match[2]!;
+    const value = match[3]!.trim();
+    if (!value) continue;
+    const issue = match[1] === "tracked" ? Number(value.slice(1)) : null;
+    if (issue !== null && (!/^#[1-9]\d*$/.test(value) || !Number.isSafeInteger(issue))) continue;
+    yield { key, value, issue };
+  }
+}
 
 /** Read current comments at delivery. No command text or resolver identity reaches a model pass. */
 export async function triageReview(
@@ -29,17 +42,10 @@ export async function triageReview(
   const issues = new Map<number, boolean>();
   const comments = await retryGitHub(() => forge.commandComments(signal), signal);
   // Apply in ascending order so the last valid command for a key replaces earlier ones.
-  const ordered = comments.filter(comment => trusted(comment, self))
+  const ordered = comments.filter(comment => trustedCommand(comment, self))
     .sort((a, b) => Date.parse(a.at) - Date.parse(b.at) || a.id - b.id);
   for (const comment of ordered) {
-    for (const line of comment.body.split(/\r?\n/)) {
-      const match = command.exec(line);
-      if (!match) continue;
-      const key = match[2]!;
-      const value = match[3]!.trim();
-      if (!value) continue;
-      const issue = match[1] === "tracked" ? Number(value.slice(1)) : null;
-      if (issue !== null && (!/^#[1-9]\d*$/.test(value) || !Number.isSafeInteger(issue))) continue;
+    for (const { key, value, issue } of resolutionCommands(comment.body)) {
       const item = byKey.get(key);
       if (!item) {
         notices.add(`Ignored resolution for unknown finding \`${key}\`.`);

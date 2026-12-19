@@ -62,4 +62,4 @@ jobs:
         run: actionlint
 
       - name: Zizmor
-        run: zizmor --offline --format=github .github/workflows action.yml
+        run: zizmor --offline --format=github .github/workflows action.yml triage/action.yml

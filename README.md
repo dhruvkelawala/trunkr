@@ -56,6 +56,12 @@ unset TRUNKR_VERIFY_MODEL                     # Codex refuses one: it runs both 
 trunkr review
 ```
 
+## Refresh PR triage on comments
+
+Enable `triage-state: true` on `review-pr` and copy [the refresh caller](examples/trunkr-refresh-triage.yml) to the default branch under `.github/workflows/`. Pin both callers to the same published release containing refresh. With an App, use the review's `TRUNKR_APP_CLIENT_ID` and repository secret `TRUNKR_APP_PRIVATE_KEY`. Set the public variable `TRUNKR_APP_SLUG` to its slug without `[bot]`. With GitHub Actions alone, leave all three unset.
+
+After a completed review, post a line such as `trunkr: tracked 0123456789ab #42` or `trunkr: decline 0123456789ab intentional` with a key from the summary's hidden state. Trusted commands, edits and deletions update only the summary. A moved head or a summary from an older release waits for the next review. Disable the refresh caller to resume applying commands only at review time.
+
 ## Push review
 
 Copy [the caller](examples/trunkr-push.yml) to `.github/workflows/trunkr-push.yml` and use a published trunkr release containing push mode. Set the branch filter to the default branch. Keep trunkr checks advisory and leave them out of required branch protection checks.

@@ -76,7 +76,7 @@ const resolveMutation = `mutation($thread: ID!, $head: String!) {
 
 /** The GitHub reads and writes this PR can make. The replay forge remains read-only. */
 export function githubPrForge({ target, token, appSlug, apiUrl = "https://api.github.com", graphqlUrl, fetch: fetchImpl = fetch }: {
-  target: PrTarget;
+  target: Pick<PrTarget, "repo" | "number">;
   token: string;
   appSlug?: string;
   apiUrl?: string;

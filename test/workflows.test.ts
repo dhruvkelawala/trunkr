@@ -9,7 +9,7 @@ type CompositeAction = { runs: { using: string; steps: Step[] } };
 
 const root = `${import.meta.dir}/..`;
 const workflowDir = `${root}/.github/workflows`;
-const trunkrAction = /^dhruvkelawala\/trunkr@v0\.0\.\d+$/;
+const trunkrAction = /^dhruvkelawala\/trunkr(?:\/triage)?@v0\.0\.\d+$/;
 
 async function loadAction(): Promise<CompositeAction> {
   return Bun.YAML.parse(await Bun.file(`${root}/action.yml`).text()) as CompositeAction;
@@ -372,14 +372,16 @@ describe("reusable push review", () => {
     expect(step("settings")?.run).not.toContain("Every writer");
   });
 
-  test("both reusable workflows call the same release, and no workflow uses pull_request_target", async () => {
+  test("all reusable workflows call the same release, and no workflow uses pull_request_target", async () => {
     const files = await loadWorkflows();
     for (const { workflow } of files) expect(Object.keys(workflow.on ?? {})).not.toContain("pull_request_target");
-    const refs = ["review-pr.yml", "review-push.yml"].map(name =>
-      usesRefs(files.find(({ file }) => file === name)?.workflow ?? {}).find(ref => ref.startsWith("dhruvkelawala/trunkr@")));
-    expect(refs[0]).toMatch(trunkrAction);
-    expect(refs[1]).toBe(refs[0]);
-    if (process.env.GITHUB_REF_TYPE === "tag") expect(refs[1]).toBe(`dhruvkelawala/trunkr@${process.env.GITHUB_REF_NAME}`);
+    const tags = ["review-pr.yml", "review-push.yml", "refresh-triage.yml"].flatMap(name => {
+      const refs = usesRefs(files.find(({ file }) => file === name)?.workflow ?? {}).filter(ref => trunkrAction.test(ref));
+      expect(refs.length).toBe(name === "refresh-triage.yml" ? 2 : 1);
+      return refs.map(ref => ref.split("@")[1]);
+    });
+    expect(new Set(tags).size).toBe(1);
+    if (process.env.GITHUB_REF_TYPE === "tag") expect(tags[0]).toBe(process.env.GITHUB_REF_NAME);
   });
 
   test("the caller forwards boolean dispatch inputs, granting exactly the push permissions", async () => {
@@ -410,4 +412,38 @@ describe("reusable push review", () => {
     });
     expect(result.stdout.trim().split("\n")).toEqual(["--no-env-file", "--config=/dev/null", "src/cli.ts", "review-push", "--repo", dir]);
   }, subprocessTimeout);
+});
+
+test("triage preflight is read-only and only its positive result admits the serialized writer", async () => {
+  const workflow = (await loadWorkflows()).find(({ file }) => file === "refresh-triage.yml")?.workflow;
+  const check = workflow?.jobs?.eligibility;
+  const job = workflow?.jobs?.refresh;
+  if (!workflow || !check || !job) throw Error("missing refresh workflow or eligibility gate");
+  expect(Object.keys(workflow.on ?? {})).toEqual(["workflow_call"]);
+  const github = { event_name: "issue_comment", event: { issue: { pull_request: {} } } };
+  const allowed = new Function("github", "vars", `return Boolean(${check.if})`);
+  expect(allowed(github, {})).toBe(true);
+  expect(allowed({ ...github, event_name: "pull_request" }, {})).toBe(false);
+  expect(allowed({ ...github, event: { issue: {} } }, {})).toBe(false);
+  expect(allowed(github, { TRUNKR_ENABLED: "false" })).toBe(false);
+  expect(check.permissions).toEqual({ "pull-requests": "read", contents: "read" });
+  expect(JSON.stringify(check)).not.toContain("secrets.");
+  expect(check.steps?.[0]?.with).toMatchObject({ mode: "check", "github-token": "${{ github.token }}" });
+  expect(check).toMatchObject({ outputs: { eligible: "${{ steps.check.outputs.eligible }}" } });
+  expect(job).toMatchObject({ needs: "eligibility", if: "needs.eligibility.outputs.eligible == 'true'" });
+  expect(job.permissions).toEqual({ contents: "read", "pull-requests": "write", issues: "read" });
+  expect(job.concurrency).toEqual({ group: "trunkr-pr-${{ github.repository }}-${{ github.event.issue.number }}", "cancel-in-progress": false });
+  expect(job.steps?.find(step => step.id === "app")?.with).toEqual({
+    "client-id": "${{ inputs.app-client-id }}", "private-key": "${{ secrets.app-private-key }}",
+    "permission-contents": "read", "permission-pull-requests": "write", "permission-issues": "read",
+  });
+  expect(job.steps?.at(-1)?.with?.mode).toBe("refresh");
+  expect(usesRefs(workflow).every(ref => ref.startsWith("dhruvkelawala/trunkr/triage@") || ref.startsWith("actions/create-github-app-token@"))).toBe(true);
+  const action = Bun.YAML.parse(await Bun.file(`${root}/triage/action.yml`).text()) as CompositeAction;
+  expect(action.runs.steps.every(step => !step.uses && step["working-directory"] === "${{ github.action_path }}/..")).toBe(true);
+  expect(JSON.stringify([workflow, action])).not.toMatch(/checkout|model-key|review-pr|install-codex|install-pi|GITHUB_WORKSPACE/);
+  const caller = Bun.YAML.parse(await Bun.file(`${root}/examples/trunkr-refresh-triage.yml`).text()) as Workflow & { permissions: object };
+  expect(caller.on).toEqual({ issue_comment: { types: ["created", "edited", "deleted"] } });
+  expect(caller.permissions).toEqual(job.permissions);
+  expect(caller.jobs?.refresh?.uses).toMatch(/^dhruvkelawala\/trunkr\/\.github\/workflows\/refresh-triage\.yml@v0\.0\.\d+$/);
 });

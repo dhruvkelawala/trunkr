@@ -1,0 +1,72 @@
+name: Refresh PR triage
+
+on:
+  workflow_call:
+    inputs:
+      runs-on:
+        type: string
+        default: ubuntu-latest
+      app-client-id:
+        type: string
+      app-slug:
+        description: Posting App slug without [bot], for identity checks before minting
+        type: string
+    secrets:
+      app-private-key:
+        required: false
+
+jobs:
+  eligibility:
+    if: >-
+      github.event_name == 'issue_comment' &&
+      github.event.issue.pull_request &&
+      vars.TRUNKR_ENABLED != 'false'
+    runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: 5
+    continue-on-error: true
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      eligible: ${{ steps.check.outputs.eligible }}
+    steps:
+      - id: check
+        if: (inputs.app-client-id == '') == (inputs.app-slug == '')
+        uses: dhruvkelawala/trunkr/triage@v0.0.7 # zizmor: ignore[unpinned-uses] Immutable trunkr release.
+        with:
+          mode: check
+          github-token: ${{ github.token }}
+          app-slug: ${{ inputs.app-slug }}
+
+  refresh:
+    needs: eligibility
+    if: needs.eligibility.outputs.eligible == 'true'
+    runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: 5
+    continue-on-error: true
+    permissions:
+      contents: read
+      pull-requests: write
+      issues: read
+    concurrency:
+      group: trunkr-pr-${{ github.repository }}-${{ github.event.issue.number }}
+      cancel-in-progress: false
+    steps:
+      - name: Mint a token for this repository
+        id: app
+        if: inputs.app-client-id != ''
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ inputs.app-client-id }}
+          private-key: ${{ secrets.app-private-key }}
+          permission-contents: read
+          permission-pull-requests: write
+          permission-issues: read
+
+      - name: Refresh the trusted summary
+        if: inputs.app-client-id == '' || steps.app.outputs.app-slug == inputs.app-slug
+        uses: dhruvkelawala/trunkr/triage@v0.0.7 # zizmor: ignore[unpinned-uses] Immutable trunkr release.
+        with:
+          mode: refresh
+          github-token: ${{ inputs.app-client-id == '' && github.token || steps.app.outputs.token }}
+          app-slug: ${{ steps.app.outputs.app-slug }}

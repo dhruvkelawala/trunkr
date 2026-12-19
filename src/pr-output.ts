@@ -103,6 +103,8 @@ type SummaryContext = {
   previous: FindingsState | null;
   inlineKeys: ReadonlySet<string>;
   placementRejected?: boolean;
+  triageState?: boolean;
+  savedLayout?: Layout;
   notices?: string[];
   push?: { introduced: ReadonlyMap<string, string>; details: string };
 };
@@ -151,7 +153,7 @@ function where(finding: Finding, repo: string, head: string) {
   return fileLink(repo, head, path, label, lines);
 }
 
-function walkthroughSections(outcome: Outcome, repo: string, head: string, change: Change | null, subject = "PR") {
+function walkthroughSections(outcome: Outcome, repo: string, head: string, change: Pick<Change, "mergeBase"> | null, subject = "PR") {
   const data = outcome.status === "complete" && outcome.walkthrough;
   if (!data) return { summary: "", walkthrough: "" };
   // Only git supplies link targets. A model path can otherwise traverse out of the repository.
@@ -238,9 +240,12 @@ function files(outcome: Outcome, coverage: Outcome["coverage"]) {
 
 const compact = (n: number) => n < 1000 ? String(n) : `${Number((n / 1000).toFixed(1))}k`;
 
-export function tokenUsage(outcome: Outcome, previous: FindingsState | null, head: string) {
+function ranRecheck(previous: FindingsState | null, head: string) {
+  return !!previous && previous.head !== head && previous.findings.some(item => item.status === "open" && (item.tier === "fix" || !item.answer));
+}
+
+export function tokenUsage(outcome: Outcome, previous: FindingsState | null, head: string, recheck = ranRecheck(previous, head)) {
   // Review and recheck run concurrently, but the review's verify always starts after both.
-  let recheck = previous && previous.head !== head && previous.findings.some((item) => item.status === "open" && (item.tier === "fix" || !item.answer));
   const rows = ["| Pass | Input | Cached | Output |", "| --- | ---: | ---: | ---: |"];
   for (const pass of outcome.usage) {
     const label = pass.pass === "verify" && recheck ? "Recheck" : capitalize(pass.pass);
@@ -267,7 +272,7 @@ function reviewDetails(outcome: Outcome, coverage: Outcome["coverage"], context:
     rows.push(`| Verify | ${verify} |`);
   }
   if (outcome.walkthrough === null) rows.push("| Walkthrough | Unavailable for this review. |");
-  if (outcome.usage.length) rows.push("", tokenUsage(outcome, previous, target.head));
+  if (outcome.usage.length) rows.push("", tokenUsage(outcome, previous, target.head, context.savedLayout?.recheck));
   return fold("<b>Review details</b>", rows.join("\n"));
 }
 
@@ -288,18 +293,77 @@ function summaryHeader(state: FindingsState | null) {
   return header;
 }
 
+// The state owns the findings. Save only the remaining display inputs, never the
+// change (which includes the PR description, checkout and git environment).
+type Layout = {
+  mergeBase: string;
+  setupPaths: string[];
+  placementRejected: boolean;
+  inlineKeys: string[];
+  recheck: boolean;
+};
+type SummaryInputs = Pick<Outcome, "engine" | "model" | "verify_ran" | "dropped" | "selection" | "coverage" | "usage" | "walkthrough">;
+
+function refreshMarker(outcome: Outcome, coverage: Outcome["coverage"], layout: Layout, notices: string[]) {
+  const { engine, model, verify_ran, dropped, selection, usage, walkthrough } = outcome;
+  const selected = new Set(selection?.selected.map(item => item.path));
+  // Keep only displayable fields. In particular, the model can report unrelated
+  // paths or extra fields in coverage that never appear in the Files fold.
+  const skipped = coverage?.skipped?.filter(item => selected.has(item.path)).map(({ path, reason }) => ({ path, reason }));
+  const changes = walkthrough?.changes.map(row => ({ ...row, files: row.files.filter(path => selected.has(path)) }));
+  const linked = new Set(changes?.flatMap(row => row.files));
+  for (const item of outcome.state?.findings ?? []) linked.add(item.path);
+  for (const item of skipped ?? []) linked.add(item.path);
+  const inputs: SummaryInputs = {
+    engine, model, verify_ran, dropped,
+    selection: selection && { selected: selection.selected.filter(item => linked.has(item.path)), leftOut: selection.leftOut },
+    coverage: coverage && {
+      status: coverage.status, all_changed_files: coverage.all_changed_files,
+      selected_files: coverage.selected_files, reviewed_files: coverage.reviewed_files,
+      ...(skipped && { skipped }), ...(coverage.context_limits && { context_limits: coverage.context_limits }),
+    },
+    usage, ...(walkthrough && changes ? { walkthrough: { ...walkthrough, changes } } : { walkthrough: null }),
+  };
+  const data = new TextEncoder().encode(JSON.stringify({ inputs, layout, notices })).toBase64();
+  return `<!-- trunkr:refresh-v1 ${data} -->\n`;
+}
+
+/** Only read this from a verified summary, directly after its versioned state. */
+export function readRefreshInputs(body: string) {
+  const data = /^<!-- trunkr:refresh-v1 ([A-Za-z0-9+/=]+) -->$/.exec(body.split("\n", 3)[2] ?? "")?.[1];
+  if (!data) return null;
+  try {
+    const { inputs, layout, notices } = JSON.parse(new TextDecoder().decode(Uint8Array.fromBase64(data))) as { inputs: SummaryInputs; layout: Layout; notices: string[] };
+    if (!inputs || !Array.isArray(notices) || !Array.isArray(layout.setupPaths) || !Array.isArray(layout.inlineKeys) || !/^[0-9a-f]{40}$/.test(layout.mergeBase)) return null;
+    return { inputs, layout, notices };
+  } catch {
+    return null;
+  }
+}
+
 export function prSummary(outcome: Outcome, context: SummaryContext): string {
   const { target, base, previous, change } = context;
   const repo = `https://github.com/${target.repo}`;
   // Reserve space for the visible sentence even when state occupies all but 1,000 characters.
   // Treat an oversized sentence as invalid before it can crowd out any review sections.
   if (outcome.walkthrough && prose(outcome.walkthrough.summary).length > 512) outcome = { ...outcome, walkthrough: null };
-  const header = summaryHeader(outcome.state ?? previous);
-  const coverage = reviewCoverage(outcome, change);
+  let header = summaryHeader(outcome.state ?? previous);
+  const coverage = context.savedLayout ? outcome.coverage : reviewCoverage(outcome, change);
   const title = headline(outcome, coverage);
-  const paths = new Set(change?.paths.flatMap(({ path, from }) => [path, ...(from ? [from] : [])]).filter(isSetupPath));
-  const setup = paths.size ? `> [!IMPORTANT]\n> **Review setup changed**\n>\n${[...paths].map((path) => `> - ${pathCode(path)}`).join("\n")}` : "";
-  const rejected = context.placementRejected ? "**Warning:** GitHub rejected the inline locations. The verified findings are listed below." : "";
+  const layout = context.savedLayout ?? {
+    mergeBase: change?.mergeBase ?? base,
+    setupPaths: [...new Set(change?.paths.flatMap(({ path, from }) => [path, ...(from ? [from] : [])]).filter(isSetupPath))],
+    placementRejected: context.placementRejected ?? false,
+    inlineKeys: [...context.inlineKeys].sort(),
+    recheck: outcome.usage.length > 0 && ranRecheck(previous, target.head),
+  };
+  if (context.triageState && outcome.status === "complete" && outcome.state) {
+    const marker = refreshMarker(outcome, coverage, layout, context.notices ?? []);
+    if (header.length + marker.length <= commentLimit - 1000) header += marker;
+  }
+  const paths = layout.setupPaths;
+  const setup = paths.length ? `> [!IMPORTANT]\n> **Review setup changed**\n>\n${paths.map((path) => `> - ${pathCode(path)}`).join("\n")}` : "";
+  const rejected = layout.placementRejected ? "**Warning:** GitHub rejected the inline locations. The verified findings are listed below." : "";
   const footer = `<sub>Advisory only: trunkr never approves or blocks. Reviewed ${short(target.head)} against ${short(base)}.</sub>`;
   const since = outcome.status === "complete" && outcome.since;
   const delta = since ? `**${since.new}** new · **${since.stillOpen}** still open · **${since.fixed}** fixed since [${short(since.head)}](${repo}/commit/${since.head})` : "";
@@ -308,7 +372,7 @@ export function prSummary(outcome: Outcome, context: SummaryContext): string {
   const resolutions = resolved.length ? fold(`<b>Resolved findings</b> (${resolved.length})`,
     resolved.map(item => `- ${prose(item.title)} · ${where(item, repo, target.head)} · ${resolution(item)}`).join("\n")) : "";
   const sections = {
-    title, setup, rejected, notices: context.notices?.join("\n\n") ?? "", delta, ...walkthroughSections(outcome, repo, target.head, change), tables, outsideDetails, details, fixed, resolutions, prompt: promptForAgent(outcome.findings, target.head, true),
+    title, setup, rejected, notices: context.notices?.join("\n\n") ?? "", delta, ...walkthroughSections(outcome, repo, target.head, layout), tables, outsideDetails, details, fixed, resolutions, prompt: promptForAgent(outcome.findings, target.head, true),
     files: files(outcome, coverage), review: reviewDetails(outcome, coverage, context), notice: "", footer,
   };
   const render = () => header + blocks(...Object.values(sections)) + "\n";

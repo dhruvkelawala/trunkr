@@ -79,7 +79,7 @@ export function prSink({ target, source, forge, secrets, appendSummary, dryRun =
       }
     }
     const summary = placementRejected
-      ? prSummary(outcome, { target, base, change: source.reviewed, previous: history.state, inlineKeys: new Set(history.threads.keys()), placementRejected: true, notices })
+      ? prSummary(outcome, { target, base, change: source.reviewed, previous: history.state, inlineKeys: new Set(history.threads.keys()), placementRejected: true, notices, triageState })
       : body;
     await save(summary, signal);
     return summary;
@@ -130,11 +130,18 @@ export function prSink({ target, source, forge, secrets, appendSummary, dryRun =
         const state = outcome.state ?? history.state;
         const change = source.reviewed;
         const selected = new Set(outcome.selection?.selected.map(({ path }) => path));
-        const fresh = outcome.status === "complete" ? (state?.findings ?? []).filter((finding) =>
-          actOn(finding) && selected.has(finding.path) && !history.threads.has(finding.key)) : [];
-        const inline = change && fresh.length ? await inlineComments(change, fresh, signal) : new Map<string, InlineComment>();
+        // A deleted resolution can reopen a finding that never had a thread.
+        // Remember its placement while the reviewed diff is available, but only
+        // submit comments for findings that are actually open.
+        const candidates = outcome.status === "complete" ? (state?.findings ?? [])
+          .filter(item => selected.has(item.path) && !history.threads.has(item.key))
+          .map(item => item.status === "declined" || item.status === "tracked" ? withBucket(withoutTriage(item)) : item)
+          .filter(actOn) : [];
+        const inline = change && candidates.length ? await inlineComments(change, candidates, signal) : new Map<string, InlineComment>();
+        const inlineKeys = new Set([...history.threads.keys(), ...inline.keys()]);
+        for (const item of state?.findings ?? []) if (!actOn(item)) inline.delete(item.key);
         const body = prSummary(outcome, {
-          target, base, change, notices, previous: history.state, inlineKeys: new Set([...history.threads.keys(), ...inline.keys()]),
+          target, base, change, notices, triageState, previous: history.state, inlineKeys,
         });
         if (dryRun) {
           await retryGitHub(() => current(signal), signal);
@@ -154,7 +161,7 @@ export function prSink({ target, source, forge, secrets, appendSummary, dryRun =
 
 const own = (comment: PrComment, self: number) => comment.author === self && (comment.editor === null || comment.editor === self);
 
-async function ownSummary(forge: PrForge, self: number, signal: AbortSignal): Promise<PrComment | undefined> {
+export async function ownSummary(forge: PrForge, self: number, signal: AbortSignal): Promise<PrComment | undefined> {
   return (await forge.summaries(signal)).findLast((comment) => own(comment, self) && comment.body.startsWith(`${summaryMarker}\n`));
 }
 

@@ -4,8 +4,9 @@ import { GitHubRequestError, type LivePullRequest } from "../src/forge.ts";
 import { Pipeline } from "../src/pipeline.ts";
 import { GitHubWriteError, type CommandComment, type InlineComment, type PrComment, type PrThread } from "../src/pr-forge.ts";
 import { prSink } from "../src/pr-sink.ts";
+import { eligibleComment, refreshTriage } from "../src/refresh-triage.ts";
 import { pullRequest } from "../src/pull-request.ts";
-import { config, fakeClock, fakeEngine, finding, makeRepo, report, subprocessTimeout, verdicts } from "./support.ts";
+import { config, fakeClock, fakeEngine, finding, makeRepo, report, run, subprocessTimeout, tempDir, testEnv, trunkrHome, verdicts } from "./support.ts";
 
 const self = 17;
 const repoName = "octo/app";
@@ -77,7 +78,7 @@ async function fixture() {
   };
   const previews: string[] = [];
   return {
-    repo, pull, head, base, summaries, commands, issues, lookups, threads, reviews, writes, previews, commit,
+    forge, repo, pull, head, base, summaries, commands, issues, lookups, threads, reviews, writes, previews, commit,
     before(hook: typeof beforeWrite) { beforeWrite = hook; },
     after(hook: typeof afterWrite) { afterWrite = hook; },
     readCommands(hook: typeof beforeCommands) { beforeCommands = hook; },
@@ -624,3 +625,230 @@ describe("opt-in PR triage", () => {
     expect(f.summaries[0]!.body).not.toContain("Resolved findings");
   }, subprocessTimeout);
 });
+
+describe("comment-triggered triage refresh", () => {
+  const body = `Context\r\ntrunkr:\ttracked ${counterKey} #42\r\n`;
+  const user = { type: "User", id: 21 };
+  const comment = { user, author_association: "MEMBER", body };
+  const issue = { number: 7, pull_request: {} };
+  const event = { action: "created", repository: { full_name: repoName }, issue, comment };
+  const target = { repo: repoName, number: 7 };
+  const signal = () => AbortSignal.timeout(10_000);
+
+  test("preflight requires a same-repository PR, trusted author and exact command or edit/delete", async () => {
+    const f = await fixture();
+    const check = (overrides = {}, app = "trunkr-octo") =>
+      eligibleComment({ ...event, ...overrides }, repoName, app, f.forge, signal());
+    for (const author_association of ["OWNER", "MEMBER", "COLLABORATOR"]) {
+      expect(await check({ comment: { ...comment, author_association } })).toBe(true);
+    }
+    for (const author_association of ["NONE", "CONTRIBUTOR", "FIRST_TIMER", "FIRST_TIME_CONTRIBUTOR", "MANNEQUIN", ""]) {
+      expect(await check({ action: "deleted", comment: { ...comment, author_association } })).toBe(false);
+    }
+    const bot = { ...comment, user: { type: "Bot", id: self }, author_association: "NONE" };
+    expect(await check({ comment: bot })).toBe(true);
+    expect(await check({ comment: bot }, "")).toBe(false);
+    expect(await check({ comment: bot }, "github-actions")).toBe(false);
+    expect(await check({ comment: { ...comment, user: { type: "Bot", id: 99 } } })).toBe(false);
+    expect(await check({ action: "edited", comment: { ...bot, body: "<!-- trunkr:summary -->\n" } })).toBe(false);
+    for (const body of ["", "trunkr: decline bad reason", `trunkr: decline ${counterKey}   `,
+      `> trunkr: tracked ${counterKey} #42`, `trunkr: tracked ${counterKey} #042`, `trunkr: tracked ${counterKey} #1 text`]) {
+      expect(await check({ comment: { ...comment, body } })).toBe(false);
+    }
+    expect(await check({ comment: { ...comment, body: `trunkr: decline ${counterKey} by design` } })).toBe(true);
+    for (const action of ["edited", "deleted"]) expect(await check({ action, comment: { ...comment, body: "" } })).toBe(true);
+    expect(await check({ action: "other" })).toBe(false);
+    expect(await check({ issue: { number: 7 } })).toBe(false);
+    expect(await check({ repository: { full_name: "other/app" } })).toBe(false);
+    for (const headRepo of ["fork/app", null]) {
+      f.pull.headRepo = headRepo;
+      expect(await check()).toBe(false);
+    }
+    f.pull.headRepo = repoName;
+    f.pull.baseRepo = "other/app";
+    expect(await check()).toBe(false);
+    expect(f.writes).toEqual([]);
+  }, subprocessTimeout);
+
+  test("edits only the summary and matches the next same-head review byte for byte, including edits and deletion", async () => {
+    const f = await fixture();
+    const review = () => f.run(fakeEngine({ review: report([finding(), finding({ severity: "low", title: "Other" })]) }), triage);
+    await review();
+    const live = command(body);
+    f.commands.push(live);
+    f.issues.add(42);
+    const summary = () => f.summaries[0]!.body;
+    for (const status of ["tracked", "declined", "open"]) {
+      if (status === "declined") Object.assign(live, { body: `trunkr: decline ${counterKey} intended`, editor: 21 });
+      if (status === "open") f.commands.pop();
+      f.writes.length = 0;
+      const threads = JSON.stringify(f.threads);
+      await refreshTriage(target, f.forge, signal());
+      expect(f.writes).toEqual(["edit summary"]);
+      expect(JSON.stringify(f.threads)).toBe(threads);
+      const refreshed = summary();
+      expect(parseState(refreshed)?.findings[0]?.status).toBe(status);
+      await refreshTriage(target, f.forge, signal());
+      expect(f.writes).toEqual(["edit summary"]);
+      expect((await review()).status).toBe("complete");
+      expect(summary()).toBe(refreshed);
+    }
+  }, subprocessTimeout);
+
+  test("refuses missing, untrusted, disabled or stale state, including a move during command reads", async () => {
+    const f = await fixture();
+    const refresh = () => refreshTriage(target, f.forge, signal());
+    f.commands.push(command(body));
+    await refresh();
+    expect(f.writes).toEqual([]);
+    await f.run();
+    f.writes.length = 0;
+    await refresh();
+    expect(f.writes).toEqual([]);
+    f.commands.length = 0;
+    await f.run(undefined, triage);
+    f.commands.push(command(`trunkr: decline ${counterKey} intended`));
+    f.writes.length = 0;
+    const summary = f.summaries[0]!;
+    const trusted = { ...summary };
+    for (const override of [{ author: 31 }, { editor: 31 }, { body: "<!-- trunkr:summary -->\ninvalid" }]) {
+      Object.assign(summary, trusted, override);
+      await refresh();
+    }
+    Object.assign(summary, trusted);
+    f.pull.headRefOid = "f".repeat(40);
+    await refresh();
+    f.pull.headRefOid = f.head;
+    f.readCommands(() => { f.pull.headRefOid = "d".repeat(40); });
+    await refresh();
+    expect(f.writes).toEqual([]);
+    expect(summary).toEqual(trusted);
+  }, subprocessTimeout);
+});
+
+test("refresh ignores unrelated edits, rechecks tracked issues and never overwrites a newly edited summary", async () => {
+  const f = await fixture();
+  const target = { repo: repoName, number: 7 };
+  const refresh = () => refreshTriage(target, f.forge, AbortSignal.timeout(10_000));
+  await f.run(undefined, triage);
+  f.writes.length = 0;
+  f.commands.push(command("ordinary edit"));
+  await refresh();
+  expect(f.writes).toEqual([]);
+  f.commands.push(command(`trunkr: tracked ${counterKey} #42`));
+  f.issues.add(42);
+  await refresh();
+  f.issues.clear();
+  await refresh();
+  expect(parseState(f.summaries[0]!.body)?.findings[0]?.status).toBe("open");
+  expect(f.summaries[0]!.body).toContain("Could not verify `#42`");
+  f.commands.pop();
+  await refresh();
+  expect(f.summaries[0]!.body).not.toContain("Could not verify");
+  f.commands.push(command(`trunkr: decline ${counterKey} intended`));
+  f.readCommands(() => { f.summaries[0]!.editor = 23; });
+  await refresh();
+  expect(f.writes).toEqual(["edit summary", "edit summary", "edit summary"]);
+}, subprocessTimeout);
+
+test("an opted-in review with no findings still reports and clears unknown key notices", async () => {
+  const f = await fixture();
+  await f.run(fakeEngine({ review: report([]) }), triage);
+  const refresh = () => refreshTriage({ repo: repoName, number: 7 }, f.forge, AbortSignal.timeout(10_000));
+  f.commands.push(command(`trunkr: decline ${counterKey} intended`));
+  await refresh();
+  expect(f.summaries[0]!.body).toContain("unknown finding");
+  f.commands.pop();
+  await refresh();
+  expect(f.summaries[0]!.body).not.toContain("unknown finding");
+}, subprocessTimeout);
+
+test("the Actions entry point reads the event for eligibility and patches only the live summary", async () => {
+  const f = await fixture();
+  await f.run(undefined, triage);
+  const cwd = await tempDir();
+  const bot = { __typename: "Bot", login: "trunkr-octo", databaseId: self };
+  const author = { __typename: "User", ...resolver };
+  const page = (nodes: object[]) => ({ pageInfo: { hasNextPage: false, endCursor: null }, nodes });
+  const writes: string[] = [];
+  let summary = f.summaries[0]!.body;
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
+    const path = new URL(request.url).pathname;
+    if (request.method === "GET" && path === "/repos/octo/app/pulls/7") return Response.json({
+      head: { repo: { full_name: repoName }, sha: f.head }, base: { repo: { full_name: repoName }, sha: f.base },
+    });
+    if (request.method === "GET" && path === "/users/trunkr-octo%5Bbot%5D") {
+      return Response.json({ type: "Bot", login: "trunkr-octo[bot]", id: self });
+    }
+    if (request.method === "POST" && path === "/graphql" && (await request.json()).query.startsWith("query(")) {
+      const comments = page([
+        { fullDatabaseId: "88", body: summary, author: bot, editor: null, lastEditedAt: null },
+        { fullDatabaseId: "90", body: `trunkr: decline ${counterKey} edited`, author, editor: author,
+          authorAssociation: "MEMBER", lastEditedAt: at, url: command("").url },
+      ]);
+      return Response.json({ data: { repository: { pullRequest: { comments, reviewThreads: page([]) } } } });
+    }
+    writes.push(`${request.method} ${path}`);
+    if (request.method === "PATCH") summary = (await request.json()).body;
+    return Response.json({});
+  } });
+  try {
+    const event = { action: "created", repository: { full_name: repoName }, issue: { number: 7, pull_request: {} },
+      comment: { user: { type: "User", id: 21 }, author_association: "MEMBER", body: `trunkr: tracked ${counterKey} #42` } };
+    const invoke = async (mode: string) => {
+      await Bun.write(`${cwd}/event`, JSON.stringify(event));
+      await run([process.execPath, "--no-env-file", "--config=/dev/null", `${trunkrHome}/src/refresh-triage-action.ts`], {
+        cwd, env: {
+          ...testEnv, TRUNKR_MODE: mode, TRUNKR_APP_SLUG: "trunkr-octo", GITHUB_TOKEN: "inert-token",
+          GITHUB_EVENT_NAME: "issue_comment", GITHUB_REPOSITORY: repoName, GITHUB_EVENT_PATH: `${cwd}/event`,
+          GITHUB_OUTPUT: `${cwd}/output`, GITHUB_API_URL: `http://127.0.0.1:${server.port}`,
+        },
+      });
+    };
+    await invoke("check");
+    expect(await Bun.file(`${cwd}/output`).text()).toBe("eligible=true\n");
+    expect(writes).toEqual([]);
+    await invoke("refresh");
+    expect(writes).toEqual(["PATCH /repos/octo/app/issues/comments/88"]);
+    expect(parseState(summary)?.findings[0]).toMatchObject({ status: "declined", reason: "edited" });
+    event.comment.author_association = "NONE";
+    await invoke("check");
+    expect(await Bun.file(`${cwd}/output`).text()).toBe("eligible=true\neligible=false\n");
+  } finally {
+    server.stop(true);
+  }
+}, subprocessTimeout);
+
+test("refresh reopens a promoted finding at its reviewed inline location without posting a thread", async () => {
+  const f = await fixture();
+  f.commands.push(command(`trunkr: decline ${counterKey} intended`));
+  await f.run(fakeEngine({ review: report([finding({ severity: "low" })]) }), triage);
+  f.pull.headRefOid = await f.commit(3);
+  await f.run(undefined, triage);
+  expect(f.threads).toEqual([]);
+  f.commands.pop();
+  f.writes.length = 0;
+  await refreshTriage({ repo: repoName, number: 7 }, f.forge, AbortSignal.timeout(10_000));
+  const refreshed = f.summaries[0]!.body;
+  expect(f.writes).toEqual(["edit summary"]);
+  expect(f.threads).toEqual([]);
+  expect(refreshed).not.toContain("outside the diff");
+  await f.run(undefined, triage);
+  expect(f.threads.length).toBe(1);
+  expect(f.summaries[0]!.body).toBe(refreshed);
+}, subprocessTimeout);
+
+test("refresh retains the original recheck usage when there was no new verify pass", async () => {
+  const f = await fixture();
+  await f.run(undefined, triage);
+  f.pull.headRefOid = await f.commit(3);
+  const engine = fakeEngine({ review: report([]) });
+  engine.usage = () => [{ pass: "verify", input_tokens: 123, cached_input_tokens: 45, output_tokens: 6, reasoning_output_tokens: 0 }];
+  await f.run(engine, triage);
+  const row = "| Recheck | 123 | 45 | 6 |";
+  expect(f.summaries[0]!.body).toContain(row);
+  f.commands.push(command(`trunkr: decline ${counterKey} intended`));
+  await refreshTriage({ repo: repoName, number: 7 }, f.forge, AbortSignal.timeout(10_000));
+  expect(f.summaries[0]!.body).toContain("Resolved findings");
+  expect(f.summaries[0]!.body).toContain(row);
+}, subprocessTimeout);

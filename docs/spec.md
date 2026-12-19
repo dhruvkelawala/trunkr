@@ -316,6 +316,8 @@ trunkr is an open-source (Apache-2.0), advisory-only AI code reviewer. It treats
     - A command occupies a whole line in an ordinary PR conversation comment, starting in column one. Use `trunkr: tracked <key> #<issue>` or `trunkr: decline <key> <reason>` exactly, with one or more spaces or tabs between tokens. The issue number is decimal without leading zeros. Trim surrounding whitespace from the argument. Only a verified issue in the same repo counts. A pull request, redirect or failed lookup (including 403 and 404) cannot resolve a finding. A one-line notice names the unverifiable reference. Unknown keys are ignored and noted in the summary.
     - Accept users only with `author_association` (GraphQL `authorAssociation`) of `OWNER`, `MEMBER` or `COLLABORATOR`. The only bot allowed is the configured trunkr App, matched by its verified `databaseId`. The shared GitHub Actions bot cannot resolve. A comment must be unedited or last edited by its own author, verified by ID. Commands grant no authority to supply hidden state.
     - Re-read live comments each run. Per key the latest valid command wins by last edit time (creation time if unedited), then higher comment ID, then later line. Deleting a command removes its effect. Resolutions appear with the resolver in a separate **Resolved findings** fold and leave the open counts, score, prompts and new inline review. Recheck still sees the underlying findings at the next head, without resolution data. A finding found fixed becomes `fixed` regardless of commands. A new finding cannot inherit a fixed key by proximity, including a key just confirmed fixed by recheck. An exact key match can still reopen a finding. Only a fix can trigger optional thread auto-resolution. All output remains advisory.
+    - **Comment refresh** (opt-in caller). A completed triage summary adds a separate hidden `trunkr:refresh-v1` marker after the unchanged state envelope. Its base64 JSON preserves the display inputs for the same-head renderer, including coverage, file selection for links and counts, walkthrough, setup paths, inline placement keys, review details including recheck attribution, and notices. It excludes the PR description, git environment and checkout. Open state takes priority if the marker cannot fit. Earlier, incomplete, non-triage or oversized summaries without that marker wait for a regular review.
+    - Refresh checks the summary author and editor, rereads live commands and verifies issues through the same triage path as review. It skips unchanged resolutions and notices. A changed result uses the same-head review delta, inline eligibility saved from the reviewed diff and original review inputs. It edits only that summary after checking it is still trusted and unchanged and that the live same-repo head still matches the stored head. It never creates a comment, runs a model, rechecks findings or changes inline threads.
   - Every SHA in the state is validated.
   - Push-mode state prunes fixed findings after they are reported once. Open findings that don't fit in a record go to state parts (see the cursor algorithm), so a large backlog never stops the cursor from advancing. The issue display truncates with a count if needed.
 - **Sinks**:
@@ -340,7 +342,7 @@ trunkr is an open-source (Apache-2.0), advisory-only AI code reviewer. It treats
   - In M5, tests written by the model need three jobs: generate tests (holds the model key, runs no repo code), run evidence (no secrets, fresh runner), then verify and publish (holds the key, reads the evidence artifact as data).
 
 ### Workflows and trust boundary
-- **Two reusable workflows,** `review-pr` and `review-push`, and one composite action.
+- **Three reusable workflows** share two composite actions. `review-pr` and `review-push` use the review action. `refresh-triage` uses a separate Bun-only action.
   - They are split because a caller must grant the union of every job's permissions in a called workflow, even for skipped jobs.
   - The caller owns the trigger events. The examples ship `pull_request` with `opened`, `ready_for_review` and `review_requested` (adding `synchronize` is a one-line change), and, for push mode, `push` to the default branch plus `workflow_dispatch` with Boolean `enroll` and `reset` inputs forwarded to `review-push`.
   - Never `pull_request_target`.
@@ -351,7 +353,8 @@ trunkr is an open-source (Apache-2.0), advisory-only AI code reviewer. It treats
     - the PR is not a draft, unless opted in
     - `vars.TRUNKR_ENABLED != 'false'`
   - `review-push` runs for a push to the default branch that isn't a branch deletion, or for a `workflow_dispatch` on the default branch (enrolment with `enroll: true`, or a manual resume), when the event sender is not a bot and `vars.TRUNKR_ENABLED != 'false'`. The push payload's `pusher` has no type field, so the check uses the sender. Push and dispatch runs share the serialized concurrency group.
-  - Both are tested with real-shaped event payloads, including one from while-you-were-out.
+  - `refresh-triage` runs on the default branch for a caller’s `issue_comment` events when `TRUNKR_ENABLED` is not false. A read-only job checks the PR and comment before the App key is used. A creation requires a valid command line. Edits and deletions can remove the last command. The commenter must be a trusted user or the configured App, whose public slug identifies its bot for the ID check. The summary itself cannot trigger a refresh. The live head and base repositories must both match the caller. No checkout, Tailscale or model credentials are involved.
+  - Eligibility tests use real-shaped event payloads.
 - **Where things come from:** the prompt and rule packs come from the trunkr ref the caller pins. Repo config, context, agent docs and selection policy come from the policy commit.
   - Because the caller workflow itself comes from the change (see the trust model), the summary flags any change to the caller workflow, and the selector reviews it under the agent-instructions rule.
   - SECURITY.md states exactly which guarantees hold against which party.
@@ -363,11 +366,12 @@ trunkr is an open-source (Apache-2.0), advisory-only AI code reviewer. It treats
   - a boundary test runs the pipeline with the remote unreachable
 - **No cache in a job that holds credentials.** No `actions/cache` and no caching setup action restores anything there. A workflow test enforces this.
 - **Concurrency:**
-  - PR mode: one group per repo and PR, with cancel-in-progress.
+  - PR mode: one group per repo and PR. A review cancels in-progress work. A triage refresh joins the same group without cancelling a running review.
   - Push mode: one group per repo and branch, without cancel-in-progress. GitHub then keeps one run going and only the newest waiting, so bursts coalesce and running reviews finish.
 - **Job permissions:**
   - `review-pr`: `contents: read`, `pull-requests: write`, `id-token: write`
   - `review-push`: `contents: read`, `checks: write`, `issues: write`, `id-token: write`
+  - `refresh-triage`: `contents: read`, `pull-requests: write`, `issues: read`. Eligibility uses only `contents: read` and `pull-requests: read`.
   
   With an App, the installation token is minted with `actions/create-github-app-token`, scoped to this repo and these permissions only, and revoked at job end.
 - **Thread auto-resolve** needs Contents: write (GitHub requires it for `resolveReviewThread`), so it is opt-in and documented as a privilege increase. It is only offered with an App token.
@@ -385,11 +389,11 @@ trunkr is an open-source (Apache-2.0), advisory-only AI code reviewer. It treats
   - Council members checked Tailscale's documented wildcard claim matching. The live M2 federation check is still pending.
   - The tailnet policy grants the tag only the endpoint's port.
 - **Advisory always.** trunkr's check runs are never added to required branch-protection checks. The README says so.
-- **Self-reference.** A reusable workflow can't pin its own repo's action by its own commit. Each tag updates `review-pr` and `review-push` to call the composite action at that same tag, and a CI check confirms the two match. M2 uses pre-release tags (`v0.0.x`). Immutable releases are turned on for trunkr. This was checked on 2026-12-09: `gh api repos/dhruvkelawala/trunkr/immutable-releases` returned `enabled: true`. A published release's tag therefore can't be moved under a caller. The setting covers only releases published after it is on. The first `v0.0.1` was published before Dhruv turned it on, so it was deleted and republished at the same commit (`6d1210c`), and the release now shows `immutable: true`.
+- **Self-reference.** A reusable workflow can't pin its own repo's action by its own commit. Each tag updates all three reusable workflows to call their composite actions at that same tag. CI checks every self-reference. M2 uses pre-release tags (`v0.0.x`). Immutable releases are turned on for trunkr. This was checked on 2026-12-09: `gh api repos/dhruvkelawala/trunkr/immutable-releases` returned `enabled: true`. A published release's tag therefore can't be moved under a caller. The setting covers only releases published after it is on. The first `v0.0.1` was published before Dhruv turned it on, so it was deleted and republished at the same commit (`6d1210c`), and the release now shows `immutable: true`.
 
 ### Inputs and secrets (names use the TRUNKR_ prefix)
 - Inputs:
-  - `model-url` and `model`, both required
+  - `model-url` and `model`, both required for reviews only
   - `effort` (default `xhigh`) and `verify-effort` (default `medium`)
   - `runs-on` (default `ubuntu-latest`)
   - `enroll` and `reset` (default false; `review-push` only)
@@ -398,10 +402,10 @@ trunkr is an open-source (Apache-2.0), advisory-only AI code reviewer. It treats
   - `resolve-threads` (default false)
   - `triage-state` (default false, PR only). When enabled with an App, the minted token requests `permission-issues: read` to [verify tracked issues](https://docs.github.com/en/rest/issues/issues#get-an-issue). The job permissions stay unchanged. With only `GITHUB_TOKEN`, private issues may be unverifiable and the finding stays open. With the input off, no additional permissions are requested and state and comments retain their original bytes.
   - `timeout-minutes` (default 60)
-  - `app-client-id`, `ts-client-id` and `ts-audience`, all optional
-- Secrets: `model-key` (required) and `app-private-key` (optional).
+  - `app-client-id`, `app-slug` (paired with the client ID for refresh), `ts-client-id` and `ts-audience`, all optional
+- Secrets: `model-key` (required for reviews only) and `app-private-key` (required when using an App).
 - Dhruv's repos:
-  - Variables: `TRUNKR_MODEL_URL` (the Mini's tailnet HTTPS name on port 8445, `/v1`), `TRUNKR_MODEL`, `TRUNKR_RUNS_ON=boat-small`, `TRUNKR_ENABLED`, `TRUNKR_APP_CLIENT_ID`, `TRUNKR_PUSH_ENROLLED` (set only by `trunkr enroll`), and a Tailscale client ID and audience per workflow: `TRUNKR_TS_PR_CLIENT_ID`/`TRUNKR_TS_PR_AUDIENCE` and `TRUNKR_TS_PUSH_CLIENT_ID`/`TRUNKR_TS_PUSH_AUDIENCE`.
+  - Variables: `TRUNKR_MODEL_URL` (the Mini's tailnet HTTPS name on port 8445, `/v1`), `TRUNKR_MODEL`, `TRUNKR_RUNS_ON=boat-small`, `TRUNKR_ENABLED`, `TRUNKR_APP_CLIENT_ID`, `TRUNKR_APP_SLUG` (for refresh with an App, without the `[bot]` suffix), `TRUNKR_PUSH_ENROLLED` (set only by `trunkr enroll`), and a Tailscale client ID and audience per workflow: `TRUNKR_TS_PR_CLIENT_ID`/`TRUNKR_TS_PR_AUDIENCE` and `TRUNKR_TS_PUSH_CLIENT_ID`/`TRUNKR_TS_PUSH_AUDIENCE`.
   - Secrets: `TRUNKR_MODEL_KEY` (a per-repo CLIProxyAPI client-profile key, not limited by provider; see M2 setup step 4) and `TRUNKR_APP_PRIVATE_KEY`.
 
 ### M2 setup and prerequisites (split between Dhruv and the agent)
