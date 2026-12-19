@@ -1,3 +1,4 @@
+import { retryGitHub } from "./forge.ts";
 import { reviewLayout } from "./pr-output.ts";
 import { isGitHubSha } from "./pull-request.ts";
 import { redact } from "./redact.ts";
@@ -14,20 +15,24 @@ type Run = {
   head_repository: { full_name: string } | null;
   path: string;
   conclusion: string;
-  pull_requests?: { number: number }[];
+  pull_requests?: { number: number; base?: { ref: string } }[];
 };
 type Event = { action: string; repository: { full_name: string }; workflow_run?: Run };
 
-async function matchPull(run: Run, forge: ReturnType<typeof verdictForge>) {
-  const head = run.head_sha;
-  const numbers = run.pull_requests?.length ? run.pull_requests.map(pr => pr.number) : await forge.associated(head);
-  const matches = [];
-  for (const number of numbers) {
-    if (!Number.isSafeInteger(number) || number < 1) throw new Error("invalid PR number");
-    const pull = await forge.live(number);
-    if (pull?.headRefOid === head) matches.push({ number, base: pull.baseRefOid });
-  }
-  return matches.length === 1 ? matches[0] : null;
+// A check applies to every PR at this commit, even when the event names just one.
+async function matchPull(run: Run, forge: ReturnType<typeof verdictForge>, pin?: string) {
+  const numbers = await forge.associated(run.head_sha);
+  const number = numbers[0];
+  if (numbers.length !== 1 || number === undefined) return null;
+  if (!Number.isSafeInteger(number) || number < 1) throw new Error("invalid PR number");
+  const listed = run.pull_requests;
+  if (listed?.length && (listed.length !== 1 || listed[0]?.number !== number)) return null;
+  const branch = await forge.defaultBranch();
+  const original = listed?.[0]?.base;
+  if ((pin && pin !== branch) || (original && original.ref !== branch)) return null;
+  const pull = await forge.live(number);
+  if (pull?.headRefOid !== run.head_sha || pull.baseRefName !== branch) return null;
+  return { number, branch };
 }
 
 function judge(jobs: Job[]) {
@@ -57,17 +62,34 @@ export async function runVerdict(checkout: string, env: Record<string, string | 
   if (!isGitHubSha(head) || !appToken) throw new Error("missing check target or credentials");
   const signal = AbortSignal.timeout(120_000);
   const forge = verdictForge({ repo, apiUrl, gitUrl, appSlug, token, appToken, checkName: env.TRUNKR_CHECK_NAME || "trunkr verify" }, signal);
+  if (!token || !appSlug || appSlug === "github-actions") throw new Error("missing verification credentials or App identity");
+  if (![run.id, run.run_attempt].every(id => Number.isSafeInteger(id) && id > 0)) throw new Error("invalid workflow run");
+  const match = await matchPull(run, forge, env.TRUNKR_VERIFY_BASE_BRANCH);
+  if (!match) return "Skipped: no unique open PR at this head targeting the default branch";
+
   let checkId: number | undefined;
   try {
-    if (!token || !appSlug || appSlug === "github-actions") throw new Error("missing verification credentials or App identity");
-    if (![run.id, run.run_attempt].every(id => Number.isSafeInteger(id) && id > 0)) throw new Error("invalid workflow run");
-    const match = await matchPull(run, forge);
-    if (!match) return "Skipped: no unique open PR at this head";
-    const { number, base } = match;
+    const { number, branch } = match;
     const patterns = (env.TRUNKR_SETUP_PATHS || "").split(/\r?\n/).map(line => line.trim()).filter(Boolean);
-    const { mergeBase, patchId, setup } = await verdictPatch(checkout, forge.remote, base, head, patterns, signal);
     const jobs = await forge.jobs(run.id, run.run_attempt);
     const evidence = await readEvidence(await forge.artifacts(run.id), run.id, head, forge.download);
+    const pr = forge.pr(number);
+    const comments = await retryGitHub(() => pr.summaries(signal), signal);
+    const bot = await retryGitHub(() => pr.identity(signal), signal);
+
+    // The PR's base.sha can lag the branch. Recompute all base-dependent facts together.
+    let base = await forge.tip(branch);
+    let patch;
+    for (let retries = 0; ; retries++) {
+      patch = await verdictPatch(checkout, forge.remote, base, head, patterns, signal);
+      const current = await matchPull(run, forge, branch);
+      if (current?.number !== number) return "Skipped: PR or default branch changed";
+      const tip = await forge.tip(branch);
+      if (tip === base) break;
+      if (retries === 3) return "Skipped: base kept moving during verification";
+      base = tip;
+    }
+    const { mergeBase, patchId, setup } = patch;
     const reasons: string[] = [];
     if (setup.length) reasons.push("setup differs from base");
     const { failure, passed } = judge(jobs);
@@ -83,11 +105,7 @@ export async function runVerdict(checkout: string, env: Record<string, string | 
     } as const;
     const url = `${gitUrl}/${repo}/actions/runs/${run.id}/attempts/${run.run_attempt}`;
     const { body, summary } = renderVerdict(record, url, setup, evidence?.data, note);
-    const pr = forge.pr(number);
-    const duplicate = alreadyPosted(await pr.summaries(signal), await pr.identity(signal), record);
-    const current = await forge.live(number);
-    if (current?.headRefOid !== head) return "Skipped: PR head moved or closed";
-    if (current.baseRefOid !== base) throw new Error("base moved during verification");
+    const duplicate = alreadyPosted(comments, bot, record);
     // Write the check first so its failure cannot leave a verdict comment.
     // If commenting fails, turn that same check red.
     checkId = await forge.check(head, verdict === "PASS", verdict, summary);

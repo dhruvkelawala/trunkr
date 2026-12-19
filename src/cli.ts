@@ -342,8 +342,10 @@ async function main(args: string[]): Promise<number> {
       const checkout = resolve(from, options.repo || process.env.GITHUB_WORKSPACE || ".");
       process.stdout.write(`${await runVerdict(checkout, process.env)}\n`);
       return 0;
-    } catch {
-      process.stderr.write("trunkr: could not verify\n");
+    } catch (error) {
+      const reason = redact(error instanceof Error ? error.message : String(error),
+        [process.env.GITHUB_TOKEN ?? "", process.env.TRUNKR_APP_TOKEN ?? ""]);
+      process.stderr.write(`trunkr: ${reason}\n`);
       return 1;
     }
   }

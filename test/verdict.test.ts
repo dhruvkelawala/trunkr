@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { verdictPatch } from "../src/verdict-patch.ts";
-import { makeRepo, repoAt, run, subprocessTimeout, tempDir, testEnv, trunkrHome } from "./support.ts";
+import { makeRepo, type Repo, repoAt, run, subprocessTimeout, tempDir, testEnv, trunkrHome } from "./support.ts";
 
 const cli = [process.execPath, "--no-env-file", "--config=/dev/null", "src/cli.ts", "verdict"];
 const repo = "example/demo";
@@ -9,7 +9,7 @@ const event = (head: string) => ({
   action: "completed", repository: { full_name: repo },
   workflow_run: {
     id: 42, run_attempt: 2, event: "pull_request", path: workflow, conclusion: "success",
-    head_repository: { full_name: repo }, head_sha: head, pull_requests: [{ number: 7 }],
+    head_repository: { full_name: repo }, head_sha: head, pull_requests: [{ number: 7, base: { ref: "main" } }],
   },
 });
 
@@ -36,32 +36,43 @@ test("verdict stays hidden and skips unrelated runs before needing any credentia
   expect(hidden.stderr).not.toContain("verdict");
 }, subprocessTimeout);
 
-async function change(extra?: string, baseOnly?: string) {
-  const checkout = await makeRepo({ app: "old\n", [workflow]: "verify\n" });
+async function splitHistory(files: Record<string, string>, edit: (origin: Repo) => Promise<void>, baseOnly = "unrelated") {
+  const checkout = await makeRepo(files);
   const origin = repoAt(checkout.dir + "/../origin");
   const mergeBase = (await checkout.git("rev-parse", "HEAD")).trim();
   await origin.git("checkout", "-qb", "pr");
-  await origin.write("app", "new\n");
-  if (extra) await origin.write(extra, "different");
+  await edit(origin);
   await origin.git("add", ".");
   await origin.git("commit", "-qm", "change");
   const head = (await origin.git("rev-parse", "HEAD")).trim();
   await origin.git("checkout", "-q", "main");
-  if (baseOnly) {
-    await origin.write(baseOnly, "new on main");
-    await origin.git("add", ".");
-    await origin.git("commit", "-qm", "advance base");
-  }
+  await origin.write(baseOnly, "new on main");
+  await origin.git("add", ".");
+  await origin.git("commit", "-qm", "advance base");
   const base = (await origin.git("rev-parse", "HEAD")).trim();
   return { checkout, origin, head, base, mergeBase };
 }
 
-test("ship-verdict:v1 golden pins the merge-base diff without index lines, including the final newline", async () => {
-  const { checkout, origin, head, base, mergeBase } = await change(undefined, "unrelated");
+test("rx ship-verdict:v1 compatibility includes UTF-8 replacement decoding", async () => {
+  const lines = Array.from({ length: 18 }, (_, i) => (i + 1) + "\n");
+  const { checkout, origin, head, base, mergeBase } = await splitHistory({
+    lines: lines.join(""), before: "move me\n",
+  }, async pr => {
+    lines[4] = "change 5\n";
+    lines[13] = "change 14\n";
+    await pr.write("lines", lines.join(""));
+    await pr.git("mv", "before", "after");
+    await pr.write("image.bin", Uint8Array.of(0, 1, 2, 255));
+    await pr.write("café.txt", "coffee\n");
+    await pr.write("latin1", Uint8Array.of(99, 97, 102, 233, 10));
+  });
+  // Local defaults would join the two hunks, suppress the rename and leave the path unquoted.
+  await checkout.git("config", "diff.interHunkContext", "3");
+  await checkout.git("config", "diff.renames", "false");
+  await checkout.git("config", "core.quotePath", "false");
   const patch = await verdictPatch(checkout.dir, { url: origin.dir, env: {} }, base, head, [], new AbortController().signal);
-  // SHA-256 of "diff --git a/app b/app\n--- a/app\n+++ b/app\n@@ -1 +1 @@\n-old\n+new\n".
   expect(patch).toEqual({
-    mergeBase, patchId: "d89ef7279057df4cbd473767fe9de02ae9824822be9af92e62db282bcd66d2cf", setup: [],
+    mergeBase, patchId: "49111765d77411b7715ce4683a5433b251ac7df65e77d84487f4a0f26f311977", setup: [],
   });
   expect((await checkout.git("rev-parse", "HEAD")).trim()).toBe(mergeBase);
 }, subprocessTimeout);
@@ -82,24 +93,42 @@ type Options = {
   extraFile?: string;
   entry?: string;
   moveOn?: number;
+  baseRef?: string;
+  payloadBase?: string;
+  pin?: string;
+  defaultBranch?: string;
+  retarget?: boolean;
+  changeDefault?: boolean;
+  associated?: number[];
+  secondPullLate?: boolean;
+  movements?: number;
+  transient?: string;
+  damage?: "parent" | "inflate" | "crc" | "encrypted" | "localEncrypted" | "truncated";
   fallback?: boolean;
   replay?: (posted: string) => { author: typeof bot; body: string }[];
   error?: string;
 };
 
 async function verify(options: Options = {}) {
-  const { checkout, origin, head, base, mergeBase } = await change(options.extra, options.baseOnly);
+  const { checkout, origin, head, base, mergeBase } = await splitHistory({
+    app: "old\n", [workflow]: "verify\n",
+  }, async pr => {
+    await pr.write("app", "new\n");
+    if (options.extra) await pr.write(options.extra, "different");
+  }, options.baseOnly);
   const payload = event(head);
+  const branch = options.defaultBranch ?? "main";
+  payload.workflow_run.pull_requests[0]!.base.ref = options.payloadBase ?? branch;
   if (options.fallback) payload.workflow_run.pull_requests = [];
   if (options.job === "failure") payload.workflow_run.conclusion = "failure";
   await checkout.write("event.json", JSON.stringify(payload));
   const site = "https://example.invalid";
   await checkout.git("config", `url.${origin.dir}.insteadOf`, `${site}/${repo}.git`);
-  const entry = options.entry ?? "evidence.json";
+  const entry = options.damage === "parent" ? "xxxevidence.json" : options.entry ?? "evidence.json";
   await origin.write(entry, JSON.stringify({
     head, base, command: "bun test", exitCode: 0, startedAt: "2026-01-01T00:00:00Z",
     finishedAt: "2026-01-01T00:00:01Z", logTail: "all green", ...options.evidence,
-  }));
+  }) + (options.damage === "inflate" ? " ".repeat(256 * 1024) : ""));
   const entries = [entry];
   if (options.extraFile) {
     entries.push(options.extraFile);
@@ -107,7 +136,35 @@ async function verify(options: Options = {}) {
   }
   await origin.git("add", ...entries);
   await origin.git("archive", "--format=zip", "-o", "log.zip", (await origin.git("write-tree")).trim(), ...entries);
-  const zip = await Bun.file(origin.dir + "/log.zip").bytes();
+  let zip = await Bun.file(origin.dir + "/log.zip").bytes();
+  // Corrupt the entry before computing the artifact size and digest, so validation reaches the ZIP reader.
+  if (options.damage) {
+    const view = new DataView(zip.buffer, zip.byteOffset, zip.length);
+    const central = view.getUint32(zip.length - 6, true);
+    expect(view.getUint32(central, true)).toBe(0x02014b50);
+    switch (options.damage) {
+      case "parent":
+        for (const at of [30, central + 46]) zip.set(new TextEncoder().encode("../evidence.json"), at);
+        break;
+      case "inflate":
+        expect(view.getUint16(central + 10, true)).toBe(8);
+        expect(view.getUint32(central + 24, true)).toBeGreaterThan(256 * 1024);
+        view.setUint32(central + 24, 123, true);
+        view.setUint32(22, 123, true);
+        break;
+      case "crc":
+        view.setUint32(central + 16, view.getUint32(central + 16, true) ^ 1, true);
+        break;
+      case "encrypted":
+        view.setUint16(central + 8, view.getUint16(central + 8, true) | 1, true);
+        break;
+      case "localEncrypted":
+        view.setUint16(6, view.getUint16(6, true) | 1, true);
+        break;
+      case "truncated":
+        zip = zip.subarray(0, central + 12);
+    }
+  }
   const digest = new Bun.CryptoHasher("sha256").update(zip).digest("hex");
   const artifact = {
     id: 33, name: "trunkr-verify-evidence", expired: false, size_in_bytes: zip.length, digest,
@@ -117,19 +174,45 @@ async function verify(options: Options = {}) {
   const comments: string[] = [];
   let history: { author: typeof bot; body: string }[] = [];
   let reads = 0;
+  let associations = 0;
+  let refReads = 0;
+  let defaults = 0;
+  let retried = false;
   const server = Bun.serve({
     hostname: "127.0.0.1", port: 0,
     async fetch(request) {
       const url = new URL(request.url);
       const path = url.pathname.replace(`/repos/${repo}`, "");
-      const token = path.startsWith("/actions/") ? "dummy-actions" : "dummy-app";
+      const token = path.startsWith("/actions/") || path.startsWith("/git/") || path === "" ? "dummy-actions" : "dummy-app";
       if (request.headers.get("authorization") !== "Bearer " + token) return new Response("", { status: 401 });
       if (path === options.error) return new Response("dummy-app", { status: 403 });
+      if (path === options.transient && !retried) {
+        retried = true;
+        return new Response("", { status: 503 });
+      }
+      if (path === "") return Response.json({ default_branch: ++defaults > 1 && options.changeDefault ? "next" : branch });
+      if (decodeURIComponent(path) === "/git/ref/heads/" + branch) {
+        const remaining = Math.max(0, (options.movements ?? 0) - refReads++);
+        return Response.json({ ref: "refs/heads/" + branch, object: { type: "commit", sha: remaining % 2 ? mergeBase : base } });
+      }
+      const pull = {
+        number: 7, state: "open", head: { sha: head, repo: payload.repository },
+        base: { ref: options.baseRef ?? branch, sha: mergeBase, repo: payload.repository },
+      };
       if (path === "/pulls/7") {
         const sha = ++reads === options.moveOn ? "b".repeat(40) : head;
-        return Response.json({ state: "open", head: { sha, repo: payload.repository }, base: { ref: "main", sha: base, repo: payload.repository } });
+        const ref = options.retarget && reads > 1 ? "other" : pull.base.ref;
+        return Response.json({ ...pull, head: { ...pull.head, sha }, base: { ...pull.base, ref } });
       }
-      if (path === `/commits/${head}/pulls`) return Response.json([{ number: 7, state: "open", head: { sha: head } }]);
+      if (path === `/commits/${head}/pulls`) {
+        const numbers = ++associations > 1 && options.secondPullLate ? [7, 8] : options.associated ?? [7];
+        return Response.json([
+          ...numbers.map(number => ({ ...pull, number })),
+          { ...pull, number: 9, state: "closed" },
+          { ...pull, number: 10, head: { sha: head, repo: { full_name: "fork/demo" } } },
+          { ...pull, number: 11, head: { ...pull.head, sha: "c".repeat(40) } },
+        ]);
+      }
       if (path === "/actions/runs/42/attempts/2/jobs") {
         const jobs = [{ conclusion: options.job ?? "success", steps: options.steps ?? [step] }];
         if (options.secondJob) return Response.json({ total_count: 2, jobs: url.search.includes("page=2") ? [{ conclusion: "success", steps: [step] }] : jobs });
@@ -168,6 +251,7 @@ async function verify(options: Options = {}) {
         GITHUB_EVENT_NAME: "workflow_run", GITHUB_EVENT_PATH: checkout.dir + "/event.json",
         GITHUB_TOKEN: "dummy-actions", TRUNKR_APP_TOKEN: "dummy-app", TRUNKR_APP_SLUG: "trunkr-review",
         GITHUB_API_URL: `http://127.0.0.1:${server.port}`, GITHUB_SERVER_URL: site,
+        ...(options.pin && { TRUNKR_VERIFY_BASE_BRANCH: options.pin }),
         TRUNKR_SETUP_PATHS: "package.json\nscripts/verify/**",
       },
     });
@@ -177,7 +261,7 @@ async function verify(options: Options = {}) {
       checks.length = 0;
     }
     const result = await invoke();
-    return { ...result, checks, comments, head, base, mergeBase, digest };
+    return { ...result, checks, comments, head, base, mergeBase, digest, refReads };
   } finally {
     server.stop(true);
   }
@@ -187,6 +271,7 @@ test("PASS publishes the ship marker and matching App check for the run attempt,
   const result = await verify({ fallback: true, extraFile: "logs/test.log" });
   expect(result.code).toBe(0);
   expect(result.comments.length).toBe(1);
+  expect(result.base).not.toBe(result.mergeBase);
   const body = result.comments[0]!;
   const [marker, ...lines] = body.split("\n");
   expect(marker).toMatch(/^<!-- ship-verdict:v1 {.*} -->$/);
@@ -254,15 +339,69 @@ test("only the newest App verdict suppresses a duplicate comment, never the chec
   expect(changed.comments.length).toBe(1);
 }, subprocessTimeout);
 
+async function skipped(options: Options) {
+  const result = await verify(options);
+  expect(result.code).toBe(0);
+  expect(result.stdout).toContain("Skipped");
+  expect(result.comments).toEqual([]);
+  expect(result.checks).toEqual([]);
+  return result;
+}
+
 test("a stale head at discovery or just before publication leaves no check or comment", async () => {
-  for (const moveOn of [1, 2]) {
-    const result = await verify({ moveOn });
-    expect(result.code).toBe(0);
-    expect(result.stdout).toContain("Skipped");
-    expect(result.comments).toEqual([]);
-    expect(result.checks).toEqual([]);
-  }
+  for (const moveOn of [1, 2]) await skipped({ moveOn });
 }, subprocessTimeout);
+
+test("only the default branch qualifies, including at publication, and a pin can only narrow eligibility", async () => {
+  await skipped({ baseRef: "other", payloadBase: "other" });
+  await skipped({ baseRef: "other", fallback: true });
+  await skipped({ payloadBase: "other" });
+  await skipped({ baseRef: "other", pin: "other" });
+  await skipped({ pin: "other" });
+  await skipped({ retarget: true });
+  await skipped({ changeDefault: true });
+  const result = await verify({ defaultBranch: "release/stable", pin: "release/stable" });
+  expect(result.checks[0]?.conclusion).toBe("success");
+}, subprocessTimeout);
+
+test("the payload cannot override missing, ambiguous or different live same-repo PRs", async () => {
+  for (const associated of [[], [7, 8], [8]]) await skipped({ associated });
+  await skipped({ secondPullLate: true });
+}, subprocessTimeout);
+
+test("a moving branch gets at most three recomputations with the new tip, then skips without posting", async () => {
+  for (const movements of [1, 3]) {
+    const result = await verify({ movements, baseOnly: workflow });
+    expect(result.code).toBe(0);
+    expect(result.refReads).toBe(movements + 2);
+    expect(result.checks.map(check => check.conclusion)).toEqual(["failure"]);
+    expect(result.comments[0]).toContain("setup differs from base");
+    expect(result.comments[0]).toContain('"base":"' + result.base + '"');
+  }
+  const result = await skipped({ movements: 4 });
+  expect(result.refReads).toBe(5);
+  expect(result.stdout).toContain("base");
+}, subprocessTimeout);
+
+test("before a match GitHub errors exit with a redacted reason and no check", async () => {
+  const result = await verify({ error: "/pulls/7" });
+  expect(result.code).toBe(1);
+  expect(result.stderr).toContain("403");
+  expect(JSON.stringify(result)).not.toContain("dummy-");
+  expect(result.comments).toEqual([]);
+  expect(result.checks).toEqual([]);
+}, subprocessTimeout);
+
+test("a transient GitHub read failure is retried", async () => {
+  const result = await verify({ transient: "/actions/runs/42/attempts/2/jobs" });
+  expect(result.checks.map(check => check.conclusion)).toEqual(["success"]);
+}, subprocessTimeout);
+
+for (const damage of ["parent", "inflate", "crc", "encrypted", "localEncrypted", "truncated"] as const) {
+  test("invalid ZIP fails without crashing: " + damage, async () => {
+    await failure({ damage }, "evidence missing/invalid");
+  }, subprocessTimeout);
+}
 
 test("a GitHub error posts only a failing check and exits nonzero without disclosing credentials", async () => {
   for (const error of ["/actions/runs/42/attempts/2/jobs", "/issues/7/comments"]) {

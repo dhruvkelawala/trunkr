@@ -44,7 +44,7 @@ function extract(zip: Uint8Array) {
       const stop = start + u32(at + 20);
       const kind = u16(at + 40) & 0xf000;
       if (data || size > jsonLimit || stop > u32(end + 16) || (kind && kind !== 0x8000) ||
-          (u16(at + 8) & 1) || u16(local + 8) !== method || (method !== 0 && method !== 8)) return null;
+          ((u16(at + 8) | u16(local + 6)) & 1) || u16(local + 8) !== method || (method !== 0 && method !== 8)) return null;
       const bytes = zip.subarray(start, stop);
       data = method === 0 ? bytes : inflateRawSync(bytes, { maxOutputLength: jsonLimit });
       if (data.length !== size || crc32(data) !== u32(at + 16)) return null;

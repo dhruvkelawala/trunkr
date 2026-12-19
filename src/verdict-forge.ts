@@ -1,9 +1,10 @@
-import { githubForge, GitHubRequestError } from "./forge.ts";
+import { githubForge, GitHubRequestError, retryGitHub } from "./forge.ts";
 import { githubPrForge } from "./pr-forge.ts";
 import { zipLimit, type Artifact } from "./verdict-evidence.ts";
 
 export type Job = { conclusion: string | null; steps?: { name: string; conclusion: string | null }[] };
-type Pull = { number: number; state: string; head: { sha: string } };
+type Branch = { repo: { full_name: string } | null };
+type Pull = { number: number; state: string; head: Branch & { sha: string }; base: Branch };
 type Context = {
   repo: string; apiUrl: string; gitUrl: string; appSlug: string;
   token: string; appToken: string; checkName: string;
@@ -33,9 +34,11 @@ export function verdictForge({ repo, apiUrl, gitUrl, appSlug, token, appToken, c
   const headers = (key: string) => ({ Authorization: `Bearer ${key}`, "User-Agent": "trunkr", "Accept": "application/vnd.github+json" });
   const reader = githubForge({ token: appToken, apiUrl });
   async function get<T>(path: string, key: string): Promise<T> {
-    const response = await fetch(root + path, { headers: headers(key), signal, redirect: "error" });
-    if (!response.ok) throw new GitHubRequestError(`GitHub GET ${path} failed (${response.status})`, response.status);
-    return await response.json() as T;
+    return retryGitHub(async () => {
+      const response = await fetch(root + path, { headers: headers(key), signal, redirect: "error" });
+      if (!response.ok) throw new GitHubRequestError(`GitHub GET ${path} failed (${response.status})`, response.status);
+      return await response.json() as T;
+    }, signal);
   }
   async function pages<T>(path: string, field: "jobs" | "artifacts"): Promise<T[]> {
     const items: T[] = [];
@@ -48,22 +51,36 @@ export function verdictForge({ repo, apiUrl, gitUrl, appSlug, token, appToken, c
   }
   return {
     remote: githubForge({ token, gitUrl }).gitRemote(repo),
+    async defaultBranch() {
+      const info = await get<{ default_branch: string }>("", token);
+      if (!info.default_branch) throw new Error("missing default branch");
+      return info.default_branch;
+    },
+    async tip(branch: string) {
+      const path = branch.split("/").map(encodeURIComponent).join("/");
+      const ref = await get<{ ref: string; object: { type: string; sha: string } }>(`/git/ref/heads/${path}`, token);
+      if (ref.ref !== "refs/heads/" + branch || ref.object.type !== "commit") throw new Error("invalid base ref");
+      return ref.object.sha;
+    },
     async associated(head: string) {
       const numbers: number[] = [];
       for (let page = 1; ; page++) {
         const pulls = await get<Pull[]>(`/commits/${head}/pulls?per_page=100&page=${page}`, appToken);
-        for (const pull of pulls) if (pull.state === "open" && pull.head.sha === head) numbers.push(pull.number);
+        for (const pull of pulls) {
+          if (pull.state === "open" && pull.head.sha === head &&
+              pull.head.repo?.full_name === repo && pull.base.repo?.full_name === repo) numbers.push(pull.number);
+        }
         if (pulls.length < 100) return numbers;
       }
     },
     async live(number: number) {
-      const pull = await reader.getLivePullRequest(repo, number, signal);
+      const pull = await retryGitHub(() => reader.getLivePullRequest(repo, number, signal), signal);
       return pull.state === "open" && pull.headRepo === repo && pull.baseRepo === repo ? pull : null;
     },
     pr: (number: number) => githubPrForge({ target: { number, repo }, token: appToken, apiUrl, appSlug }),
     jobs: (id: number, attempt: number) => pages<Job>(`/actions/runs/${id}/attempts/${attempt}/jobs`, "jobs"),
     artifacts: (id: number) => pages<Artifact>(`/actions/runs/${id}/artifacts`, "artifacts"),
-    async download(id: number) {
+    download: (id: number) => retryGitHub(async () => {
       const response = await fetch(`${root}/actions/artifacts/${id}/zip`, { headers: headers(token), signal, redirect: "manual" });
       if (response.status !== 302) return boundedZip(response);
       // The signed storage URL is a different origin. Never send it either token.
@@ -75,7 +92,7 @@ export function verdictForge({ repo, apiUrl, gitUrl, appSlug, token, appToken, c
         // Transport errors may include the signed URL.
         throw new Error("artifact download failed");
       }
-    },
+    }, signal),
     async check(head: string, success: boolean, title: string, summary: string, id?: number) {
       const response = await fetch(root + "/check-runs" + (id ? "/" + id : ""), {
         method: id ? "PATCH" : "POST", redirect: "error", signal: AbortSignal.timeout(30_000),

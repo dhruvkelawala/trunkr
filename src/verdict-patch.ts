@@ -16,6 +16,7 @@ export async function verdictPatch(cwd: string, remote: GitRemote, base: string,
   const read = (...args: string[]) => git([...config, ...args], { cwd, signal });
   const mergeBase = (await read("merge-base", base, head)).trim();
   if (!isGitHubSha(mergeBase)) throw new Error("invalid merge base");
+  // UTF-8 replacement decoding matches ship-verdict:v1 consumers, so distinct invalid bytes can share a patchId.
   const diff = await read("diff", "--no-relative", "--no-ext-diff", "--no-textconv", "--ignore-submodules=none",
     "--no-color", "--binary", "--full-index", "-U3", mergeBase, head);
   const patch = diff.split("\n").filter(line => !line.startsWith("index ")).join("\n");
