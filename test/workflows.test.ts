@@ -159,6 +159,42 @@ describe("reusable PR review", () => {
     expect(job.concurrency).toEqual({ group: "trunkr-pr-${{ github.repository }}-${{ github.event.pull_request.number }}", "cancel-in-progress": true });
   });
 
+  test("warns in the log and summary only for pull_request callers with an App key", async () => {
+    const { job } = await review();
+    const settings = job.steps?.find(({ id }) => id === "settings");
+    if (!settings?.run) throw new Error("review-pr.yml needs a settings step");
+    expect(settings.env?.APP_KEY_SET).toBe("${{ secrets.app-private-key != '' }}");
+    for (const [event, keySet, idSet, warn] of [
+      ["pull_request", "true", "true", true],
+      ["pull_request", "true", "false", true],
+      ["pull_request", "false", "true", false],
+      ["pull_request", "false", "false", false],
+      ["push", "true", "true", false],
+      ["workflow_dispatch", "true", "true", false],
+    ] as const) {
+      const cwd = await tempDir();
+      const summary = `${cwd}/summary`;
+      await Bun.write(summary, "");
+      const { stdout, code } = await run(["bash", "-e", "-c", settings.run], {
+        cwd,
+        allowFailure: keySet !== idSet,
+        env: {
+          ...testEnv, GITHUB_EVENT_NAME: event, GITHUB_STEP_SUMMARY: summary, GITHUB_ENV: `${cwd}/env`,
+          APP_KEY_SET: keySet, APP_ID_SET: idSet, RESOLVE_THREADS: "false", TS_ID_SET: "false", TS_AUDIENCE_SET: "false",
+        },
+      });
+      expect(code).toBe(keySet === idSet ? 0 : 1);
+      const message = (await Bun.file(summary).text()).trim();
+      if (warn) {
+        expect(message).toMatch(/Every writer.*App private key and model key.*#45/);
+        expect(stdout.split("\n")).toContain(`::warning::${message}`);
+      } else {
+        expect(message).toBe("");
+        expect(stdout).not.toContain("Every writer");
+      }
+    }
+  }, subprocessTimeout);
+
   test("checks out the full PR head with least privileges and passes the dry-run input to its same-tag action", async () => {
     const { workflow, job } = await review();
     const on = workflow.on as Record<string, { inputs: Record<string, unknown>; secrets: object }>;

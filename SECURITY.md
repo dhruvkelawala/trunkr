@@ -12,7 +12,9 @@ trunkr is advisory. It posts `COMMENT` reviews and neutral check runs, and its j
 
 ### Who is trusted
 
-Anyone who can push to a repository that runs trunkr is trusted, including coding agents that push on someone's behalf. GitHub runs the caller workflow from the pushed commit, and repository writers can read repository secrets, so trunkr does not claim to keep its credentials from writers.
+Anyone who can push to a repository that runs trunkr is trusted, including coding agents that push on someone's behalf. GitHub runs the caller workflow from the pushed commit on a push and from the PR's merge commit on `pull_request`. Every writer can change a workflow in a same-repo PR and read the repository secrets `TRUNKR_MODEL_KEY` and `TRUNKR_APP_PRIVATE_KEY` before the PR merges.
+
+The App private key lets its holder read code and post as the App across every repository where the App is installed, even though trunkr requests a token for just one repository. Only store these secrets where you trust every writer. Limit the App installation to selected repositories where you trust every writer, and never share its private key with another service. Switch to posting from the base branch when [#45](https://github.com/dhruvkelawala/trunkr/issues/45) ships.
 
 Local review treats the directory named by `--previous` as trusted findings state. Use a trunkr report directory you control. `trunkr answer` records answers there. The review and verify prompts omit the answers.
 

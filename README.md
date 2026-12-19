@@ -81,6 +81,10 @@ The Linux suite needs the pinned Codex and Pi packages from `ci/install-codex.sh
 
 ## Security
 
+**Every writer can read the review keys.** When a `pull_request` workflow calls `review-pr`, anyone who can push a branch to that repository can change a workflow in a same-repo PR and read the repository secrets `TRUNKR_MODEL_KEY` and `TRUNKR_APP_PRIVATE_KEY`.
+
+Only set these secrets where you trust every writer. Install the App on **selected repositories** only, all with trusted writers. Keep its private key exclusive to trunkr. Switch to posting from the base branch when [#45](https://github.com/dhruvkelawala/trunkr/issues/45) ships.
+
 See [SECURITY.md](SECURITY.md) for the trust model and how to report a vulnerability.
 
 ## Licence
