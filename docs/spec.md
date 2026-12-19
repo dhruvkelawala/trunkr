@@ -223,12 +223,13 @@ trunkr is an open-source (Apache-2.0), advisory-only AI code reviewer. It treats
   4. **Reconcile.** trunkr reads the mirror's checkpoint `K`. A candidate whose object is missing locally is fetched by SHA with the job's token, outside the sandbox. If it is still missing, it is dropped.
      - The candidates are `W`, `K` and, when `K` is not an ancestor of `T`, `merge-base(K, T)`. trunkr keeps those that are ancestors of `T`, and drops any older than the enrolment SHA when the enrolment SHA is itself an ancestor of `T`.
      - If the kept candidates are ordered by ancestry, the cursor `C` is the newest. If two are unrelated, `C` is their merge base.
-     - Examples: a `git pull` merge that puts `K` on a second parent keeps `K`. An amended tip that was force-pushed, with `W` surviving and `K` abandoned, gives `W`. A deep rewrite gives `merge-base(K, T)`, so rewritten commits may be reviewed twice but none are skipped.
+     - Examples: a `git pull` merge that puts `K` on a second parent keeps `K`. Amending `K` to `T` in `W–K` gives `W`, since `W` is the parent of both tips. In `W–B–K`, with checkpoints only at `W` and `K`, amending `K` gives `B = merge-base(K, T)`. The review through `K` already covered `B`, so trunkr reviews `B..T` and takes the findings from the mirror. A deep rewrite gives `merge-base(K, T)`, so rewritten commits may be reviewed twice but none are skipped.
      - If no candidate survives, or the repo is enrolled and no record or trusted mirror exists, trunkr enters "baseline lost": it writes a visible check run and an issue notice, reviews nothing, and waits for re-enrolment.
      - The findings for `C` come from `C`'s own record if it is still there, otherwise from the mirror. If neither holds them, the issue shows a "findings state lost" notice before anything else is rendered.
   5. **Nothing new.** If `C == T`, the run reviews nothing. It re-renders the issue from `C`'s findings and, if `C` came from recovery, writes a fresh checkpoint record on `C`.
-  6. **Plan and policy.** If `C`'s record carries an unfinished plan, the next chunks run inside `C..P_end` under policy `P`. Otherwise a new plan starts: `P_end = T`, and `P` is `C` (or `C`'s range policy if `C` is `skipped`). The plan is copied into every checkpoint until `P_end` is reached, so a crash or a completed half never resets the policy or loses the other half.
-  7. **Chunks.** Split points are chosen only from `git rev-list --first-parent --ancestry-path C..P_end`, so every chunk end descends from the cursor. A merge with no such midpoint is one unit.
+  6. **Plan and policy.** If `C`'s record carries an unfinished plan and `P_end` is still an ancestor of `T`, the next chunks run inside `C..P_end` under policy `P`. Otherwise, including when a force-push keeps `C` but abandons `P_end`, a new plan starts: `P_end = T`, and `P` is `C` (or `C`'s range policy if `C` is `skipped`). The plan is copied into every checkpoint until `P_end` is reached, so a crash or a completed half never resets the policy or loses the other half.
+  7. **Chunks.** Split points are first-parent commits in `C..P_end` that descend from the cursor. Intersect `git rev-list --first-parent C..P_end` with `git rev-list --ancestry-path C..P_end`, since combining the flags can hide a merge when the cursor is behind its second parent. A merge with no such midpoint is one unit.
+     - After a rewrite, attempts whose heads are no longer ancestors of `T` count for neither halving nor strikes. Attempts still on the first-parent path from `C` to `T` keep counting.
      - The first chunk is `C..P_end`, unless `C`'s attempt records show failures: then it is the smallest failed range from `C`, halved. A `failed:deadline` halves on the next run, and a multi-unit range halves after two `failed:invalid-output` records.
      - Chunks run oldest first, one at a time, and each success writes a checkpoint that advances the cursor.
      - A chunk that would start with less than its full time budget is not started: its attempt record ends `deferred`, which counts for nothing, and the tip's check run and the issue show "pending `C..T`".
@@ -448,13 +449,14 @@ trunkr is an open-source (Apache-2.0), advisory-only AI code reviewer. It treats
     - runs cover the tip read at start even when queued events run out of order
     - a run with nothing new repairs the issue, and after recovery writes a fresh checkpoint
     - a `git pull` merge that puts the last tip on a second parent doesn't move the cursor back
-    - a force-push where the checkpoint is an ancestor, an amended tip where `W` survives and `K` is abandoned (cursor `W`), a deep rewrite that needs the merge base, a candidate object missing from the clone, and "baseline lost"
+    - a force-push where the checkpoint is an ancestor, amending `K` in `W–K` (cursor `W`) and in `W–B–K` (cursor `B`), a deep rewrite that needs the merge base, a candidate object missing from the clone, and "baseline lost"
     - an expired check run is recovered from the full mirror, findings included
     - a trunkr issue edited by a person gives "baseline lost", never "not enrolled"
     - a never-edited trunkr issue (`editor` null) is trusted
     - a check run from another app is ignored
     - a deadline failure halves the range on the next run, even after the tip moves by more than 200 commits
     - after the first half completes and the run crashes, the next run finishes the second half under the original policy commit
+    - rewriting the unfinished tail starts a fresh plan, ignores failures on the abandoned tail and skips no replacement commit
     - after a `git pull` merge, no chunk ends at a commit that doesn't descend from the cursor, and the merge is one unit
     - a checkpoint whose mirror update failed is still found after 300 more commits land
     - a chunk that would start late is `deferred` and counts for nothing

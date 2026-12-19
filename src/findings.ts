@@ -209,7 +209,7 @@ export function renderState(state: FindingsState): string {
 
 const isSha = (value: unknown): value is string => typeof value === "string" && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(value);
 
-function isStateFinding(value: unknown): value is Omit<StateFinding, "tier"> & Pick<Finding, "tier"> {
+export function isStateFinding(value: unknown): value is Omit<StateFinding, "tier"> & Pick<Finding, "tier"> {
   if (!isFinding(value)) return false;
   const { key, status, fixed_in, answer } = value as Partial<StateFinding>;
   if (typeof key !== "string" || !/^[0-9a-f]{12}$/.test(key)) return false;
