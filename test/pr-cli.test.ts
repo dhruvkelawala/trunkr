@@ -119,7 +119,7 @@ test("the CLI writes the dry-run output to GITHUB_STEP_SUMMARY and sends only Gi
       expect(failed.stderr).toContain(reason);
       const failedSummary = await Bun.file(summaryFile).text();
       expect(failedSummary).toContain("**Failed:**");
-      expect(failedSummary).toContain(head);
+      expect(failedSummary).toContain(head.slice(0, 7));
     }
     expect(writes).toEqual([]);
   } finally {
@@ -152,5 +152,5 @@ test("the CLI refuses fork, bot, draft and disabled events before opening a chec
     expect(code).toBe(0);
     expect(stderr).toContain(entry.reason);
   }
-  expect((await Bun.file(summaryFile).text()).split("\n").filter((line) => line.startsWith("**Stopped:**")).length).toBe(cases.length);
+  expect((await Bun.file(summaryFile).text()).split("\n").filter((line) => line.startsWith("> **Stopped:**")).length).toBe(cases.length);
 }, subprocessTimeout);

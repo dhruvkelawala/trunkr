@@ -1,65 +1,263 @@
 import type { Change } from "./change.ts";
-import { actOn, renderState, score, type FindingsState, type StateFinding } from "./findings.ts";
-import { format, location, quotePath, type Outcome } from "./format.ts";
+import { actOn, renderState, score, type FindingsState, type KeyedFinding, type StateFinding } from "./findings.ts";
+import { location, quotePath, type Outcome } from "./format.ts";
 import { git } from "./git.ts";
 import { markers } from "./markers.ts";
 import type { InlineComment } from "./pr-forge.ts";
+import type { PrTarget } from "./pull-request.ts";
 import type { Finding } from "./report.ts";
 import { isSetupPath } from "./rules.ts";
 
 export const summaryMarker = `<!-- ${markers.summary} -->`;
 const commentLimit = 65_536;
-const safeMarkdown = (text: string) => text.replaceAll("<", "&lt;").replaceAll("@", "&#64;");
+const short = (sha: string) => `\`${sha.slice(0, 7)}\``;
+const capitalize = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
+const blocks = (...parts: string[]) => parts.filter(Boolean).join("\n\n");
+const fold = (label: string, body: string, open = false) =>
+  `<details${open ? " open" : ""}><summary>${label}</summary>\n\n${body}\n\n</details>`;
 
-export function prSummary(outcome: Outcome, head: string, base: string, state: FindingsState | null, change: Change | null, notice = ""): string {
+// Keep untrusted text on one line. Encode Markdown punctuation in prose and table cells,
+// but allow the renderer's own Markdown and HTML through unchanged.
+// GitHub expands &#64; before it links mentions. Separate the name even after decoding.
+const literal = (text: string) => text.replace(/[\r\n]+/g, " ").replaceAll("@", "@\u200b");
+const prose = (text: string) => literal(text).replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;")
+  .replace(/[@\\`|*_~[\]]/g, (char) => `&#${char.charCodeAt(0)};`);
+const pathCode = (path: string) => /[`|<>@]/.test(path) ? `<code>${prose(quotePath(path))}</code>` : `\`${quotePath(path)}\``;
+
+const icons = { critical: "🔴", high: "🟠", medium: "🟡", low: "⚪", note: "💬" };
+function mark(finding: KeyedFinding, html = false) {
+  const kind = finding.tier === "note" ? "note" : finding.severity;
+  const label = capitalize(kind);
+  return `${icons[kind]} ${html ? `<b>${label}</b>` : `**${label}**`}`;
+}
+
+function explanation(finding: Finding, tip = false) {
+  const fix = finding.suggestion ? `**Suggested fix.** ${prose(finding.suggestion)}` : "";
+  return blocks(
+    `**When.** ${prose(finding.input)}`,
+    `**What happens.** ${prose(finding.operation)}`,
+    `**Why it matters.** ${prose(finding.consequence)}`,
+    tip && fix ? `> [!TIP]\n> ${fix}` : fix,
+  );
+}
+
+function promptForAgent(findings: Finding[], head: string, all = false) {
+  if (!findings.length) return "";
+  const sentence = (value: string) => value.trim().replace(/([^.!?])$/, "$1.");
+  const entries = findings.map((finding, index) => {
+    const sentences = [finding.input, finding.operation, finding.consequence, finding.suggestion ?? ""].filter(Boolean).map(sentence);
+    // Fences preserve code literally. Keep marker and structural tag lookalikes out of
+    // the raw comment without turning comparison operators into HTML entities.
+    return literal(`${index + 1}. ${location(finding)} — ${sentences.join(" ")}`)
+      .replace(/<(?=!--|\/?(?:script|details|summary|sub|b|i|code)(?: open)?>)/g, "<\u200b").replaceAll("-->", "--\u200b>");
+  });
+  const prompt = blocks(`Verify each finding against the current code at ${head.slice(0, 7)} and fix only those that still hold.`, ...entries);
+  const fence = "`".repeat((prompt.match(/`{3,}/g) ?? []).reduce((size, run) => Math.max(size, run.length + 1), 3));
+  return fold(`<b>Prompt for AI agents</b>${all ? " · all open findings" : ""}`, `${fence}text\n${prompt}\n${fence}`);
+}
+
+export function inlineBody(finding: StateFinding, head: string, base: string, original?: FindingsState | null): string {
+  const fixed = finding.status === "fixed";
+  const prior = fixed && original?.findings.find(({ key }) => key === finding.key);
+  const shown = prior || finding;
+  const reviewed = prior ? original!.head : head;
+  const marker = `<!-- ${markers.finding} ${finding.key} -->\n${renderState({ version: 1, head, base, findings: [finding] })}\n`;
+  const title = prose(shown.title);
+  const banner = `✅ **Fixed in ${short(finding.fixed_in ?? head)}** · was ${capitalize(shown.severity)}: `;
+  const render = (prompt: string) => {
+    const body = blocks(
+      `${mark(shown)} · ${capitalize(shown.category)} · <sub>certainty ${shown.confidence}</sub>`,
+      `### ${title}`, explanation(shown, !fixed), prompt, `<sub>trunkr · reviewed at ${short(reviewed)}</sub>`,
+    );
+    return marker + (fixed ? blocks(banner + title, fold("Original finding", body)) : body);
+  };
+  const full = render(promptForAgent([shown], reviewed));
+  // New comments that do not fit stay in the summary. An existing thread still needs its banner.
+  if (full.length <= commentLimit || (!fixed && original === undefined)) return full;
+  const withoutPrompt = render("");
+  if (withoutPrompt.length <= commentLimit) return withoutPrompt;
+  const compact = marker + (fixed ? banner : mark(shown) + " · ") + "Finding details exceed GitHub's limit.";
+  if (compact.length > commentLimit) throw new Error("finding state exceeds GitHub's comment limit");
+  return compact;
+}
+
+type SummaryContext = {
+  target: PrTarget;
+  base: string;
+  change: Change | null;
+  previous: FindingsState | null;
+  inlineKeys: ReadonlySet<string>;
+  placementRejected?: boolean;
+};
+
+function reviewCoverage(outcome: Outcome, change: Change | null) {
   const count = outcome.selection?.selected.length;
-  const coverage = outcome.coverage && count !== undefined ? {
+  return outcome.coverage && count !== undefined ? {
     ...outcome.coverage,
     all_changed_files: change?.paths.length ?? outcome.coverage.all_changed_files,
     selected_files: count,
     reviewed_files: Math.max(0, Math.min(count, outcome.coverage.reviewed_files)),
     status: count === 0 ? "nothing-selected" as const : outcome.coverage.reviewed_files < count ? "incomplete" as const : outcome.coverage.status,
   } : outcome.coverage;
-  const formatted = format({ ...outcome, head, base, state: null, coverage, score: outcome.score && coverage ? score(outcome.findings, coverage) : null });
-  const changedSetup = change?.paths.flatMap(({ path, from }) => [path, ...(from ? [from] : [])]).filter(isSetupPath) ?? [];
-  const setup = changedSetup.length ? ["**Review setup changed**", "", ...[...new Set(changedSetup)].map((path) => `- \`${quotePath(path)}\``), ""].join("\n") : "";
-  const stamp = `\nHead \`${head}\` · base \`${base}\`\n\n`;
-  const mark = `${summaryMarker}\n`;
-  const prompts = outcome.findings.filter(actOn).map((finding) => promptForAgent(finding, head, finding.title));
-  const details = safeMarkdown(`${notice}${setup}${formatted.summary.slice(mark.length)}`) + (prompts.length ? `\n${prompts.join("\n\n")}\n` : "");
-  const size = commentLimit - mark.length - stamp.length;
-  let hidden = state ? `${renderState(state)}\n` : "";
-  if (hidden.length > size - 1000 && state) {
-    hidden = `${renderState({ ...state, findings: state.findings.filter(({ status }) => status === "open") })}\n`;
+}
+
+export function interruptedReview(status: "failed" | "stopped", reason: string) {
+  return `## trunkr review\n\n> [!CAUTION]\n> **${capitalize(status)}:** ${prose(reason)}`;
+}
+
+function headline(outcome: Outcome, coverage: Outcome["coverage"]) {
+  if (outcome.status !== "complete") return interruptedReview(outcome.status, outcome.reason ?? "unknown reason");
+  const result = coverage ? score(outcome.findings, coverage) : outcome.score;
+  const heading = `## trunkr review${result ? ` · Confidence ${result.score}/5` : ""}`;
+  const worst = outcome.findings[0]; // advance orders fixes before notes, worst first.
+  const scope = result?.scope ?? "";
+  if (!worst) {
+    const limit = coverage?.status === "nothing-selected" ? " No reviewable files selected." : "";
+    return `${heading}\n\n> [!TIP]\n> No open findings.${limit} ${scope}`.trimEnd();
   }
-  if (hidden.length > size - 1000) throw new Error("open findings exceed GitHub's summary comment limit");
-  const available = size - hidden.length;
-  const trimmed = details.length > available ? `${details.slice(0, available - 48)}\n\nSome review details exceed GitHub's limit.\n` : details;
-  return mark + hidden + stamp + trimmed;
+  const note = worst.tier === "note";
+  const alert = actOn(worst) ? "CAUTION" : !note && worst.severity === "medium" ? "WARNING" : "NOTE";
+  const count = outcome.findings.filter((item) => note || (item.tier === "fix" && item.severity === worst.severity)).length;
+  const what = note ? "note" : `${worst.severity} finding`;
+  return `${heading}\n\n> [!${alert}]\n> **${count} ${what}${count === 1 ? "" : "s"} to ${alert === "NOTE" ? "consider" : "act on"}.** ${scope}`;
 }
 
-export function inlineBody(finding: StateFinding, head: string, base: string): string {
-  const current = finding.status === "fixed" ? `**Fixed in \`${finding.fixed_in}\`**\n\n` : "";
-  const details = safeMarkdown([
-    `**${finding.severity}: ${finding.title}**`, "",
-    `${finding.category} · confidence ${finding.confidence}`, "",
-    `- Input: ${finding.input}`, `- Operation: ${finding.operation}`, `- Consequence: ${finding.consequence}`,
-    ...(finding.suggestion ? [`- Suggestion: ${finding.suggestion}`] : []),
-  ].join("\n"));
-  return [
-    `<!-- ${markers.finding} ${finding.key} -->`,
-    renderState({ version: 1, head, base, findings: [finding] }),
-    `${current}Reviewed at \`${head}\``, "", details, "",
-    promptForAgent(finding, head),
-  ].join("\n");
+function where(finding: Finding, repo: string, head: string) {
+  const { path, start_line: start, end_line: end } = finding;
+  const label = path.split("/").slice(-2).join("/") + (start ? `:${start}` : "");
+  const encoded = path.split("/").map((part) => encodeURIComponent(part.toWellFormed()).replaceAll("(", "%28").replaceAll(")", "%29")).join("/");
+  const lines = start ? `#L${start}${end && end > start ? `-L${end}` : ""}` : "";
+  return `[${pathCode(label)}](${repo}/blob/${head}/${encoded}${lines})`;
 }
 
-function promptForAgent(finding: Finding, head: string, title?: string): string {
-  return [
-    `<details><summary>Prompt for AI agents${title ? ` · ${safeMarkdown(title)}` : ""}</summary>`, "",
-    safeMarkdown(`Check ${location(finding)} at ${head}. ${finding.input} ${finding.operation}. ${finding.consequence}${finding.suggestion ? ` ${finding.suggestion}` : ""}`),
-    "", "</details>",
-  ].join("\n");
+function findingSections(outcome: Outcome, context: SummaryContext, repo: string) {
+  const { previous, target, inlineKeys } = context;
+  const known = new Set(previous?.findings.map(({ key }) => key));
+  const table = (items: KeyedFinding[]) => items.length ? [
+    "| | Finding | Where |", "| --- | --- | --- |",
+    ...items.map((item) => {
+      const fresh = outcome.since && !known.has(item.key) ? "**new** " : "";
+      return `| ${mark(item)} | ${fresh}${prose(item.title)} <sub>${item.category}</sub> | ${where(item, repo, target.head)} |`;
+    }),
+  ].join("\n") : "";
+  const main = outcome.findings.filter((item) => item.tier === "fix" && item.severity !== "low");
+  const other = outcome.findings.filter((item) => item.tier === "note" || item.severity === "low");
+  const tables = blocks(table(main), other.length ? fold(`💬 Notes and low findings (${other.length})`, table(other)) : "");
+  const outsideDetails: string[] = [];
+  const details: string[] = [];
+  for (const item of outcome.findings) {
+    if (actOn(item) && inlineKeys.has(item.key)) continue;
+    const outside = actOn(item) ? " <i>(outside the diff)</i>" : "";
+    const group = outside ? outsideDetails : details;
+    group.push(fold(`${mark(item, true)} · ${prose(item.title)}${outside}`, explanation(item)));
+  }
+  const fixed = outcome.fixed.length ? fold(`✅ <b>Fixed since the last review</b> (${outcome.fixed.length})`,
+    outcome.fixed.map((item) => `- ${prose(item.title)} · ${where(item, repo, target.head)} · fixed in ${short(item.fixed_in ?? target.head)}`).join("\n"),
+    !outcome.findings.length) : "";
+  return { tables, outsideDetails: outsideDetails.join("\n\n"), details: details.join("\n\n"), fixed };
+}
+
+function files(outcome: Outcome, coverage: Outcome["coverage"]) {
+  if (outcome.status !== "complete" || !outcome.selection || !coverage) return "";
+  const { selected, leftOut } = outcome.selection;
+  const { reviewed_files: reviewed, selected_files: total } = coverage;
+  const paths = new Set(selected.map(({ path }) => path));
+  const skipped = coverage.skipped?.filter(({ path }) => paths.has(path)) ?? [];
+  const byPath = new Map<string, KeyedFinding[]>();
+  for (const finding of outcome.findings) {
+    const group = byPath.get(finding.path) ?? [];
+    group.push(finding);
+    byPath.set(finding.path, group);
+  }
+  const lines = [...byPath].map(([path, group]) =>
+    `- ${pathCode(path)} · ${group.length} finding${group.length === 1 ? "" : "s"} · ${mark(group[0]!)}`);
+  const unreviewed = new Set(skipped.map(({ path }) => path));
+  const more = reviewed - selected.filter(({ path }) => byPath.has(path) && !unreviewed.has(path)).length;
+  if (more > 0) lines.push("", `${more} more reviewed, no findings`);
+  if (leftOut.length) {
+    lines.push("", `Left out (${leftOut.length}):`, "");
+    for (const file of leftOut) lines.push(`- ${pathCode(file.path)}: ${file.reason}${file.from === undefined ? "" : ` (renamed from ${pathCode(file.from)})`}`);
+  }
+  if (coverage.status === "incomplete" || reviewed < total) {
+    if (skipped.length) {
+      lines.push("", `Not reviewed (${skipped.length}):`, "");
+      for (const { path, reason } of skipped) lines.push(`- ${pathCode(path)}: ${prose(reason)}`);
+    }
+    const missing = total - reviewed - skipped.length;
+    if (missing > 0) lines.push("", `The reviewer gave no reason for ${missing} file${missing === 1 ? "" : "s"}.`);
+    if (coverage.context_limits?.length) lines.push("", "Context limits:", "", ...coverage.context_limits.map((limit) => `- ${prose(limit)}`));
+  }
+  return fold(`<b>Files</b> · ${reviewed} reviewed · ${leftOut.length} left out`, lines.join("\n").trim() || "No files selected.");
+}
+
+const compact = (n: number) => n < 1000 ? String(n) : `${Number((n / 1000).toFixed(1))}k`;
+
+function reviewDetails(outcome: Outcome, coverage: Outcome["coverage"], context: SummaryContext) {
+  const { target, base, previous } = context;
+  const rows = [
+    "| Review | Details |", "| --- | --- |",
+    `| Reviewed | ${short(target.head)} against ${short(base)} |`,
+    `| Engine | ${prose(outcome.engine)}${outcome.model ? `, model ${prose(outcome.model)}` : ""} |`,
+  ];
+  if (coverage) {
+    const { reviewed_files, selected_files, all_changed_files, status } = coverage;
+    rows.push(`| Coverage | ${reviewed_files} of ${selected_files} selected files reviewed (${all_changed_files} changed), ${status} |`);
+  }
+  if (outcome.status === "complete") rows.push(`| Verify | ${outcome.dropped} dropped by the verify pass |`);
+  if (outcome.usage.length) {
+    // Review and recheck run concurrently, but the review's verify always starts after both.
+    let recheck = previous && previous.head !== target.head && previous.findings.some((item) => item.status === "open" && (item.tier === "fix" || !item.answer));
+    rows.push("", "| Pass | Input | Cached | Output |", "| --- | ---: | ---: | ---: |");
+    for (const pass of outcome.usage) {
+      const label = pass.pass === "review" ? "Review" : recheck ? "Recheck" : "Verify";
+      if (pass.pass === "verify") recheck = false;
+      rows.push(`| ${label} | ${compact(pass.input_tokens)} | ${compact(pass.cached_input_tokens)} | ${compact(pass.output_tokens)} |`);
+    }
+  }
+  return fold("<b>Review details</b>", rows.join("\n"));
+}
+
+function summaryHeader(state: FindingsState | null) {
+  const mark = `${summaryMarker}\n`;
+  if (!state) return mark;
+  let header = `${mark}${renderState(state)}\n`;
+  if (header.length > commentLimit - 1000) {
+    header = `${mark}${renderState({ ...state, findings: state.findings.filter(({ status }) => status === "open") })}\n`;
+  }
+  if (header.length > commentLimit - 1000) throw new Error("open findings exceed GitHub's summary comment limit");
+  return header;
+}
+
+export function prSummary(outcome: Outcome, context: SummaryContext): string {
+  const { target, base, previous, change } = context;
+  const repo = `https://github.com/${target.repo}`;
+  const header = summaryHeader(outcome.state ?? previous);
+  const coverage = reviewCoverage(outcome, change);
+  const title = headline(outcome, coverage);
+  const paths = new Set(change?.paths.flatMap(({ path, from }) => [path, ...(from ? [from] : [])]).filter(isSetupPath));
+  const setup = paths.size ? `> [!IMPORTANT]\n> **Review setup changed**\n>\n${[...paths].map((path) => `> - ${pathCode(path)}`).join("\n")}` : "";
+  const rejected = context.placementRejected ? "**Warning:** GitHub rejected the inline locations. The verified findings are listed below." : "";
+  const footer = `<sub>Advisory only: trunkr never approves or blocks. Reviewed ${short(target.head)} against ${short(base)}.</sub>`;
+  const since = outcome.status === "complete" && outcome.since;
+  const delta = since ? `**${since.new}** new · **${since.stillOpen}** still open · **${since.fixed}** fixed since [${short(since.head)}](${repo}/commit/${since.head})` : "";
+  const { tables, outsideDetails, details, fixed } = findingSections(outcome, context, repo);
+  const sections = {
+    title, setup, rejected, delta, tables, outsideDetails, details, fixed, prompt: promptForAgent(outcome.findings, target.head, true),
+    files: files(outcome, coverage), review: reviewDetails(outcome, coverage, context), notice: "", footer,
+  };
+  const render = () => header + blocks(...Object.values(sections)) + "\n";
+  // Drop complete sections, never slice through Markdown, HTML or state.
+  for (const key of ["files", "prompt", "outsideDetails", "details", "fixed", "review", "tables", "delta"] as const) {
+    const body = render();
+    if (body.length <= commentLimit) return body;
+    if (sections[key]) {
+      sections[key] = "";
+      sections.notice = "Some review details exceed GitHub's limit.";
+    }
+  }
+  if (setup) sections.setup = "> [!IMPORTANT]\n> **Review setup changed**";
+  if (render().length > commentLimit) sections.title = interruptedReview(outcome.status === "stopped" ? "stopped" : "failed", "The reason exceeds GitHub's limit.");
+  return render();
 }
 
 /** Anchors within one changed hunk, or leaves the finding in the summary alone. */

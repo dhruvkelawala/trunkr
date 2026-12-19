@@ -4,7 +4,7 @@ import type { Formatted, Outcome } from "./format.ts";
 import { GitHubRequestError } from "./forge.ts";
 import { markers } from "./markers.ts";
 import { GitHubWriteError, type InlineComment, type PrComment, type PrForge, type PrThread } from "./pr-forge.ts";
-import { inlineBody, inlineComments, prSummary, summaryMarker } from "./pr-output.ts";
+import { inlineBody, inlineComments, interruptedReview, prSummary, summaryMarker } from "./pr-output.ts";
 import { currentPull, type PrTarget } from "./pull-request.ts";
 import { redact } from "./redact.ts";
 import type { Sink } from "./terminal-sink.ts";
@@ -60,9 +60,10 @@ export function prSink({ target, source, forge, secrets, appendSummary, dryRun =
         const thread = history.threads.get(finding.key);
         const root = thread?.root;
         if (!thread || !root) continue;
-        const prior = parseState(root.body)?.findings[0];
+        const original = parseState(root.body);
+        const prior = original?.findings[0];
         if (prior?.status !== finding.status || prior.fixed_in !== finding.fixed_in) {
-          const patched = inlineBody(finding, target.head, base);
+          const patched = inlineBody(finding, target.head, base, original);
           await retryGitHub(async () => {
             await current(signal);
             await forge.editFinding(root.id, patched, signal);
@@ -77,26 +78,24 @@ export function prSink({ target, source, forge, secrets, appendSummary, dryRun =
       }
     }
     const summary = placementRejected
-      ? prSummary(outcome, target.head, base, outcome.state, source.reviewed, "**Warning:** GitHub rejected the inline locations. The verified findings are listed below.\n\n")
+      ? prSummary(outcome, { target, base, change: source.reviewed, previous: history.state, inlineKeys: new Set(history.threads.keys()), placementRejected: true })
       : body;
     await save(summary, signal);
     return summary;
-  }
-
-  function render(outcome: Outcome, base: string, state = outcome.state) {
-    return prSummary(outcome, target.head, base, state, source.reviewed);
   }
 
   async function failed(outcome: Outcome, error: unknown, signal: AbortSignal) {
     const reason = redact(`could not publish the review: ${error instanceof Error ? error.message : String(error)}`, secrets);
     const pr = await retryGitHub(() => current(signal), signal);
     const earlier = previous?.state ?? (await ownSummary(forge, await forge.identity(signal), signal).then((comment) => comment && parseState(comment.body))) ?? null;
-    const body = render({ ...outcome, status: "failed", reason, score: null, fixed: [], findings: [] }, source.reviewed?.base ?? pr.baseRefOid, earlier);
+    const body = prSummary({ ...outcome, status: "failed", reason, score: null, fixed: [], findings: [], state: earlier }, {
+      target, base: source.reviewed?.base ?? pr.baseRefOid, previous: earlier, change: source.reviewed, inlineKeys: new Set(),
+    });
     if (!dryRun) await save(body, signal);
     await appendSummary(body);
   }
 
-  const stopped = (reason: string) => appendSummary(`**Stopped:** ${redact(reason, secrets).replaceAll("<", "&lt;").replaceAll("@", "&#64;")}\n\nHead \`${target.head}\`\n`);
+  const stopped = (reason: string) => appendSummary(interruptedReview("stopped", redact(reason, secrets)) + "\n");
 
   return {
     validateOutcome(outcome) {
@@ -124,7 +123,9 @@ export function prSink({ target, source, forge, secrets, appendSummary, dryRun =
         const fresh = outcome.status === "complete" ? (state?.findings ?? []).filter((finding) =>
           actOn(finding) && selected.has(finding.path) && !history.threads.has(finding.key)) : [];
         const inline = change && fresh.length ? await inlineComments(change, fresh, signal) : new Map<string, InlineComment>();
-        const body = render(outcome, base, state);
+        const body = prSummary(outcome, {
+          target, base, change, previous: history.state, inlineKeys: new Set([...history.threads.keys(), ...inline.keys()]),
+        });
         if (dryRun) {
           await retryGitHub(() => current(signal), signal);
           const comments = [...inline.values()].map(({ path, line, body }) => `\n### Would post inline at \`${path}:${line}\`\n\n${body}\n`);

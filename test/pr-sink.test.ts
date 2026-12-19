@@ -122,7 +122,9 @@ describe("PR review delivery", () => {
     expect(f.summaries[0]?.body).toContain("2 of 2 selected files reviewed");
     expect(f.summaries[0]?.body).toContain("Confidence 2/5");
     expect(f.summaries[0]?.body).toContain(".github/workflows/review.yml");
-    expect(f.summaries[0]?.body).toContain("Review setup changed");
+    expect(f.summaries[0]?.body).toMatch(/> \[!CAUTION\][^]*\n\n> \[!IMPORTANT\]\n> \*\*Review setup changed/);
+    expect(f.summaries[0]?.body).toContain("Unchanged location <i>(outside the diff)</i>");
+    expect(f.summaries[0]?.body).toContain(`https://github.com/${repoName}/blob/${f.pull.headRefOid}/src/app.ts#L1`);
     expect(f.summaries[0]?.body).toContain("Unchanged location");
     expect(parseState(f.summaries[0]!.body)?.findings.map(({ tier }) => tier)).toEqual(["fix", "fix", "note"]);
     await f.run(engine());
@@ -139,33 +141,37 @@ describe("PR review delivery", () => {
   ];
   const titles = ["Critical fix", "High fix", "Medium fix", "Low fix", "High note"];
 
-  test("posts only critical and high fixes inline, with agent prompts only for them, and lists all five in the summary", async () => {
+  test("posts only critical and high fixes inline, and groups all five in the summary prompt", async () => {
     const f = await fixture();
     expect((await f.run(fakeEngine({ review: report(bySeverity()) }))).status).toBe("complete");
 
     const posted = f.reviews.flatMap(({ comments }) => comments.map(({ body }) => body));
-    expect(posted.map((body) => /\*\*\w+: (.+)\*\*/.exec(body)?.[1])).toEqual(["Critical fix", "High fix"]);
+    expect(posted.map((body) => /^### (.+)$/m.exec(body)?.[1])).toEqual(["Critical fix", "High fix"]);
     expect(posted.every((body) => body.includes("Prompt for AI agents"))).toBe(true);
     const summary = f.summaries[0]!.body;
     for (const title of titles) expect(summary).toContain(title);
-    expect([...summary.matchAll(/Prompt for AI agents · (.+)<\/summary>/g)].map((match) => match[1])).toEqual(["Critical fix", "High fix"]);
-    expect(summary).toContain("- Findings: 2 to act on, 3 to consider (0 dropped by verify)");
-    expect(summary).toMatch(/High fix[^]*\n## To consider\n\n## medium: Medium fix[^]*Low fix[^]*High note/);
+    expect(summary.match(/Prompt for AI agents/g)?.length).toBe(1);
+    expect(summary).toContain("5. src/app.ts:1");
+    expect(summary).toMatch(/🔴 \*\*Critical\*\*[^]*🟠 \*\*High\*\*[^]*🟡 \*\*Medium\*\*[^]*Notes and low findings[^]*⚪ \*\*Low\*\*[^]*💬 \*\*Note\*\*/);
+    expect(summary.match(/\*\*When\.\*\*/g)?.length).toBe(3);
     expect(parseState(summary)?.findings.map(({ title }) => title)).toEqual(titles);
   }, subprocessTimeout);
 
-  test("leaves out the To consider heading when every open finding is to act on", async () => {
+  test("does not repeat the body of an inline finding on the first run or rerun", async () => {
     const f = await fixture();
     await f.run();
-    expect(f.summaries[0]?.body).toContain("- Findings: 1 to act on, 0 to consider");
-    expect(f.summaries[0]?.body).not.toContain("To consider");
+    expect(f.summaries[0]?.body).toContain("> [!CAUTION]");
+    expect(f.summaries[0]?.body).not.toContain("**When.**");
+    await f.run();
+    expect(f.summaries[0]?.body).not.toContain("**When.**");
+    expect(f.summaries[0]?.body).toContain("**1** still open");
   }, subprocessTimeout);
 
   test("dry run previews only the critical and high fixes as inline comments", async () => {
     const f = await fixture();
     await f.run(fakeEngine({ review: report(bySeverity()) }), { dryRun: true });
     expect(f.writes).toEqual([]);
-    expect([...f.previews[0]!.matchAll(/### Would post inline at [^\n]*\n\n[^]*?\*\*\w+: (.+)\*\*/g)].map((match) => match[1])).toEqual(["Critical fix", "High fix"]);
+    expect([...f.previews[0]!.matchAll(/### Would post inline at [^\n]*\n\n[^]*?\n### (.+)/g)].map((match) => match[1])).toEqual(["Critical fix", "High fix"]);
   }, subprocessTimeout);
 
   test("an inline thread for a finding that is now medium is matched while it stays and gets its fixed banner when it goes", async () => {
@@ -174,7 +180,8 @@ describe("PR review delivery", () => {
     expect(f.threads.length).toBe(1);
 
     f.pull.headRefOid = await f.commit(3);
-    await f.run(fakeEngine({ review: report([finding({ severity: "medium" })]) }));
+    await f.run(fakeEngine({ review: report([finding({ severity: "medium", operation: "Skips the last count." })]) }));
+    expect(f.summaries[0]?.body).toContain("**What happens.** Skips the last count.");
     expect(f.reviews.length).toBe(1);
     expect(f.threads.length).toBe(1);
     expect(parseState(f.summaries[0]!.body)?.findings.map(({ severity, status }) => [severity, status])).toEqual([["medium", "open"]]);
@@ -182,7 +189,7 @@ describe("PR review delivery", () => {
     f.pull.headRefOid = await f.commit(1);
     await f.run(fakeEngine({ review: report([]), verify: verdicts([{}]).replace('"premise":"holds"', '"premise":"fails"') }));
     expect(f.reviews.length).toBe(1);
-    expect(f.threads[0]?.root?.body).toContain(`Fixed in \`${f.pull.headRefOid}\``);
+    expect(f.threads[0]?.root?.body).toContain(`Fixed in \`${f.pull.headRefOid.slice(0, 7)}\``);
     expect(parseState(f.summaries[0]!.body)?.findings[0]?.status).toBe("fixed");
   }, subprocessTimeout);
 
@@ -208,14 +215,36 @@ describe("PR review delivery", () => {
   test("rechecks earlier findings at a new head and applies a fixed banner by default without resolving the thread", async () => {
     const f = await fixture();
     await f.run();
+    // Simulate the old visible layout, retaining its real marker and state format.
+    const old = parseState(f.summaries[0]!.body)!;
+    f.summaries[0]!.body = `<!-- trunkr:summary -->\n${renderState(old)}\nHead ${f.head}\n# trunkr review`;
+    f.threads[0]!.root!.body = `<!-- trunkr:finding ${old.findings[0]!.key} -->\n${renderState(old)}\nReviewed at ${f.head}`;
     f.pull.headRefOid = await f.commit(1);
     const engine = fakeEngine({ review: report([]), verify: verdicts([{}]).replace('"premise":"holds"', '"premise":"fails"') });
 
     await f.run(engine);
     expect(f.writes).toEqual(["review", "create summary", "edit finding", "edit summary"]);
-    expect(f.threads[0]?.root?.body).toContain(`Fixed in \`${f.pull.headRefOid}\``);
+    expect(f.threads[0]?.root?.body).toContain(`Fixed in \`${f.pull.headRefOid.slice(0, 7)}\``);
+    expect(f.threads[0]?.root?.body).toContain("<details><summary>Original finding</summary>");
+    expect(f.threads[0]?.root?.body).toContain(`reviewed at \`${f.head.slice(0, 7)}\``);
     expect(f.threads[0]?.resolved).toBe(false);
     expect(parseState(f.summaries[0]!.body)?.findings[0]?.status).toBe("fixed");
+  }, subprocessTimeout);
+
+  test("a reopened thread drops a large prompt before editing the original comment", async () => {
+    const f = await fixture();
+    await f.run();
+    f.pull.headRefOid = await f.commit(1);
+    await f.run(fakeEngine({ review: report([]), verify: verdicts([{}]).replace('"premise":"holds"', '"premise":"fails"') }));
+    f.pull.headRefOid = await f.commit(3);
+    const input = "x".repeat(24_000);
+    await f.run(fakeEngine({ review: report([finding({ input })]) }));
+    const body = f.threads[0]!.root!.body;
+    expect(body.length).toBeLessThanOrEqual(65_536);
+    expect(body).not.toContain("Prompt for AI agents");
+    expect(body).toContain(`**When.** ${input}`);
+    expect(parseState(body)?.findings[0]?.status).toBe("open");
+    expect(f.reviews.length).toBe(1);
   }, subprocessTimeout);
 
   test("a human-edited summary is ignored and its state is rebuilt from trunkr's inline comments", async () => {
@@ -230,7 +259,7 @@ describe("PR review delivery", () => {
     await f.run(engine, { resolveThreads: true });
     expect(f.summaries.length).toBe(2);
     expect(f.threads[0]?.resolved).toBe(true);
-    expect(f.threads[0]?.root?.body).toContain(`Fixed in \`${f.pull.headRefOid}\``);
+    expect(f.threads[0]?.root?.body).toContain(`Fixed in \`${f.pull.headRefOid.slice(0, 7)}\``);
   }, subprocessTimeout);
 
   test("retries a 503 and checks for an already accepted review before retrying a create", async () => {
@@ -263,7 +292,7 @@ describe("PR review delivery", () => {
     expect(result.exitCode).toBe(0);
     expect(result.warning).toContain("head has moved");
     expect(f.writes).toEqual(["review"]);
-    expect(f.previews[0]).toContain("**Stopped:** the pull request head has moved");
+    expect(f.previews[0]).toContain("> [!CAUTION]\n> **Stopped:** the pull request head has moved");
   }, subprocessTimeout);
 
   test("keeps verified findings in the completed summary when GitHub rejects inline placement", async () => {
@@ -273,6 +302,8 @@ describe("PR review delivery", () => {
     expect(result.status).toBe("complete");
     expect(f.reviews).toEqual([]);
     expect(f.summaries[0]?.body).toContain("GitHub rejected the inline locations");
+    expect(f.summaries[0]?.body).toContain("Off by one in the counter <i>(outside the diff)</i>");
+    expect(f.summaries[0]?.body).toContain("**When.**");
     expect(f.summaries[0]?.body).toContain("Confidence 2/5");
     expect(parseState(f.summaries[0]!.body)?.findings[0]?.title).toBe("Off by one in the counter");
   }, subprocessTimeout);
@@ -289,7 +320,8 @@ describe("PR review delivery", () => {
     const result = await f.run();
     expect(result.warning).toBe(null);
     expect(f.writes).toEqual(["review", "create summary"]);
-    expect(f.summaries[0]?.body).toContain(`Head \`${f.head}\` · base \`${f.base}\``);
+    expect(parseState(f.summaries[0]!.body)?.base).toBe(f.base);
+    expect(f.summaries[0]?.body).toContain(`Reviewed \`${f.head.slice(0, 7)}\` against \`${f.base.slice(0, 7)}\``);
   }, subprocessTimeout);
 
   test("a permanent write failure attempts a failed summary and redacts raw and encoded secrets", async () => {
@@ -301,7 +333,8 @@ describe("PR review delivery", () => {
     expect(result.warning).toContain("[redacted] [redacted]");
     expect(f.writes).toEqual(["review", "create summary"]);
     expect(f.summaries[0]?.body).toContain("**Failed:**");
-    expect(f.summaries[0]?.body).toContain(f.head);
+    expect(f.summaries[0]?.body).toContain(f.head.slice(0, 7));
+    expect(f.summaries[0]?.body).not.toContain("no findings");
     expect(f.summaries[0]?.body).not.toContain(key);
     expect(f.summaries[0]?.body).not.toContain(btoa(key));
   }, subprocessTimeout);

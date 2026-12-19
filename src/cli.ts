@@ -12,6 +12,7 @@ import { recordNoteAnswer } from "./note-answers.ts";
 import { Pipeline, systemClock } from "./pipeline.ts";
 import { appendPrSummary, prDeadline, prEvent } from "./pr-command.ts";
 import { githubPrForge } from "./pr-forge.ts";
+import { interruptedReview } from "./pr-output.ts";
 import { prSink } from "./pr-sink.ts";
 import { pullRequest } from "./pull-request.ts";
 import { redact } from "./redact.ts";
@@ -257,8 +258,7 @@ async function reviewPr(options: Record<string, string>, from: string): Promise<
   } catch (error) {
     const reason = redact(error instanceof Error ? error.message : String(error), secrets);
     warn(reason);
-    const status = error instanceof StopReview ? "Stopped" : "Failed";
-    await appendSummary(`**${status}:** ${reason.replaceAll("<", "&lt;").replaceAll("@", "&#64;")}`).catch(() => {});
+    await appendSummary(interruptedReview(error instanceof StopReview ? "stopped" : "failed", reason)).catch(() => {});
   } finally {
     if (runDir) await rm(runDir, { recursive: true, force: true }).catch((error: unknown) => warn(redact(String(error), secrets)));
   }
