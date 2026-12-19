@@ -42,7 +42,7 @@ test("push checks batch object aliases, page both connections and discard anothe
 });
 
 test("label lookup includes closed issues, pages by bot ID and preserves human or unavailable editors on parts", async () => {
-  const issue = { id: "issue", author: bot, editor: null, lastEditedAt: null, body: "mirror" };
+  const issue = { id: "issue", number: 19, author: bot, editor: null, lastEditedAt: null, body: "mirror" };
   const { forge, requests } = fake(
     { repository: { issues: page([{ ...issue, author: human }], "issues") } },
     { repository: { issues: page([issue]) } },
@@ -50,7 +50,7 @@ test("label lookup includes closed issues, pages by bot ID and preserves human o
     { node: { comments: page([{ ...issue, fullDatabaseId: "56", editor: bot }, { ...issue, fullDatabaseId: "57", lastEditedAt: "yesterday" }]) } },
   );
   expect(await forge.mirror()).toMatchObject({
-    author: 33, editor: null, body: "mirror", comments: [
+    number: 19, author: 33, editor: null, body: "mirror", comments: [
       { id: 55, editor: -1 }, { id: 56, editor: 33 }, { id: 57, editor: -1 },
     ],
   });
@@ -62,4 +62,45 @@ test("label lookup includes closed issues, pages by bot ID and preserves human o
 test("a partial GraphQL response cannot be mistaken for expired checks", async () => {
   const forge = githubPushForge({ ...options, fetch: async () => Response.json({ data: { repository: {} }, errors: [{}] }) });
   expect(await forge.checks([a]).catch(String)).toMatch(/GraphQL/);
+});
+
+test("check writes use node IDs, finish neutral and attach annotations only on create", async () => {
+  const { forge, requests } = fake(
+    { repository: { id: "R" } }, { createCheckRun: { checkRun: { id: "C" } } }, { updateCheckRun: { checkRun: { id: "C" } } },
+  );
+  const output = { title: "review", summary: "findings", text: "hidden" };
+  const annotation = { path: "a.ts", location: { startLine: 1, endLine: 3 }, annotationLevel: "WARNING" as const, message: "off by one" };
+  const write = { sha: a, externalId: "example", output };
+  const signal = AbortSignal.timeout(5000);
+  const id = await forge.writeCheck(null, { ...write, output: { ...output, annotations: [annotation] } }, signal);
+  expect(id).toBe("C");
+  await forge.writeCheck(id, write, signal);
+  expect(requests[1]?.variables.input).toMatchObject({
+    repositoryId: "R", headSha: a, externalId: "example", status: "COMPLETED", conclusion: "NEUTRAL",
+    output: { ...output, annotations: [annotation] },
+  });
+  expect(requests[2]?.variables.input).toMatchObject({ checkRunId: "C", output });
+});
+
+test("creates the labelled issue, reopens by number, and returns numeric part IDs", async () => {
+  const requests: unknown[] = [];
+  const forge = githubPushForge({ ...options, fetch: async (url, init) => {
+    requests.push([url.split("/repos/")[1], init?.method, JSON.parse(init!.body!)]);
+    return Response.json({ number: 19, id: 20 });
+  } });
+  const signal = AbortSignal.timeout(5000);
+  const number = await forge.writeIssue(null, "review", signal);
+  expect(number).toBe(19);
+  await forge.writeIssue(number, "updated", signal);
+  expect(await forge.comment(number, "state", signal)).toBe(20);
+  expect(requests).toMatchObject([
+    ["example/app/issues", "POST", { body: "review", labels: ["findings"] }],
+    ["example/app/issues/19", "PATCH", { body: "updated", state: "open" }],
+    ["example/app/issues/19/comments", "POST", { body: "state" }],
+  ]);
+});
+
+test("network errors are eligible for the same GitHub retry as server errors", async () => {
+  const forge = githubPushForge({ ...options, fetch: async () => { throw Error("network disconnected"); } });
+  expect(await forge.mirror().catch(error => error.status)).toBe(503);
 });

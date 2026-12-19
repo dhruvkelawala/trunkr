@@ -25,6 +25,18 @@ export class GitHubRequestError extends Error {
   }
 }
 
+export async function retryGitHub<T>(request: () => Promise<T>, signal: AbortSignal): Promise<T> {
+  for (let attempt = 0; ; attempt++) {
+    if (signal.aborted) throw new Error("GitHub request timed out");
+    try {
+      return await request();
+    } catch (error) {
+      if (attempt === 2 || !(error instanceof GitHubRequestError) || error.status < 500 || error.status > 599) throw error;
+      await Bun.sleep(1_000 * (attempt + 1));
+    }
+  }
+}
+
 /** One version of the PR description. `text` is null when GitHub no longer holds it. */
 export type Edit = { at: string; text: string | null; deleted: boolean };
 export type Rename = { at: string; before: string; after: string };

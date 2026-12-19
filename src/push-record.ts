@@ -7,7 +7,12 @@ import { withTier } from "./report.ts";
 
 export type Plan = { end: string; policy: string };
 export type Gap = { base: string; head: string; policyFiles: string[]; commits: string[] };
-export type PushState = { findings: (StateFinding & { introduced: string })[]; gaps: Gap[] };
+export type PushFinding = StateFinding & { introduced: string | null; range?: { base: string; head: string } };
+export type PushState = {
+  findings: PushFinding[];
+  gaps: Gap[];
+  findings_lost?: { at: string; on: string };
+};
 export type Parts = { generation: number; ids: number[]; count: number; digest: string };
 export type StatePart = { kind: "part"; head: string; generation: number; number: number; count: number; data: string };
 
@@ -33,7 +38,7 @@ export type Attempt = {
 
 /** Classify before persisting. Only a run that proved strict schema support can blame invalid output on a chunk. */
 export function attemptOutcome(cause: "deadline" | "invalid-output" | "infra", strictPreflightPassed: boolean): Attempt["outcome"] {
-  return cause === "invalid-output" && !strictPreflightPassed ? "failed:infra" : `failed:${cause}`;
+  return strictPreflightPassed ? `failed:${cause}` : "failed:infra";
 }
 
 export function externalId(record: Checkpoint | Attempt): string {
@@ -66,12 +71,16 @@ function marker(body: string) {
 function state(value: unknown): PushState | null {
   if (!object(value) || !Array.isArray(value.findings) || !Array.isArray(value.gaps)) return null;
   if ("generation" in value || "ids" in value || "count" in value || "digest" in value) return null;
-  const { findings, gaps } = value;
-  if (!findings.every((f) => object(f) && sha(f.introduced) && isStateFinding(f) && f.status === "open")) return null;
+  const { findings, gaps, findings_lost: loss } = value;
+  if (loss !== undefined && !(object(loss) && sha(loss.at) && typeof loss.on === "string"
+    && Number.isFinite(Date.parse(loss.on)) && new Date(loss.on).toISOString() === loss.on)) return null;
+  if (!findings.every((f) => object(f) && (sha(f.introduced) || f.introduced === null)
+    && (f.range === undefined || (object(f.range) && sha(f.range.base) && sha(f.range.head)))
+    && isStateFinding(f) && f.status === "open")) return null;
   if (new Set(findings.map((f) => f.key)).size !== findings.length) return null;
   if (!gaps.every((g) => object(g) && sha(g.base) && sha(g.head) && Array.isArray(g.commits) && g.commits.every(sha)
     && Array.isArray(g.policyFiles) && g.policyFiles.every((path) => typeof path === "string"))) return null;
-  return { findings: findings.map(withTier), gaps };
+  return { findings: findings.map(withTier), gaps, ...(loss ? { findings_lost: { at: loss.at as string, on: loss.on as string } } : {}) };
 }
 
 function parts(value: unknown): value is Parts {
@@ -86,7 +95,7 @@ function record(body: string): Checkpoint | Attempt | null {
   if (!item || !sha(item.base) || !sha(item.head)) return null;
   const { kind, base, head, outcome, policy, enrollment, plan, runId, chunk } = item;
   if (kind === "attempt") {
-    if (typeof runId !== "string" || !/^[1-9]\d*$/.test(runId) || (chunk !== "first-chunk" && chunk !== "later-chunk")) return null;
+    if (typeof runId !== "string" || !/^[1-9]\d*(?:\.[1-9]\d*)?$/.test(runId) || (chunk !== "first-chunk" && chunk !== "later-chunk")) return null;
     if (outcome !== "in_progress" && outcome !== "superseded" && outcome !== "deferred" && outcome !== "succeeded"
       && outcome !== "failed:infra" && outcome !== "failed:deadline" && outcome !== "failed:invalid-output") return null;
     return { kind, base, head, outcome, runId, chunk };

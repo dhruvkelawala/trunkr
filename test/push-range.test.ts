@@ -3,7 +3,7 @@ import { readdir } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { Pipeline } from "../src/pipeline.ts";
 import { pushRange, type PushOptions } from "../src/push-range.ts";
-import type { PushCheck, PushForge, PushIssue } from "../src/push-forge.ts";
+import type { PushCheck, PushReader, PushIssue } from "../src/push-forge.ts";
 import { attemptOutcome, externalId, pushMarker, type Attempt, type Checkpoint, type PushState } from "../src/push-record.ts";
 import { config, fakeClock, fakeEngine, finding, makeRepo, recordingSink, run, shellInReview, subprocessTimeout, tempDir } from "./support.ts";
 
@@ -19,7 +19,7 @@ async function history() {
   const checks: PushCheck[] = [];
   let issue: PushIssue | null = null;
   let now = 0;
-  const forge: PushForge = {
+  const forge: PushReader = {
     appId, botId, remote: { url: repo.dir, env: {} },
     async mirror() { return issue; },
     async checks(shas) {
@@ -62,7 +62,7 @@ async function history() {
     setTime(value: number) { now = value; },
     next: (extra: Partial<PushOptions> = {}) => pushRange({ ...options, ...extra }).next(),
     mirror(record: Checkpoint) {
-      issue = { ...author, body: pushMarker(record), comments: [] };
+      issue = { ...author, number: 1, body: pushMarker(record), comments: [] };
       return issue;
     },
   };

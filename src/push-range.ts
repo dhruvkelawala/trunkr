@@ -1,7 +1,7 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import type { Change, ChangeSource } from "./change.ts";
 import { git, changedPaths, type GitOptions } from "./git.ts";
-import type { PushForge } from "./push-forge.ts";
+import type { PushReader, PushIssue } from "./push-forge.ts";
 import {
   checkRecord, mirrorRecord, readState,
   type Attempt, type Checkpoint, type Gap, type Plan, type PushState,
@@ -14,7 +14,7 @@ export type PushOptions = {
   checkout: string;
   /** The same private directory passed to the engine. */
   runDir: string;
-  forge: PushForge;
+  forge: PushReader;
   enrolled: boolean;
   enroll?: boolean;
   reset?: boolean;
@@ -25,7 +25,8 @@ export type PushOptions = {
   budgetMs: number;
 };
 
-type Cursor = {
+export type Cursor = {
+  repairState: boolean;
   tip: string;
   cursor: string;
   enrollment: string;
@@ -49,7 +50,7 @@ export type PushDecision =
 
 type Records = { checkpoint: Checkpoint | null; attempts: (Attempt & { id: string })[] };
 
-async function records(forge: PushForge, shas: string[], signal?: AbortSignal) {
+async function records(forge: PushReader, shas: string[], signal?: AbortSignal) {
   const bySha = new Map<string, Records>();
   for (const sha of shas) bySha.set(sha, { checkpoint: null, attempts: [] });
   const checks = await forge.checks(shas, signal);
@@ -68,7 +69,7 @@ async function records(forge: PushForge, shas: string[], signal?: AbortSignal) {
 }
 
 /** Page the local history too. The extra SHA starts the next batch without walking from the tip again. */
-async function lookup(forge: PushForge, tip: string, mirror: Checkpoint | null, options: GitOptions) {
+async function lookup(forge: PushReader, tip: string, mirror: Checkpoint | null, options: GitOptions) {
   let start: string | undefined = tip;
   while (start) {
     const batch: string[] = (await git(["rev-list", "--first-parent", "--max-count=101", start], options)).trim().split("\n");
@@ -83,7 +84,7 @@ async function lookup(forge: PushForge, tip: string, mirror: Checkpoint | null, 
   return null;
 }
 
-async function fetchRef(forge: PushForge, ref: string, options: GitOptions, optional = false) {
+async function fetchRef(forge: PushReader, ref: string, options: GitOptions, optional = false) {
   const { url, env } = forge.remote;
   await git(["-c", "core.hooksPath=/dev/null", "fetch", "--no-tags", "--no-recurse-submodules", "--", url, ref], {
     ...options, env: { ...options.env, ...env }, allowExit: optional ? [1, 128] : [],
@@ -97,6 +98,13 @@ async function startRun({ branch, forge }: PushOptions, options: GitOptions) {
   if (shallow.trim() !== "false" || partial.trim()) throw new Error("push review needs a full clone");
   await fetchRef(forge, `refs/heads/${branch}`, options);
   return (await git(["rev-parse", "--verify", "FETCH_HEAD^{commit}"], options)).trim();
+}
+
+/** Re-read the live ref before writing. Fast forwards are fine, abandoned reviews are not. */
+export async function assertOnBranch(input: PushOptions, sha: string, signal: AbortSignal) {
+  const options = { cwd: input.checkout, env: { GIT_NO_REPLACE_OBJECTS: "1", GIT_NO_LAZY_FETCH: "1" }, signal };
+  const tip = await startRun(input, options);
+  if (tip !== sha && await mergeBase(sha, tip, options) !== sha) throw new Error("push was rewritten during review");
 }
 
 async function mergeBase(a: string, b: string, options: GitOptions) {
@@ -117,7 +125,7 @@ async function nextPlan(cursor: string, tip: string, checkpoint: Checkpoint | nu
 }
 
 /** A full clone already contains every ancestor of T. Only an abandoned mirror can need fetching. */
-async function reconcile(tip: string, walked: Checkpoint | null, mirror: Checkpoint | null, forge: PushForge, options: GitOptions) {
+async function reconcile(tip: string, walked: Checkpoint | null, mirror: Checkpoint | null, forge: PushReader, options: GitOptions) {
   const candidates = new Set<string>();
   if (walked) candidates.add(walked.head);
   if (mirror) {
@@ -147,7 +155,7 @@ async function reconcile(tip: string, walked: Checkpoint | null, mirror: Checkpo
 }
 
 /** Combining both flags in one walk can hide a merge when C is behind its second parent. */
-async function chunkEnds(cursor: string, end: string, options: GitOptions) {
+export async function chunkEnds(cursor: string, end: string, options: GitOptions) {
   const range = `${cursor}..${end}`;
   const [firstParents, descendants] = await Promise.all([
     git(["rev-list", "--reverse", "--first-parent", range], options),
@@ -219,6 +227,39 @@ function source({ checkout, runDir, repo }: PushOptions, { cursor, head, plan }:
   };
 }
 
+/** Only named generations can restore the backlog. Never accept orphan comments or cross a reset. */
+async function fallbackState(cursor: string, enrollment: string, mirror: Checkpoint | null, issue: PushIssue | null,
+  forge: PushReader, options: GitOptions) {
+  function recoverable(record: Checkpoint) {
+    if (record.enrollment !== enrollment) return null;
+    const state = readState(record, issue, forge.botId);
+    // An initial, empty enrolment predates all reviews. A reset can carry a real backlog.
+    return record.outcome === "baseline" && !state?.findings.length && !state?.gaps.length ? null : state;
+  }
+  const backup = mirror && recoverable(mirror);
+  if (backup && mirror?.head === cursor) return backup;
+  let start: string | undefined = cursor;
+  while (start) {
+    const page: string[] = (await git(["rev-list", "--first-parent", "--max-count=101", start], options)).trim().split("\n");
+    start = page[100];
+    const shas = page.slice(0, 100);
+    const checks = await forge.checks(shas, options.signal);
+    checks.sort((a, b) => (b.startedAt ?? "").localeCompare(a.startedAt ?? ""));
+    for (const sha of shas) {
+      for (const check of checks) {
+        if (check.sha !== sha) continue;
+        const record = checkRecord(check, forge.appId);
+        if (record?.kind !== "checkpoint") continue;
+        const state = recoverable(record);
+        if (state) return state;
+      }
+      if (sha === mirror?.head && backup) return backup;
+      if (sha === enrollment) return backup;
+    }
+  }
+  return backup;
+}
+
 /** One instance per serialized run. Call next again after a durable checkpoint, keeping the original tip. */
 export function pushRange(input: PushOptions) {
   let tip: string | undefined;
@@ -242,9 +283,10 @@ export function pushRange(input: PushOptions) {
       const at = walked?.sha === cursor ? walked : (await records(forge, [cursor], signal)).get(cursor)!;
       const checkpoint = at.checkpoint ?? (mirror?.head === cursor ? mirror : null);
       const previous = checkpoint ?? mirror;
-      const state = previous && readState(previous, issue, forge.botId);
+      const direct = previous && readState(previous, issue, forge.botId);
+      const state = direct ?? await fallbackState(cursor, position.enrollment, mirror, issue, forge, options);
       if (input.enroll) return { kind: "baseline", tip, state, gap: cursor === tip ? null : await gap(cursor, tip, cursor, options) };
-      const common = { ...position, tip, state, checkpoint };
+      const common = { ...position, tip, state, checkpoint, repairState: !direct };
       if (cursor === tip) {
         const { supersede } = chunkSize([], at.attempts, input.runId);
         return { ...common, kind: "current", recover: !at.checkpoint, supersede };

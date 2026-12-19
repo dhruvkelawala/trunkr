@@ -32,6 +32,8 @@ export type PipelineConfig = {
   secrets: readonly string[];
   model: string | null;
   frequencyChecks?: boolean;
+  /** A push attempt needs the typed failure before it is reduced to a redacted warning. */
+  onFailure?(cause: "deadline" | "invalid-output" | "infra", preflightPassed: boolean): void;
 };
 
 export type RunResult = {
@@ -159,6 +161,7 @@ async function run(source: ChangeSource, config: PipelineConfig, engine: Engine,
   const schemas = passSchemas(config.frequencyChecks ?? false);
   let change: Change | null = null;
   let earlier: FindingsState | null = null;
+  let preflightPassed = false;
   const timings: PassTiming[] = [];
   // Passes still running; when the run stops, each is timed up to the stop.
   const inFlight = new Set<{ pass: PassTiming["pass"]; started: number }>();
@@ -180,6 +183,7 @@ async function run(source: ChangeSource, config: PipelineConfig, engine: Engine,
     if (sink.localState) earlier = await sink.localState();
     const preflight = await engine.preflight(work.signal, schemas.review);
     if (!preflight.ok) throw new Error(`engine preflight refused: ${preflight.reason}`);
+    preflightPassed = true;
     earlier ??= await readEarlier(sink, work.signal);
     change = await source.resolve(work.signal);
     const walkthrough = !!(sink.walkthrough || change.snapshot?.pr.value);
@@ -201,6 +205,7 @@ async function run(source: ChangeSource, config: PipelineConfig, engine: Engine,
   try {
     outcome = await Promise.race([running, deadline]);
   } catch (error) {
+    config.onFailure?.(error instanceof DeadlineReached ? "deadline" : error instanceof InvalidOutput ? "invalid-output" : "infra", preflightPassed);
     const stopped = error instanceof StopReview;
     const message = messageOf(error);
     const head = (change as Change | null)?.head ?? null;

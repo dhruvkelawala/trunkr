@@ -1,7 +1,7 @@
 import { StopReview, type Change } from "./change.ts";
 import { actOn, parseState, renderState, type FindingsState, type StateFinding } from "./findings.ts";
 import type { Formatted, Outcome } from "./format.ts";
-import { GitHubRequestError } from "./forge.ts";
+import { retryGitHub } from "./forge.ts";
 import { markers } from "./markers.ts";
 import { GitHubWriteError, type InlineComment, type PrComment, type PrForge, type PrThread } from "./pr-forge.ts";
 import { inlineBody, inlineComments, interruptedReview, previewWithInline, prSummary, summaryMarker } from "./pr-output.ts";
@@ -134,18 +134,6 @@ export function prSink({ target, source, forge, secrets, appendSummary, dryRun =
       await appendSummary(stepSummary);
     },
   };
-}
-
-async function retryGitHub<T>(request: () => Promise<T>, signal: AbortSignal): Promise<T> {
-  for (let attempt = 0; ; attempt++) {
-    if (signal.aborted) throw new Error("GitHub request timed out");
-    try {
-      return await request();
-    } catch (error) {
-      if (attempt === 2 || !(error instanceof GitHubRequestError) || error.status < 500 || error.status > 599) throw error;
-      await Bun.sleep(1_000 * (attempt + 1));
-    }
-  }
 }
 
 const own = (comment: PrComment, self: number) => comment.author === self && (comment.editor === null || comment.editor === self);

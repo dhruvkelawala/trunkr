@@ -10,15 +10,34 @@ export type PushCheck = {
   text: string | null;
   startedAt: string | null;
 };
-export type PushIssue = StateRecord & { comments: (StateRecord & { id: number })[] };
+export type PushIssue = StateRecord & { number: number; comments: (StateRecord & { id: number })[] };
 
 /** Read-only and scoped to one repository. The authenticated remote is only used outside the sandbox. */
-export interface PushForge {
+export interface PushReader {
   appId: number;
   botId: number;
   remote: GitRemote;
   checks(shas: string[], signal?: AbortSignal): Promise<PushCheck[]>;
   mirror(signal?: AbortSignal): Promise<PushIssue | null>;
+}
+
+export type Annotation = {
+  path: string;
+  location: { startLine: number; endLine: number };
+  annotationLevel: "WARNING" | "NOTICE";
+  message: string;
+};
+export type CheckWrite = {
+  sha: string;
+  externalId: string;
+  inProgress?: boolean;
+  output: { title: string; summary: string; text?: string; annotations?: Annotation[] };
+};
+
+export interface PushForge extends PushReader {
+  writeCheck(id: string | null, check: CheckWrite, signal: AbortSignal): Promise<string>;
+  writeIssue(number: number | null, body: string, signal: AbortSignal): Promise<number>;
+  comment(number: number, body: string, signal: AbortSignal): Promise<number>;
 }
 
 type Page<T> = { nodes: T[]; pageInfo: { hasNextPage: boolean; endCursor: string | null } };
@@ -34,7 +53,7 @@ const fields = `body author { ${actor} } editor { ${actor} } lastEditedAt`;
 const issues = `query($owner: String!, $name: String!, $label: String!, $cursor: String) {
   repository(owner: $owner, name: $name) {
     issues(first: 100, after: $cursor, labels: [$label], states: [OPEN, CLOSED], orderBy: {field: CREATED_AT, direction: DESC}) {
-      ${pagination} nodes { id ${fields} }
+      ${pagination} nodes { id number ${fields} }
     }
   }
 }`;
@@ -93,14 +112,24 @@ export function githubPushForge({ repo, appId, botId, token, checkName, label, f
   if (![appId, botId].every((id) => Number.isSafeInteger(id) && id > 0)) throw new Error("invalid push identity");
   const remote = githubForge({ token }).gitRemote(repo);
   const [owner, name] = repo.split("/");
+  let repositoryId: string | undefined;
+  async function request<T>(path: string, body: object, signal?: AbortSignal, method = "POST"): Promise<T> {
+    try {
+      const response = await fetchImpl("https://api.github.com/" + path, {
+        method, redirect: "error", ...(signal ? { signal } : {}),
+        headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json", "User-Agent": "trunkr" },
+        body: JSON.stringify(body),
+      });
+      if (!response.ok) throw new GitHubRequestError("GitHub push request failed", response.status);
+      return await response.json() as T;
+    } catch (error) {
+      if (signal?.aborted || error instanceof GitHubRequestError) throw error;
+      // A dropped response may follow a successful create. The caller reconciles before retrying.
+      throw new GitHubRequestError("GitHub push response unavailable", 503);
+    }
+  }
   async function graph<T>(query: string, variables: object, signal?: AbortSignal): Promise<T> {
-    const response = await fetchImpl("https://api.github.com/graphql", {
-      method: "POST", redirect: "error", ...(signal ? { signal } : {}),
-      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json", "User-Agent": "trunkr" },
-      body: JSON.stringify({ query, variables }),
-    });
-    if (!response.ok) throw new GitHubRequestError("GitHub push query failed", response.status);
-    const result = await response.json() as { data?: T; errors?: unknown[] };
+    const result = await request<{ data?: T; errors?: unknown[] }>("graphql", { query, variables }, signal);
     if (result.errors?.length || !result.data) throw new Error("GitHub push GraphQL returned errors");
     return result.data;
   }
@@ -115,6 +144,32 @@ export function githubPushForge({ repo, appId, botId, token, checkName, label, f
 
   return {
     remote, appId, botId,
+    async writeCheck(id, { sha, externalId, output, inProgress }, signal) {
+      repositoryId ??= (await graph<{ repository: { id: string } }>(
+        "query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { id } }", { owner, name }, signal,
+      )).repository.id;
+      const status = inProgress ? { status: "IN_PROGRESS" } : { status: "COMPLETED", conclusion: "NEUTRAL" };
+      const input = {
+        repositoryId, name: checkName, externalId, ...status, output,
+        ...(id ? { checkRunId: id } : { headSha: sha }),
+      };
+      const mutation = id ? "updateCheckRun" : "createCheckRun";
+      const type = id ? "UpdateCheckRunInput" : "CreateCheckRunInput";
+      const query = `mutation($input: ${type}!) { ${mutation}(input: $input) { checkRun { id } } }`;
+      const response = await graph<Record<string, { checkRun: { id: string } }>>(query, { input }, signal);
+      return response[mutation]!.checkRun.id;
+    },
+    async writeIssue(number, body, signal) {
+      const path = `repos/${repo}/issues`;
+      const result = number
+        ? await request<{ number: number }>(`${path}/${number}`, { body, state: "open" }, signal, "PATCH")
+        : await request<{ number: number }>(path, { title: "trunkr · Open findings", body, labels: [label] }, signal);
+      return result.number;
+    },
+    async comment(number, body, signal) {
+      const result = await request<{ id: number }>(`repos/${repo}/issues/${number}/comments`, { body }, signal);
+      return result.id;
+    },
     async checks(shas, signal) {
       const result: PushCheck[] = [];
       const first = await batch(shas, null, signal);
@@ -145,15 +200,15 @@ export function githubPushForge({ repo, appId, botId, token, checkName, label, f
     },
     async mirror(signal) {
       let cursor: string | null = null;
-      let issue: (Post & { id: string }) | undefined;
+      let issue: (Post & { id: string; number: number }) | undefined;
       do {
-        const result = await graph<{ repository: { issues: Page<Post & { id: string }> } }>(issues, { owner, name, label, cursor }, signal);
+        const result = await graph<{ repository: { issues: Page<Post & { id: string; number: number }> } }>(issues, { owner, name, label, cursor }, signal);
         const page = result.repository.issues;
         issue = page.nodes.find((item) => identity(item.author) === botId);
         cursor = next(page, cursor);
       } while (!issue && cursor);
       if (!issue) return null;
-      const mirror: PushIssue = { ...post(issue), comments: [] };
+      const mirror: PushIssue = { ...post(issue), number: issue.number, comments: [] };
       cursor = null;
       do {
         const result = await graph<{ node: { comments: Page<Post & { fullDatabaseId: string }> } }>(comments, { id: issue.id, cursor }, signal);

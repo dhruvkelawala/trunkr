@@ -95,6 +95,7 @@ type SummaryContext = {
   previous: FindingsState | null;
   inlineKeys: ReadonlySet<string>;
   placementRejected?: boolean;
+  push?: { introduced: ReadonlyMap<string, string>; details: string };
 };
 
 function reviewCoverage(outcome: Outcome, change: Change | null) {
@@ -141,7 +142,7 @@ function where(finding: Finding, repo: string, head: string) {
   return fileLink(repo, head, path, label, lines);
 }
 
-function walkthroughSections(outcome: Outcome, repo: string, head: string, change: Change | null) {
+function walkthroughSections(outcome: Outcome, repo: string, head: string, change: Change | null, subject = "PR") {
   const data = outcome.status === "complete" && outcome.walkthrough;
   if (!data) return { summary: "", walkthrough: "" };
   // Only git supplies link targets. A model path can otherwise traverse out of the repository.
@@ -159,7 +160,7 @@ function walkthroughSections(outcome: Outcome, repo: string, head: string, chang
   const flow = plainFlowchart(data.flow);
   const body = blocks(table, flow ? "```mermaid\n" + flow + "\n```" : "");
   return {
-    summary: `**What this PR does.** ${prose(data.summary)}`,
+    summary: `**What this ${subject} does.** ${prose(data.summary)}`,
     walkthrough: fold(`<b>Walkthrough</b> · ${count} area${count === 1 ? "" : "s"}`, body),
   };
 }
@@ -171,7 +172,8 @@ function findingSections(outcome: Outcome, context: SummaryContext, repo: string
     "| | Finding | Where |", "| --- | --- | --- |",
     ...items.map((item) => {
       const fresh = outcome.since && !known.has(item.key) ? "**new** " : "";
-      return `| ${mark(item, false, "&nbsp;")} | ${fresh}${prose(item.title)} <sub>${item.category}</sub> | ${where(item, repo, target.head)} |`;
+      const origin = context.push?.introduced.get(item.key);
+      return `| ${mark(item, false, "&nbsp;")} | ${fresh}${prose(item.title)} <sub>${item.category}</sub> | ${where(item, repo, target.head)}${origin ? " · " + origin : ""} |`;
     }),
   ].join("\n") : "";
   const main = outcome.findings.filter((item) => item.tier === "fix" && item.severity !== "low");
@@ -181,7 +183,7 @@ function findingSections(outcome: Outcome, context: SummaryContext, repo: string
   const details: string[] = [];
   for (const item of outcome.findings) {
     if (actOn(item) && inlineKeys.has(item.key)) continue;
-    const outside = actOn(item) ? " <i>(outside the diff)</i>" : "";
+    const outside = !context.push && actOn(item) ? " <i>(outside the diff)</i>" : "";
     const group = outside ? outsideDetails : details;
     group.push(fold(`${mark(item, true)} · ${prose(item.title)}${outside}`, explanation(item)));
   }
@@ -234,11 +236,12 @@ function reviewDetails(outcome: Outcome, coverage: Outcome["coverage"], context:
     `| Reviewed | ${short(target.head)} against ${short(base)} |`,
     `| Engine | ${prose(outcome.engine)}${outcome.model ? `, model ${prose(outcome.model)}` : ""} |`,
   ];
+  if (context.push?.details) rows.push(`| History | ${context.push.details} |`);
   if (coverage) {
     const { reviewed_files, selected_files, all_changed_files, status } = coverage;
     rows.push(`| Coverage | ${reviewed_files} of ${selected_files} selected files reviewed (${all_changed_files} changed), ${status} |`);
   }
-  if (outcome.status === "complete") {
+  if (outcome.status === "complete" && (!context.push || coverage)) {
     const verify = outcome.verify_ran ? `${outcome.dropped} dropped by the verify pass` : "not run (no findings)";
     rows.push(`| Verify | ${verify} |`);
   }
@@ -255,6 +258,10 @@ function reviewDetails(outcome: Outcome, coverage: Outcome["coverage"], context:
   }
   return fold("<b>Review details</b>", rows.join("\n"));
 }
+
+export const reviewLayout = {
+  blocks, short, pathCode, headline, reviewCoverage, walkthroughSections, findingSections, promptForAgent, files, reviewDetails,
+};
 
 export class SummaryTooLarge extends Error {}
 

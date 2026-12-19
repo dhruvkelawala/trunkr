@@ -7,7 +7,7 @@ import type { Engine, PassUsage, Preflight } from "./engine.ts";
 import { refusedSubmissions, runPi, type PiLaunchOptions } from "./pi-launch.ts";
 import { sandboxProblem } from "./pi/sandbox.ts";
 import { passWorkspace } from "./sandbox-policy.ts";
-import { parseReport, reportSchema } from "./report.ts";
+import { InvalidOutput, parseReport, reportSchema } from "./report.ts";
 
 /** The Pi release trunkr is tested with, as ci/install-pi.sh pins it. */
 export const pinnedPi = "1.7.0";
@@ -85,7 +85,7 @@ export function piEngine(options: PiEngineOptions): Engine {
     const ran = await runPi(launch, input, signal);
     if (ran.usage) usage.push({ pass: name, ...ran.usage });
     const problem = failure(ran, name);
-    if (problem) throw new Error(problem);
+    if (problem) throw ran.gaveUp ? new InvalidOutput(problem) : new Error(problem);
     return ran.output as string;
   }
 
