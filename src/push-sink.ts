@@ -5,6 +5,7 @@ import type { FindingsState, StateFinding } from "./findings.ts";
 import { retryGitHub } from "./forge.ts";
 import { git } from "./git.ts";
 import { Pipeline, systemClock, type Clock, type PipelineConfig } from "./pipeline.ts";
+import { tokenUsage } from "./pr-output.ts";
 import type { PushForge } from "./push-forge.ts";
 import { span } from "./push-output.ts";
 import { chunkEnds, pushRange, type Cursor, type PushDecision, type PushOptions } from "./push-range.ts";
@@ -18,7 +19,7 @@ export type PushRun = PushOptions & {
   /** GITHUB_RUN_ATTEMPT, since a workflow rerun retains its GITHUB_RUN_ID. */
   runAttempt: number;
   /** One engine per chunk so usage and preflight belong to that attempt. */
-  engine: () => Engine;
+  engine: () => Engine | Promise<Engine>;
   config: Pick<PipelineConfig, "secrets" | "model" | "frequencyChecks">;
   clock?: Clock;
 };
@@ -84,6 +85,7 @@ export function pushSink(chunk: Extract<Chunk, { kind: "review" }>, state: PushS
   write: Write, attempt: Attempt, id: string, signal: AbortSignal) {
   let failure: Attempt["outcome"] = "failed:infra";
   let durable = false;
+  let usage = "";
   const previous: FindingsState = {
     version: 1, base: chunk.checkpoint?.base ?? chunk.cursor, head: chunk.cursor,
     findings: state.findings.map(({ introduced: _sha, range: _range, ...finding }) => finding),
@@ -93,6 +95,7 @@ export function pushSink(chunk: Extract<Chunk, { kind: "review" }>, state: PushS
     walkthrough: true,
     async localState() { return previous; },
     async deliver({ outcome }, change) {
+      if (outcome.usage.length) usage = `Tokens for ${span(attempt)}\n\n${tokenUsage(outcome, previous, attempt.head)}`;
       if (outcome.status !== "complete" || !change || !outcome.state) {
         await finish(failure);
         const notice = `> [!CAUTION]\n> Review ${span(attempt)} · ${failure}`;
@@ -112,7 +115,7 @@ export function pushSink(chunk: Extract<Chunk, { kind: "review" }>, state: PushS
     },
   };
   return {
-    sink, get durable() { return durable; },
+    sink, get durable() { return durable; }, get usage() { return usage; },
     onFailure(cause: "deadline" | "invalid-output" | "infra", passed: boolean) {
       failure = attemptOutcome(cause, passed);
     },
@@ -125,7 +128,8 @@ export async function runPush(options: PushRun, signal: AbortSignal = new AbortC
   const input = { ...options, runId: runAttempt === 1 ? runId : `${runId}.${runAttempt}` };
   const range = pushRange(input);
   const write = pushWrites(input, signal);
-  const result = (status: PushDecision["kind"] | "failed", warning: string | null = null) => ({ status, warning, exitCode: 0 as const });
+  const usage: string[] = [];
+  const result = (status: PushDecision["kind"] | "failed", warning: string | null = null) => ({ status, warning, usage, exitCode: 0 as const });
   let chunk: Attempt["chunk"] = "first-chunk";
   let advanced: string | undefined;
   if (!/^[1-9]\d*$/.test(runId) || !Number.isSafeInteger(runAttempt) || runAttempt < 1) return result("failed", "invalid push execution ID");
@@ -191,7 +195,7 @@ export async function runPush(options: PushRun, signal: AbortSignal = new AbortC
         }
         let engine: Engine;
         try {
-          engine = input.engine();
+          engine = await input.engine();
         } catch (error) {
           engine = refusingEngine(error instanceof Error ? error.message : String(error));
         }
@@ -199,6 +203,7 @@ export async function runPush(options: PushRun, signal: AbortSignal = new AbortC
         const run = await Pipeline.run(step.source, {
           ...input.config, deadlineMs: input.budgetMs, onFailure: delivery.onFailure,
         }, engine, delivery.sink, input.clock ?? systemClock);
+        if (delivery.usage) usage.push(delivery.usage);
         if (run.warning || !delivery.durable) return result("failed", run.warning);
         chunk = "later-chunk";
       }

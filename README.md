@@ -56,6 +56,16 @@ unset TRUNKR_VERIFY_MODEL                     # Codex refuses one: it runs both 
 trunkr review
 ```
 
+## Push review
+
+Copy [the caller](examples/trunkr-push.yml) to `.github/workflows/trunkr-push.yml` and use a published trunkr release containing push mode. Set the branch filter to the default branch. Keep trunkr checks advisory and leave them out of required branch protection checks.
+
+The example reads `TRUNKR_RUNS_ON`, `TRUNKR_MODEL_URL`, `TRUNKR_MODEL` and the repository secret `TRUNKR_MODEL_KEY`. For an App, set `TRUNKR_APP_CLIENT_ID` and the secret `TRUNKR_APP_PRIVATE_KEY` together. Otherwise the job uses GitHub Actions. For Tailscale, set `TRUNKR_TS_PUSH_CLIENT_ID` and `TRUNKR_TS_PUSH_AUDIENCE` together and [configure the push identity](docs/spec.md#workflows-and-trust-boundary).
+
+After setting Actions retention, run `trunkr enroll` inside the repository as an admin signed in to `gh`. It sets `TRUNKR_PUSH_ENROLLED=true` on your GitHub origin and waits for the dispatched run. Confirm the baseline in its summary. If a newer push replaces the queued run, run the same command again. Enrolling twice preserves a healthy cursor. Use `trunkr enroll --reset` only to skip the unreviewed range and move the baseline to the current tip.
+
+Pushes before enrolment do nothing. Dispatch with both inputs off to resume pending work. Set `TRUNKR_ENABLED=false` to pause reviews.
+
 ## Replay
 
 `trunkr replay` reviews a past pull request as it was at a given time, from anywhere:

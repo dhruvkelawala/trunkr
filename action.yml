@@ -1,6 +1,18 @@
 name: trunkr
-description: Run an advisory review of a GitHub pull request
+description: Run an advisory review of a GitHub pull request or push
 inputs:
+  mode:
+    description: Review a pull request (pr) or the default branch (push)
+    default: pr
+  enrolled:
+    description: Repository push enrolment marker
+    default: 'false'
+  enroll:
+    description: Record a baseline on dispatch
+    default: 'false'
+  reset:
+    description: Replace an existing baseline during enrolment
+    default: 'false'
   model-url:
     description: Base URL of the model endpoint
     required: true
@@ -53,7 +65,7 @@ runs:
         ci/install-codex.sh "$install_dir"
         PATH="$install_dir/bin:$PATH" ci/install-pi.sh "$install_dir"
 
-    - name: Run the PR review
+    - name: Run the review
       shell: bash
       working-directory: ${{ github.action_path }}
       env:
@@ -63,6 +75,10 @@ runs:
         TRUNKR_MODEL_KEY: ${{ inputs.model-key }}
         TRUNKR_EFFORT: ${{ inputs.effort }}
         TRUNKR_VERIFY_EFFORT: ${{ inputs.verify-effort }}
+        TRUNKR_MODE: ${{ inputs.mode }}
+        TRUNKR_ENROLLED: ${{ inputs.enrolled }}
+        TRUNKR_ENROLL: ${{ inputs.enroll }}
+        TRUNKR_RESET: ${{ inputs.reset }}
         TRUNKR_REVIEW_DRAFTS: ${{ inputs.review-drafts }}
         TRUNKR_RESOLVE_THREADS: ${{ inputs.resolve-threads }}
         TRUNKR_TIMEOUT_MINUTES: ${{ inputs.timeout-minutes }}
@@ -72,8 +88,12 @@ runs:
         TRUNKR_SETUP_ERROR: ${{ inputs.setup-error }}
       run: |
         set -euo pipefail
-        args=(review-pr --repo "$GITHUB_WORKSPACE")
-        if [[ "$TRUNKR_DRY_RUN" == true ]]; then args+=(--dry-run); fi
+        if [[ "${TRUNKR_MODE:-pr}" == push ]]; then
+          args=(review-push --repo "$GITHUB_WORKSPACE")
+        else
+          args=(review-pr --repo "$GITHUB_WORKSPACE")
+          if [[ "$TRUNKR_DRY_RUN" == true ]]; then args+=(--dry-run); fi
+        fi
         TRUNKR_CODEX="$TRUNKR_TOOLS_DIR/codex/bin/codex" \
           TRUNKR_BWRAP="$TRUNKR_TOOLS_DIR/codex/codex-resources/bwrap" \
           "$TRUNKR_TOOLS_DIR/bin/bun" --no-env-file --config=/dev/null src/cli.ts "${args[@]}"

@@ -1,4 +1,4 @@
-import { appendFile } from "node:fs/promises";
+import { reviewWindow } from "./actions.ts";
 import { StopReview } from "./change.ts";
 import { isGitHubSha, type PrTarget } from "./pull-request.ts";
 
@@ -34,14 +34,6 @@ export async function prEvent(env: Env): Promise<PrTarget> {
 
 /** Leaves time for publishing or reporting failure before Actions kills the job. */
 export function prDeadline(value: string | undefined, jobStartedAt: string | undefined): number {
-  const minutes = value === undefined ? 60 : Number(value);
-  if (!Number.isInteger(minutes) || minutes < 1 || minutes > 60) throw new Error("timeout-minutes must be a whole number from 1 to 60");
-  const started = Number(jobStartedAt);
-  const elapsed = Number.isSafeInteger(started) && started > 0 ? Math.max(0, Date.now() - started * 1_000) : 0;
-  return Math.max(0, (minutes - Math.min(5, minutes / 2)) * 60_000 - elapsed);
-}
-
-export async function appendPrSummary(env: Env, text: string): Promise<void> {
-  if (!env.GITHUB_STEP_SUMMARY) throw new Error("GITHUB_STEP_SUMMARY is unavailable");
-  await appendFile(env.GITHUB_STEP_SUMMARY, text.endsWith("\n") ? text : `${text}\n`);
+  const now = Date.now();
+  return Math.max(0, reviewWindow(value, jobStartedAt, now).deadline - now);
 }

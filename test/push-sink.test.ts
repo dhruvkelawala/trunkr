@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
+import { reviewWindow } from "../src/actions.ts";
 import { GitHubRequestError } from "../src/forge.ts";
 import { checkRecord, mirrorRecord, readState, type Checkpoint } from "../src/push-record.ts";
 import type { CheckWrite, PushCheck, PushForge, PushIssue } from "../src/push-forge.ts";
@@ -459,4 +460,41 @@ test("reruns of the same GitHub workflow have distinct attempts but retries of o
   expect(h.events.filter(e => e === "in_progress").length).toBe(3);
   await h.run();
   expect(h.mirror().outcome).toBe("skipped");
+}, subprocessTimeout);
+
+test("a fixed half-window starts at equality, defers a millisecond later and scales with the job", async () => {
+  const start = 1_000_000;
+  for (const [minutes, budgetMs] of [[undefined, 1_650_000], ["30", 750_000], ["4", 60_000]] as const) {
+    const timing = reviewWindow(minutes, "1000", start + 20_000);
+    expect(timing).toEqual({ deadline: start + 2 * budgetMs, budgetMs });
+    const h = await setup();
+    await h.commit();
+    let engines = 0;
+    const engine = () => { engines++; return fakeEngine({}); };
+    expect((await h.run({ ...timing, now: () => start + budgetMs + 1, engine })).status).toBe("deferred");
+    expect(engines).toBe(0);
+    expect((await h.run({ ...timing, now: () => start + budgetMs, engine })).status).toBe("current");
+    expect(engines).toBe(1);
+  }
+}, subprocessTimeout);
+
+test("a deadline halves the next run and leaves time for a second chunk after an early finish", async () => {
+  const h = await setup();
+  const middle = await h.commit();
+  const tip = await h.commit("stable\nsecond\nlast\n");
+  await h.run({ clock: fakeClock(true) });
+  let now = 1000;
+  const timing = reviewWindow(undefined, "1", now);
+  const result = await h.run({ ...timing, now: () => now, engine: () => {
+    now += 60_000;
+    const tokens = now;
+    return { ...fakeEngine({}), usage: () => [
+      { pass: "review", input_tokens: tokens, cached_input_tokens: 22, output_tokens: 33, reasoning_output_tokens: 0 },
+    ] };
+  } });
+  expect(result.usage.length).toBe(2);
+  expect(result.usage[0]).toContain("| Review | 61k | 22 | 33 |");
+  expect(result.usage[1]).toContain("| Review | 121k | 22 | 33 |");
+  expect(result.status).toBe("current");
+  expect(h.attempts().map(a => [a.head, a.outcome])).toEqual([[tip, "failed:deadline"], [middle, "succeeded"], [tip, "succeeded"]]);
 }, subprocessTimeout);

@@ -309,3 +309,94 @@ test("the Boat canary exposes its model key only to the real review step", async
   expect(stepsWithKey.length).toBe(1);
   expect(stepsWithKey[0]?.run).toContain("bin/trunkr review");
 });
+
+describe("reusable push review", () => {
+  async function push() {
+    const workflow = (await loadWorkflows()).find(({ file }) => file === "review-push.yml")?.workflow;
+    const job = workflow?.jobs?.review;
+    if (!workflow || !job) throw Error("review-push.yml needs a review job");
+    return { workflow, job };
+  }
+
+  test("only human default-branch pushes and dispatches share the queue", async () => {
+    const { job } = await push();
+    const eligible = new Function("github", "vars", `return Boolean(${job.if})`);
+    const repository = { full_name: "octo/app", default_branch: "trunk" };
+    const sender = { login: "human", type: "User" };
+    const ref = "refs/heads/trunk";
+    const event = { ref, sender, repository, deleted: false, pusher: { name: "human" }, after: "a".repeat(40) };
+    const dispatch = { ref, sender, repository, inputs: { enroll: "true", reset: "false" } };
+    for (const [event_name, payload] of [["push", event], ["workflow_dispatch", dispatch]] as const) {
+      const github = { event_name, event: payload, ref, ref_type: "branch", ref_name: "trunk", repository: repository.full_name };
+      expect(eligible(github, {})).toBe(true);
+      expect(eligible(github, { TRUNKR_ENABLED: "false" })).toBe(false);
+      expect(eligible({ ...github, event_name: "pull_request_target" }, {})).toBe(false);
+      expect(eligible({ ...github, event: { ...payload, sender: { type: "Bot" } } }, {})).toBe(false);
+      expect(eligible({ ...github, ref: "refs/heads/dev", ref_name: "dev" }, {})).toBe(false);
+      expect(eligible({ ...github, ref: "refs/tags/trunk", ref_type: "tag" }, {})).toBe(false);
+      if (event_name === "push") expect(eligible({ ...github, event: { ...payload, deleted: true } }, {})).toBe(false);
+      else expect(eligible({ ...github, event: { ...payload, inputs: {} } }, {})).toBe(true);
+    }
+    expect(job.concurrency).toEqual({ group: "trunkr-push-${{ github.repository }}-${{ github.ref }}", "cancel-in-progress": false });
+  });
+
+  test("keeps checkout complete, App permissions minimal and setup failures advisory", async () => {
+    const { workflow, job } = await push();
+    expect(Object.keys(workflow.on ?? {})).toEqual(["workflow_call"]);
+    const inputs = (workflow.on as { workflow_call: { inputs: Record<string, unknown> } }).workflow_call.inputs;
+    for (const key of ["enroll", "reset"]) expect(inputs[key]).toMatchObject({ type: "boolean", default: false });
+    expect(job.permissions).toEqual({ contents: "read", checks: "write", issues: "write", "id-token": "write" });
+    expect(job).toMatchObject({ "continue-on-error": true });
+    const step = (id: string) => job.steps?.find(item => item.id === id);
+    for (const id of ["settings", "checkout", "tailnet", "app", "trunkr"]) expect(step(id)?.["continue-on-error"]).toBe(true);
+    expect(step("checkout")?.with).toEqual({ ref: "${{ github.ref }}", "fetch-depth": 0, "persist-credentials": false });
+    expect(step("app")?.with).toEqual({
+      "client-id": "${{ inputs.app-client-id }}", "private-key": "${{ secrets.app-private-key }}",
+      "permission-contents": "read", "permission-checks": "write", "permission-issues": "write",
+    });
+    expect(step("trunkr")?.with).toMatchObject({
+      mode: "push", enroll: "${{ inputs.enroll }}", reset: "${{ inputs.reset }}",
+      enrolled: "${{ vars.TRUNKR_PUSH_ENROLLED }}", "app-slug": "${{ steps.app.outputs.app-slug }}",
+    });
+    expect(step("settings")?.run).not.toContain("Every writer");
+  });
+
+  test("both reusable workflows call the same release, and no workflow uses pull_request_target", async () => {
+    const files = await loadWorkflows();
+    for (const { workflow } of files) expect(Object.keys(workflow.on ?? {})).not.toContain("pull_request_target");
+    const refs = ["review-pr.yml", "review-push.yml"].map(name =>
+      usesRefs(files.find(({ file }) => file === name)?.workflow ?? {}).find(ref => ref.startsWith("dhruvkelawala/trunkr@")));
+    expect(refs[0]).toMatch(trunkrAction);
+    expect(refs[1]).toBe(refs[0]);
+    if (process.env.GITHUB_REF_TYPE === "tag") expect(refs[1]).toBe(`dhruvkelawala/trunkr@${process.env.GITHUB_REF_NAME}`);
+  });
+
+  test("the caller forwards boolean dispatch inputs, granting exactly the push permissions", async () => {
+    const caller = Bun.YAML.parse(await Bun.file(`${root}/examples/trunkr-push.yml`).text()) as Workflow & { permissions: object };
+    expect(caller.on).toEqual({ push: { branches: ["main"] }, workflow_dispatch: { inputs: {
+      enroll: { type: "boolean", default: false }, reset: { type: "boolean", default: false },
+    } } });
+    expect(caller.permissions).toEqual((await push()).job.permissions);
+    expect(caller.jobs?.review?.uses).toMatch(/^dhruvkelawala\/trunkr\/\.github\/workflows\/review-push\.yml@v0\.0\.\d+$/);
+    expect(caller.jobs?.review).toMatchObject({ with: {
+      "runs-on": "${{ vars.TRUNKR_RUNS_ON || 'ubuntu-latest' }}",
+      enroll: "${{ inputs.enroll || false }}", reset: "${{ inputs.reset || false }}",
+      "ts-client-id": "${{ vars.TRUNKR_TS_PUSH_CLIENT_ID }}", "ts-audience": "${{ vars.TRUNKR_TS_PUSH_AUDIENCE }}",
+    } });
+  });
+
+  test("the composite sends push events to the trusted push CLI", async () => {
+    const action = await loadAction();
+    const review = action.runs.steps.find(step => step.env?.TRUNKR_MODE === "${{ inputs.mode }}");
+    if (!review?.run) throw Error("composite is missing the push command");
+    expect(review.env).toMatchObject({ TRUNKR_ENROLLED: "${{ inputs.enrolled }}", TRUNKR_ENROLL: "${{ inputs.enroll }}", TRUNKR_RESET: "${{ inputs.reset }}" });
+    const dir = await tempDir();
+    await mkdir(`${dir}/bin`, { recursive: true });
+    await Bun.write(`${dir}/bin/bun`, '#!/bin/bash\nprintf "%s\\n" "$@"\n');
+    await chmod(`${dir}/bin/bun`, 0o755);
+    const result = await run(["bash", "-e", "-c", review.run], {
+      cwd: root, env: { ...testEnv, TRUNKR_TOOLS_DIR: dir, TRUNKR_MODE: "push", GITHUB_WORKSPACE: dir },
+    });
+    expect(result.stdout.trim().split("\n")).toEqual(["--no-env-file", "--config=/dev/null", "src/cli.ts", "review-push", "--repo", dir]);
+  }, subprocessTimeout);
+});

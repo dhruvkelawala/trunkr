@@ -100,22 +100,24 @@ function post(item: Post): StateRecord {
   };
 }
 
-export function githubPushForge({ repo, appId, botId, token, checkName, label, fetch: fetchImpl = fetch }: {
+export function githubPushForge({ repo, appId, botId, token, checkName, label, apiUrl = "https://api.github.com", gitUrl = "https://github.com", fetch: fetchImpl = fetch }: {
   repo: string;
   appId: number;
   botId: number;
   token: string;
   checkName: string;
   label: string;
+  apiUrl?: string;
+  gitUrl?: string;
   fetch?: typeof fetch;
 }): PushForge {
   if (![appId, botId].every((id) => Number.isSafeInteger(id) && id > 0)) throw new Error("invalid push identity");
-  const remote = githubForge({ token }).gitRemote(repo);
+  const remote = githubForge({ token, gitUrl }).gitRemote(repo);
   const [owner, name] = repo.split("/");
   let repositoryId: string | undefined;
   async function request<T>(path: string, body: object, signal?: AbortSignal, method = "POST"): Promise<T> {
     try {
-      const response = await fetchImpl("https://api.github.com/" + path, {
+      const response = await fetchImpl(apiUrl + "/" + path, {
         method, redirect: "error", ...(signal ? { signal } : {}),
         headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json", "User-Agent": "trunkr" },
         body: JSON.stringify(body),

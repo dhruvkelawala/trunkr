@@ -1,0 +1,160 @@
+name: Review pushes
+
+on:
+  workflow_call:
+    inputs:
+      model-url:
+        description: Base URL of the model endpoint
+        type: string
+        required: true
+      model:
+        description: Review model
+        type: string
+        required: true
+      effort:
+        type: string
+        default: xhigh
+      verify-effort:
+        type: string
+        default: medium
+      runs-on:
+        type: string
+        default: ubuntu-latest
+      enroll:
+        type: boolean
+        default: false
+      reset:
+        type: boolean
+        default: false
+      timeout-minutes:
+        type: number
+        default: 60
+      app-client-id:
+        type: string
+      ts-client-id:
+        type: string
+      ts-audience:
+        type: string
+    secrets:
+      model-key:
+        required: true
+      app-private-key:
+        required: false
+
+jobs:
+  review:
+    if: >-
+      ((github.event_name == 'push' && !github.event.deleted) || github.event_name == 'workflow_dispatch') &&
+      github.ref_type == 'branch' && github.ref_name == github.event.repository.default_branch &&
+      github.event.sender.type && github.event.sender.type != 'Bot' &&
+      vars.TRUNKR_ENABLED != 'false'
+    runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: ${{ inputs.timeout-minutes > 0 && inputs.timeout-minutes <= 60 && inputs.timeout-minutes || 60 }}
+    continue-on-error: true
+    permissions:
+      contents: read
+      checks: write
+      issues: write
+      id-token: write
+    concurrency:
+      group: trunkr-push-${{ github.repository }}-${{ github.ref }}
+      cancel-in-progress: false
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Report an unenrolled repository
+        if: vars.TRUNKR_PUSH_ENROLLED != 'true' && !(github.event_name == 'workflow_dispatch' && inputs.enroll)
+        run: echo 'trunkr is not enrolled. Run trunkr enroll to record the baseline.'
+
+      - name: Validate review setup
+        if: vars.TRUNKR_PUSH_ENROLLED == 'true' || (github.event_name == 'workflow_dispatch' && inputs.enroll)
+        id: settings
+        continue-on-error: true
+        env:
+          APP_ID_SET: ${{ inputs.app-client-id != '' }}
+          APP_KEY_SET: ${{ secrets.app-private-key != '' }}
+          TS_ID_SET: ${{ inputs.ts-client-id != '' }}
+          TS_AUDIENCE_SET: ${{ inputs.ts-audience != '' }}
+        run: |
+          if [[ "$APP_ID_SET" != "$APP_KEY_SET" ]]; then
+            echo '::warning::Supply an App client ID and private key together.'
+            exit 1
+          fi
+          if [[ "$TS_ID_SET" != "$TS_AUDIENCE_SET" ]]; then
+            echo '::warning::Supply the Tailscale client ID and audience together.'
+            exit 1
+          fi
+          echo "TRUNKR_JOB_STARTED_AT=$(date +%s)" >> "$GITHUB_ENV"
+
+      - name: Allow user namespaces on the hosted runner
+        id: namespaces
+        if: steps.settings.outcome == 'success' && runner.environment == 'github-hosted'
+        continue-on-error: true
+        run: |
+          if [[ "$(sysctl -n kernel.apparmor_restrict_unprivileged_userns 2>/dev/null || echo 0)" != 0 ]]; then
+            sudo -n sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
+
+      - name: Check out the default branch
+        id: checkout
+        if: steps.settings.outcome == 'success'
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.ref }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Join the tailnet
+        id: tailnet
+        if: steps.checkout.outcome == 'success' && inputs.ts-client-id != '' && inputs.ts-audience != ''
+        continue-on-error: true
+        uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4.4.0
+        with:
+          oauth-client-id: ${{ inputs.ts-client-id }}
+          audience: ${{ inputs.ts-audience }}
+          tags: tag:trunkr-ci
+          use-cache: 'false'
+
+      - name: Mint a token for this repository
+        id: app
+        if: steps.settings.outcome == 'success' && inputs.app-client-id != ''
+        continue-on-error: true
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ inputs.app-client-id }}
+          private-key: ${{ secrets.app-private-key }}
+          permission-contents: read
+          permission-checks: write
+          permission-issues: write
+
+      - name: Run trunkr
+        id: trunkr
+        if: steps.settings.outcome == 'success' && steps.app.outcome != 'failure'
+        continue-on-error: true
+        uses: dhruvkelawala/trunkr@v0.0.6 # zizmor: ignore[unpinned-uses] The self-reference uses the same immutable release tag.
+        with:
+          model-url: ${{ inputs.model-url }}
+          model: ${{ inputs.model }}
+          model-key: ${{ secrets.model-key }}
+          effort: ${{ inputs.effort }}
+          verify-effort: ${{ inputs.verify-effort }}
+          mode: push
+          enrolled: ${{ vars.TRUNKR_PUSH_ENROLLED }}
+          enroll: ${{ inputs.enroll }}
+          reset: ${{ inputs.reset }}
+          timeout-minutes: ${{ inputs.timeout-minutes }}
+          github-token: ${{ inputs.app-client-id == '' && github.token || steps.app.outputs.token }}
+          app-slug: ${{ steps.app.outputs.app-slug }}
+          setup-error: >-
+            ${{ steps.namespaces.outcome == 'failure' && 'the runner could not enable user namespaces' ||
+                steps.checkout.outcome == 'failure' && 'the default branch checkout failed' ||
+                steps.tailnet.outcome == 'failure' && 'the Tailscale join failed' || '' }}
+
+      - name: Report a review that could not start
+        if: >-
+          !cancelled() && (steps.settings.outcome == 'failure' || steps.app.outcome == 'failure' || steps.trunkr.outcome == 'failure')
+        run: |
+          echo '::warning::trunkr could not complete the push review.'
+          echo '**Failed:** trunkr could not complete the push review.' >> "$GITHUB_STEP_SUMMARY"

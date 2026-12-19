@@ -1,20 +1,25 @@
 import { lstat, mkdir, mkdtemp, readdir, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, resolve } from "node:path";
+import { appendStepSummary, reviewWindow } from "./actions.ts";
 import { displayName } from "./brand.ts";
 import { StopReview, type ChangeSource } from "./change.ts";
 import { codexEngine } from "./codex-engine.ts";
 import { engineChoice, refusingEngine, savedReportEngine, type Engine } from "./engine.ts";
+import { enroll } from "./enroll.ts";
 import { piEngine, piPath } from "./pi-engine.ts";
 import { githubForge } from "./forge.ts";
 import { localTree } from "./local-tree.ts";
 import { recordNoteAnswer } from "./note-answers.ts";
 import { Pipeline, systemClock } from "./pipeline.ts";
-import { appendPrSummary, prDeadline, prEvent } from "./pr-command.ts";
+import { prDeadline, prEvent } from "./pr-command.ts";
 import { githubPrForge } from "./pr-forge.ts";
 import { interruptedReview } from "./pr-output.ts";
 import { prSink } from "./pr-sink.ts";
 import { pullRequest } from "./pull-request.ts";
+import { pushEvent, pushIdentity } from "./push-command.ts";
+import { githubPushForge } from "./push-forge.ts";
+import { runPush } from "./push-sink.ts";
 import { redact } from "./redact.ts";
 import { replay, replayInputError } from "./replay.ts";
 import { replayRange } from "./replay-range.ts";
@@ -24,6 +29,8 @@ import { terminalSink } from "./terminal-sink.ts";
 
 const usage = `usage: ${displayName} review [--previous <dir>] [--saved-report <dir>] [--out <dir>]
        ${displayName} review-pr [--dry-run] [--saved-report <dir>]  (in GitHub Actions)
+       ${displayName} review-push  (in GitHub Actions)
+       ${displayName} enroll [--reset]
        ${displayName} answer <report-dir> <finding-key> filed <issue-url>
        ${displayName} answer <report-dir> <finding-key> ignored <reason>
        ${displayName} replay <owner/repo> <pr> [--head <sha> [--at <time>]] [--base <sha>]
@@ -32,6 +39,8 @@ const usage = `usage: ${displayName} review [--previous <dir>] [--saved-report <
                      [--at <time>] [--saved-report <dir>] [--out <dir>]
 
 review reviews origin/main..HEAD plus your staged, unstaged and untracked work.
+enroll uses gh to record a push baseline on origin's default branch.
+--reset replaces a healthy baseline and records the jumped range as skipped.
 replay reviews a past pull request as it was at --at (default: when --head was
 committed), reading GitHub with GITHUB_TOKEN. With --repo, replay reads the
 specified range from a local repository. Both print the
@@ -48,6 +57,8 @@ const deadlineMs = 55 * 60_000;
 
 type Command =
   | { name: "review"; options: Record<string, string> }
+  | { name: "enroll"; options: Record<string, string> }
+  | { name: "review-push"; options: Record<string, string> }
   | { name: "review-pr"; options: Record<string, string> }
   | { name: "replay"; repo: string; pr: number; options: Record<string, string> }
   | { name: "replay"; source: string; head: string; base: string; options: Record<string, string> }
@@ -55,6 +66,8 @@ type Command =
 
 const allowed: Record<Command["name"], string[]> = {
   review: ["repo", "from", "previous", "saved-report", "out"],
+  enroll: ["repo", "from"],
+  "review-push": ["repo", "from"],
   "review-pr": ["repo", "from", "saved-report"],
   replay: ["repo", "from", "saved-report", "out", "head", "at", "base"],
   answer: ["from"],
@@ -62,7 +75,7 @@ const allowed: Record<Command["name"], string[]> = {
 
 function parse(args: string[]): Command | null {
   const [name, ...rest] = args;
-  if (name !== "review" && name !== "review-pr" && name !== "replay" && name !== "answer") return null;
+  if (name !== "review" && name !== "review-pr" && name !== "review-push" && name !== "enroll" && name !== "replay" && name !== "answer") return null;
   const positional: string[] = [];
   const options: Record<string, string> = {};
   for (let index = 0; index < rest.length; index += 1) {
@@ -71,8 +84,8 @@ function parse(args: string[]): Command | null {
       positional.push(arg);
       continue;
     }
-    if (name === "review-pr" && arg === "--dry-run") {
-      options["dry-run"] = "true";
+    if ((name === "review-pr" && arg === "--dry-run") || (name === "enroll" && arg === "--reset")) {
+      options[arg.slice(2)] = "true";
       continue;
     }
     const value = rest[index + 1];
@@ -80,7 +93,7 @@ function parse(args: string[]): Command | null {
     options[arg.slice(2)] = value;
     index += 1;
   }
-  if (name === "review" || name === "review-pr") return positional.length === 0 && options.repo ? { name, options } : null;
+  if (name === "review" || name === "review-pr" || name === "review-push" || name === "enroll") return positional.length === 0 && options.repo ? { name, options } : null;
   if (name === "answer") {
     const [dir, key, kind, value] = positional;
     if (positional.length !== 4 || !dir || !key || !value || (kind !== "filed" && kind !== "ignored")) return null;
@@ -192,7 +205,7 @@ async function githubToken(host: string): Promise<string | null> {
   }
 }
 
-function changeSource(command: Exclude<Command, { name: "answer" | "review-pr" }>, runDir: string, token: string | null): ChangeSource {
+function changeSource(command: Exclude<Command, { name: "answer" | "review-pr" | "review-push" | "enroll" }>, runDir: string, token: string | null): ChangeSource {
   if (command.name === "review") return localTree({ repo: command.options.repo as string, runDir });
   const { head, at, base } = command.options;
   if ("source" in command) {
@@ -217,7 +230,7 @@ function changeSource(command: Exclude<Command, { name: "answer" | "review-pr" }
 
 async function reviewPr(options: Record<string, string>, from: string): Promise<0> {
   const env = process.env;
-  const appendSummary = (text: string) => appendPrSummary(env, text);
+  const appendSummary = (text: string) => appendStepSummary(env, text);
   const token = env.GITHUB_TOKEN;
   const secrets = [env.TRUNKR_MODEL_KEY, token].filter((secret): secret is string => !!secret);
   const warn = (text: string) => process.stderr.write(`${displayName}: warning: ${text}\n`);
@@ -265,6 +278,51 @@ async function reviewPr(options: Record<string, string>, from: string): Promise<
   return 0;
 }
 
+async function reviewPush(checkout: string): Promise<0> {
+  const env = process.env;
+  const token = env.GITHUB_TOKEN;
+  const secrets = [env.TRUNKR_MODEL_KEY, token].filter((secret): secret is string => !!secret);
+  const summary = async (message: string, warning = false) => {
+    const safe = redact(message, secrets);
+    (warning ? process.stderr : process.stdout).write(`${displayName}: ${warning ? "warning: " : ""}${safe}\n`);
+    if (env.GITHUB_STEP_SUMMARY) await appendStepSummary(env, `**Push review** · ${safe}`);
+  };
+  let runDir: string | undefined;
+  try {
+    const target = await pushEvent(env);
+    if (!target.enrolled && !target.enroll) {
+      await summary("not enrolled");
+      return 0;
+    }
+    if (env.TRUNKR_SETUP_ERROR) throw Error(env.TRUNKR_SETUP_ERROR);
+    if (!token) throw Error("GITHUB_TOKEN is not set");
+    if (githubHost() === null) throw Error("GITHUB_API_URL and GITHUB_SERVER_URL name different hosts");
+    const timing = reviewWindow(env.TRUNKR_TIMEOUT_MINUTES, env.TRUNKR_JOB_STARTED_AT);
+    const apiUrl = env.GITHUB_API_URL || "https://api.github.com";
+    const gitUrl = env.GITHUB_SERVER_URL || "https://github.com";
+    const { login, ...identity } = await pushIdentity(apiUrl, token, env.TRUNKR_APP_SLUG || "github-actions", AbortSignal.timeout(30_000));
+    const forge = githubPushForge({ ...identity, repo: target.repo, token, apiUrl, gitUrl, label: "trunkr", checkName: "trunkr" });
+    const dir = await newCacheFolder(env, "runs");
+    runDir = dir;
+    const result = await runPush({
+      ...target, ...timing, now: Date.now, forge, checkout, runDir,
+      runId: env.GITHUB_RUN_ID ?? "", runAttempt: Number(env.GITHUB_RUN_ATTEMPT),
+      // The push source gives each chunk its own bare store with no working tree.
+      engine: () => engineFor(null, dir, env, "ci"),
+      config: { secrets, model: env.TRUNKR_MODEL ?? null, frequencyChecks: frequencyChecksEnabled(env) },
+    });
+    if (env.GITHUB_STEP_SUMMARY) {
+      await appendStepSummary(env, ["Posting identity · `" + login + "`", ...result.usage, ""].join("\n\n"));
+    }
+    await summary(result.status.replaceAll("-", " ") + (result.warning ? ` · ${result.warning}` : ""), result.status === "failed");
+  } catch (error) {
+    await summary(error instanceof Error ? error.message : String(error), true).catch(() => {});
+  } finally {
+    if (runDir) await rm(runDir, { recursive: true, force: true }).catch((error: unknown) => summary(String(error), true).catch(() => {}));
+  }
+  return 0;
+}
+
 async function main(args: string[]): Promise<number> {
   const command = parse(args);
   if (!command) {
@@ -274,6 +332,16 @@ async function main(args: string[]): Promise<number> {
   const { options } = command;
   const from = options.from ?? process.cwd();
   if (command.name === "review-pr") return reviewPr(options, from);
+  if (command.name === "review-push") return reviewPush(resolve(from, options.repo as string));
+  if (command.name === "enroll") {
+    try {
+      await enroll(resolve(from, options.repo as string), options.reset === "true");
+      return 0;
+    } catch (error) {
+      process.stderr.write(`${displayName}: ${error instanceof Error ? error.message : String(error)}\n`);
+      return 1;
+    }
+  }
   if (command.name === "answer") {
     try {
       await recordNoteAnswer(resolve(from, command.dir), command.key, command.answer);

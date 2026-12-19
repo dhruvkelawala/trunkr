@@ -229,6 +229,18 @@ function files(outcome: Outcome, coverage: Outcome["coverage"]) {
 
 const compact = (n: number) => n < 1000 ? String(n) : `${Number((n / 1000).toFixed(1))}k`;
 
+export function tokenUsage(outcome: Outcome, previous: FindingsState | null, head: string) {
+  // Review and recheck run concurrently, but the review's verify always starts after both.
+  let recheck = previous && previous.head !== head && previous.findings.some((item) => item.status === "open" && (item.tier === "fix" || !item.answer));
+  const rows = ["| Pass | Input | Cached | Output |", "| --- | ---: | ---: | ---: |"];
+  for (const pass of outcome.usage) {
+    const label = pass.pass === "verify" && recheck ? "Recheck" : capitalize(pass.pass);
+    if (pass.pass === "verify") recheck = false;
+    rows.push(`| ${label} | ${compact(pass.input_tokens)} | ${compact(pass.cached_input_tokens)} | ${compact(pass.output_tokens)} |`);
+  }
+  return rows.join("\n");
+}
+
 function reviewDetails(outcome: Outcome, coverage: Outcome["coverage"], context: SummaryContext) {
   const { target, base, previous } = context;
   const rows = [
@@ -246,16 +258,7 @@ function reviewDetails(outcome: Outcome, coverage: Outcome["coverage"], context:
     rows.push(`| Verify | ${verify} |`);
   }
   if (outcome.walkthrough === null) rows.push("| Walkthrough | Unavailable for this review. |");
-  if (outcome.usage.length) {
-    // Review and recheck run concurrently, but the review's verify always starts after both.
-    let recheck = previous && previous.head !== target.head && previous.findings.some((item) => item.status === "open" && (item.tier === "fix" || !item.answer));
-    rows.push("", "| Pass | Input | Cached | Output |", "| --- | ---: | ---: | ---: |");
-    for (const pass of outcome.usage) {
-      const label = pass.pass === "verify" && recheck ? "Recheck" : capitalize(pass.pass);
-      if (pass.pass === "verify") recheck = false;
-      rows.push(`| ${label} | ${compact(pass.input_tokens)} | ${compact(pass.cached_input_tokens)} | ${compact(pass.output_tokens)} |`);
-    }
-  }
+  if (outcome.usage.length) rows.push("", tokenUsage(outcome, previous, target.head));
   return fold("<b>Review details</b>", rows.join("\n"));
 }
 

@@ -1,0 +1,36 @@
+# Install as .github/workflows/trunkr-push.yml for trunkr enroll.
+name: Review pushes
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      enroll:
+        type: boolean
+        default: false
+      reset:
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  checks: write
+  issues: write
+  id-token: write
+
+jobs:
+  review:
+    uses: dhruvkelawala/trunkr/.github/workflows/review-push.yml@v0.0.7 # zizmor: ignore[unpinned-uses] Immutable trunkr release.
+    with:
+      enroll: ${{ inputs.enroll || false }}
+      reset: ${{ inputs.reset || false }}
+      runs-on: ${{ vars.TRUNKR_RUNS_ON || 'ubuntu-latest' }}
+      model-url: ${{ vars.TRUNKR_MODEL_URL }}
+      model: ${{ vars.TRUNKR_MODEL }}
+      app-client-id: ${{ vars.TRUNKR_APP_CLIENT_ID }}
+      ts-client-id: ${{ vars.TRUNKR_TS_PUSH_CLIENT_ID }}
+      ts-audience: ${{ vars.TRUNKR_TS_PUSH_AUDIENCE }}
+    secrets:
+      model-key: ${{ secrets.TRUNKR_MODEL_KEY }}
+      app-private-key: ${{ secrets.TRUNKR_APP_PRIVATE_KEY }}
