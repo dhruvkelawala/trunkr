@@ -1,0 +1,92 @@
+import { githubForge, GitHubRequestError } from "./forge.ts";
+import { githubPrForge } from "./pr-forge.ts";
+import { zipLimit, type Artifact } from "./verdict-evidence.ts";
+
+export type Job = { conclusion: string | null; steps?: { name: string; conclusion: string | null }[] };
+type Pull = { number: number; state: string; head: { sha: string } };
+type Context = {
+  repo: string; apiUrl: string; gitUrl: string; appSlug: string;
+  token: string; appToken: string; checkName: string;
+};
+
+async function boundedZip(response: Response) {
+  if (response.status === 410) return null;
+  if (!response.ok || !response.body) throw new GitHubRequestError("artifact download failed", response.status);
+  const reader = response.body.getReader();
+  const zip = new Uint8Array(zipLimit);
+  let used = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done || !value) return zip.subarray(0, used);
+    if (used + value.length > zipLimit) {
+      await reader.cancel();
+      return null;
+    }
+    zip.set(value, used);
+    used += value.length;
+  }
+}
+
+/** The Actions token only reads run data and git. PRs and checks belong to the App. */
+export function verdictForge({ repo, apiUrl, gitUrl, appSlug, token, appToken, checkName }: Context, signal: AbortSignal) {
+  const root = `${apiUrl}/repos/${repo}`;
+  const headers = (key: string) => ({ Authorization: `Bearer ${key}`, "User-Agent": "trunkr", "Accept": "application/vnd.github+json" });
+  const reader = githubForge({ token: appToken, apiUrl });
+  async function get<T>(path: string, key: string): Promise<T> {
+    const response = await fetch(root + path, { headers: headers(key), signal, redirect: "error" });
+    if (!response.ok) throw new GitHubRequestError(`GitHub GET ${path} failed (${response.status})`, response.status);
+    return await response.json() as T;
+  }
+  async function pages<T>(path: string, field: "jobs" | "artifacts"): Promise<T[]> {
+    const items: T[] = [];
+    for (let page = 1; ; page++) {
+      const result = await get<Record<typeof field, T[]> & { total_count: number }>(`${path}?per_page=100&page=${page}`, token);
+      items.push(...result[field]);
+      if (items.length === result.total_count) return items;
+      if (!result[field].length || !(items.length < result.total_count)) throw new Error(`incomplete GitHub ${field} list`);
+    }
+  }
+  return {
+    remote: githubForge({ token, gitUrl }).gitRemote(repo),
+    async associated(head: string) {
+      const numbers: number[] = [];
+      for (let page = 1; ; page++) {
+        const pulls = await get<Pull[]>(`/commits/${head}/pulls?per_page=100&page=${page}`, appToken);
+        for (const pull of pulls) if (pull.state === "open" && pull.head.sha === head) numbers.push(pull.number);
+        if (pulls.length < 100) return numbers;
+      }
+    },
+    async live(number: number) {
+      const pull = await reader.getLivePullRequest(repo, number, signal);
+      return pull.state === "open" && pull.headRepo === repo && pull.baseRepo === repo ? pull : null;
+    },
+    pr: (number: number) => githubPrForge({ target: { number, repo }, token: appToken, apiUrl, appSlug }),
+    jobs: (id: number, attempt: number) => pages<Job>(`/actions/runs/${id}/attempts/${attempt}/jobs`, "jobs"),
+    artifacts: (id: number) => pages<Artifact>(`/actions/runs/${id}/artifacts`, "artifacts"),
+    async download(id: number) {
+      const response = await fetch(`${root}/actions/artifacts/${id}/zip`, { headers: headers(token), signal, redirect: "manual" });
+      if (response.status !== 302) return boundedZip(response);
+      // The signed storage URL is a different origin. Never send it either token.
+      const location = response.headers.get("location");
+      if (!location?.startsWith("https://")) throw new Error("invalid artifact redirect");
+      try {
+        return await boundedZip(await fetch(location, { signal, redirect: "error" }));
+      } catch {
+        // Transport errors may include the signed URL.
+        throw new Error("artifact download failed");
+      }
+    },
+    async check(head: string, success: boolean, title: string, summary: string, id?: number) {
+      const response = await fetch(root + "/check-runs" + (id ? "/" + id : ""), {
+        method: id ? "PATCH" : "POST", redirect: "error", signal: AbortSignal.timeout(30_000),
+        headers: { ...headers(appToken), "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name: checkName, ...(!id && { head_sha: head }), status: "completed", conclusion: success ? "success" : "failure",
+          output: { title, summary },
+        }),
+      });
+      if (!response.ok) throw new GitHubRequestError("GitHub check write failed", response.status);
+      return (await response.json() as { id: number }).id;
+    },
+  };
+}

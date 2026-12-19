@@ -1,0 +1,27 @@
+import type { GitRemote } from "./forge.ts";
+import { anyGlob } from "./glob.ts";
+import { git } from "./git.ts";
+import { isGitHubSha } from "./pull-request.ts";
+
+const config = [
+  "diff.relative=false", "diff.noprefix=false", "diff.interHunkContext=0",
+  "diff.mnemonicPrefix=false", "diff.algorithm=myers", "diff.renames=true", "core.quotePath=true",
+].flatMap(setting => ["-c", setting]);
+
+/** Fetch objects only. Neither the index nor the working tree should ever contain PR code. */
+export async function verdictPatch(cwd: string, remote: GitRemote, base: string, head: string, patterns: string[], signal: AbortSignal) {
+  if (!isGitHubSha(base) || !isGitHubSha(head)) throw new Error("invalid PR commits");
+  await git([...config, "fetch", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules", remote.url, base, head],
+    { cwd, signal, env: remote.env });
+  const read = (...args: string[]) => git([...config, ...args], { cwd, signal });
+  const mergeBase = (await read("merge-base", base, head)).trim();
+  if (!isGitHubSha(mergeBase)) throw new Error("invalid merge base");
+  const diff = await read("diff", "--no-relative", "--no-ext-diff", "--no-textconv", "--ignore-submodules=none",
+    "--no-color", "--binary", "--full-index", "-U3", mergeBase, head);
+  const patch = diff.split("\n").filter(line => !line.startsWith("index ")).join("\n");
+  const patchId = new Bun.CryptoHasher("sha256").update(patch).digest("hex");
+  const protectedPath = anyGlob([".github/**", ...patterns]);
+  const names = await read("diff", "--name-only", "--no-renames", "-z", "--ignore-submodules=none", base, head);
+  const setup = names.split("\0").filter(path => path && protectedPath(path));
+  return { mergeBase, patchId, setup };
+}

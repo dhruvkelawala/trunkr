@@ -12,9 +12,10 @@ declare class Headers {
   get(name: string): string | null;
 }
 declare class Response {
-  constructor(body: ReadableStream | string, init?: { status?: number; headers?: Record<string, string> });
+  constructor(body: ReadableStream | Uint8Array | string, init?: { status?: number; headers?: Record<string, string> });
   static json(body: unknown, init?: { status?: number }): Response;
   readonly ok: boolean;
+  readonly body: ReadableStream | null;
   readonly status: number;
   readonly headers: Headers;
   bytes(): Promise<Uint8Array>;
@@ -42,9 +43,10 @@ declare class URL {
 }
 declare function fetch(
   url: string,
-  init?: { method?: string; headers?: Record<string, string>; body?: string; signal?: AbortSignal; redirect?: "error" },
+  init?: { method?: string; headers?: Record<string, string>; body?: string; signal?: AbortSignal; redirect?: "error" | "manual" },
 ): Promise<Response>;
 declare class TextDecoder {
+  constructor(encoding?: string, options?: { fatal?: boolean; ignoreBOM?: boolean });
   decode(bytes: Uint8Array): string;
 }
 declare class TextEncoder {
@@ -188,3 +190,8 @@ interface ArrayConstructor {
 }
 
 declare const crypto: { randomUUID(): string };
+
+declare module "node:zlib" {
+  export function inflateRawSync(data: Uint8Array, options: { maxOutputLength: number }): Uint8Array;
+  export function crc32(data: Uint8Array): number;
+}

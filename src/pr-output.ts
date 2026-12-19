@@ -277,7 +277,7 @@ function reviewDetails(outcome: Outcome, coverage: Outcome["coverage"], context:
 }
 
 export const reviewLayout = {
-  blocks, short, pathCode, headline, reviewCoverage, walkthroughSections, findingSections, promptForAgent, files, reviewDetails,
+  blocks, short, pathCode, prose, unlinked, fold, headline, reviewCoverage, walkthroughSections, findingSections, promptForAgent, files, reviewDetails,
 };
 
 export class SummaryTooLarge extends Error {}

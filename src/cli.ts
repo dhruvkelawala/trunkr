@@ -17,6 +17,7 @@ import { githubPrForge } from "./pr-forge.ts";
 import { interruptedReview } from "./pr-output.ts";
 import { prSink } from "./pr-sink.ts";
 import { pullRequest } from "./pull-request.ts";
+import { runVerdict } from "./verdict.ts";
 import { pushEvent, pushIdentity } from "./push-command.ts";
 import { githubPushForge } from "./push-forge.ts";
 import { runPush } from "./push-sink.ts";
@@ -56,6 +57,7 @@ TRUNKR_EFFORT and TRUNKR_VERIFY_EFFORT default to xhigh and medium.
 const deadlineMs = 55 * 60_000;
 
 type Command =
+  | { name: "verdict"; options: Record<string, string> }
   | { name: "review"; options: Record<string, string> }
   | { name: "enroll"; options: Record<string, string> }
   | { name: "review-push"; options: Record<string, string> }
@@ -65,6 +67,7 @@ type Command =
   | { name: "answer"; dir: string; key: string; answer: string; options: Record<string, string> };
 
 const allowed: Record<Command["name"], string[]> = {
+  verdict: ["repo", "from"],
   review: ["repo", "from", "previous", "saved-report", "out"],
   enroll: ["repo", "from"],
   "review-push": ["repo", "from"],
@@ -75,7 +78,8 @@ const allowed: Record<Command["name"], string[]> = {
 
 function parse(args: string[]): Command | null {
   const [name, ...rest] = args;
-  if (name !== "review" && name !== "review-pr" && name !== "review-push" && name !== "enroll" && name !== "replay" && name !== "answer") return null;
+  if (name !== "verdict" && name !== "review" && name !== "review-pr" && name !== "review-push" && name !== "enroll" && name !== "replay" && name !== "answer") return null;
+  if (name === "verdict" && process.env.TRUNKR_TRY_VERIFY !== "1") return null;
   const positional: string[] = [];
   const options: Record<string, string> = {};
   for (let index = 0; index < rest.length; index += 1) {
@@ -93,6 +97,7 @@ function parse(args: string[]): Command | null {
     options[arg.slice(2)] = value;
     index += 1;
   }
+  if (name === "verdict") return positional.length === 0 ? { name, options } : null;
   if (name === "review" || name === "review-pr" || name === "review-push" || name === "enroll") return positional.length === 0 && options.repo ? { name, options } : null;
   if (name === "answer") {
     const [dir, key, kind, value] = positional;
@@ -205,7 +210,7 @@ async function githubToken(host: string): Promise<string | null> {
   }
 }
 
-function changeSource(command: Exclude<Command, { name: "answer" | "review-pr" | "review-push" | "enroll" }>, runDir: string, token: string | null): ChangeSource {
+function changeSource(command: Exclude<Command, { name: "verdict" | "answer" | "review-pr" | "review-push" | "enroll" }>, runDir: string, token: string | null): ChangeSource {
   if (command.name === "review") return localTree({ repo: command.options.repo as string, runDir });
   const { head, at, base } = command.options;
   if ("source" in command) {
@@ -332,6 +337,16 @@ async function main(args: string[]): Promise<number> {
   }
   const { options } = command;
   const from = options.from ?? process.cwd();
+  if (command.name === "verdict") {
+    try {
+      const checkout = resolve(from, options.repo || process.env.GITHUB_WORKSPACE || ".");
+      process.stdout.write(`${await runVerdict(checkout, process.env)}\n`);
+      return 0;
+    } catch {
+      process.stderr.write("trunkr: could not verify\n");
+      return 1;
+    }
+  }
   if (command.name === "review-pr") return reviewPr(options, from);
   if (command.name === "review-push") return reviewPush(resolve(from, options.repo as string));
   if (command.name === "enroll") {
