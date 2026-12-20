@@ -98,7 +98,7 @@ Use a fresh, isolated runner for verification. Omit `with.runs-on` for `ubuntu-l
 
 GitHub can reuse a caller from a PR’s earlier target on a rerun. The pinned workflow reads the command from the default branch before checking out the PR head, so the caller cannot choose a different command. If setup or `TRUNKR_RUNS_ON` changes while the run is in flight, rerun verification.
 
-**PASS** means GitHub recorded success for the pinned workflow’s job and the default branch’s command on this exact PR head. The requested runner labels match the live default branch’s caller, and the protected setup files match across the recorded base, live default branch and head. Labels cannot establish the machine’s state, and a PR can weaken its own tests. The runner label check is not included in v0.0.9.
+**PASS** means GitHub recorded success for the pinned workflow’s job and the default branch’s command on this exact PR head. The requested runner labels match the live default branch’s caller, and the protected setup files match across the recorded base, live default branch and head. Labels cannot establish the machine’s state, and a PR can weaken its own tests.
 
 ## Push review
 
