@@ -43,7 +43,8 @@ function extract(zip: Uint8Array) {
       const start = local + 30 + length + u16(local + 28);
       const stop = start + u32(at + 20);
       const kind = u16(at + 40) & 0xf000;
-      if (data || size > jsonLimit || stop > u32(end + 16) || (kind && kind !== 0x8000) ||
+      // Stored entries need an explicit cap. For deflate, cap the actual output even if the size lies.
+      if (data || (method === 0 && size > jsonLimit) || stop > u32(end + 16) || (kind && kind !== 0x8000) ||
           ((u16(at + 8) | u16(local + 6)) & 1) || u16(local + 8) !== method || (method !== 0 && method !== 8)) return null;
       const bytes = zip.subarray(start, stop);
       data = method === 0 ? bytes : inflateRawSync(bytes, { maxOutputLength: jsonLimit });

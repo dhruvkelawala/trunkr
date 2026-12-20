@@ -48,7 +48,8 @@ export function alreadyPosted(comments: PrComment[], bot: number, record: Verdic
   if (!line?.endsWith(" -->")) return false;
   try {
     const previous = JSON.parse(line.slice(prefix.length, -4)) as Verdict;
-    return previous.head === record.head && previous.patchId === record.patchId && previous.verdict === record.verdict;
+    return previous.head === record.head && previous.base === record.base &&
+      previous.patchId === record.patchId && previous.verdict === record.verdict;
   } catch {
     return false;
   }

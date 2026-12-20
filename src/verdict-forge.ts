@@ -7,7 +7,7 @@ type Branch = { repo: { full_name: string } | null };
 type Pull = { number: number; state: string; head: Branch & { sha: string }; base: Branch };
 type Context = {
   repo: string; apiUrl: string; gitUrl: string; appSlug: string;
-  token: string; appToken: string; checkName: string;
+  token: string; appToken: string; checkName: string; fetch?: typeof fetch;
 };
 
 async function boundedZip(response: Response) {
@@ -29,10 +29,10 @@ async function boundedZip(response: Response) {
 }
 
 /** The Actions token only reads run data and git. PRs and checks belong to the App. */
-export function verdictForge({ repo, apiUrl, gitUrl, appSlug, token, appToken, checkName }: Context, signal: AbortSignal) {
+export function verdictForge({ repo, apiUrl, gitUrl, appSlug, token, appToken, checkName, fetch = globalThis.fetch }: Context, signal: AbortSignal) {
   const root = `${apiUrl}/repos/${repo}`;
   const headers = (key: string) => ({ Authorization: `Bearer ${key}`, "User-Agent": "trunkr", "Accept": "application/vnd.github+json" });
-  const reader = githubForge({ token: appToken, apiUrl });
+  const reader = githubForge({ token: appToken, apiUrl, fetch });
   async function get<T>(path: string, key: string): Promise<T> {
     return retryGitHub(async () => {
       const response = await fetch(root + path, { headers: headers(key), signal, redirect: "error" });
@@ -51,6 +51,16 @@ export function verdictForge({ repo, apiUrl, gitUrl, appSlug, token, appToken, c
   }
   return {
     remote: githubForge({ token, gitUrl }).gitRemote(repo),
+    async runCreatedAt(id: number) {
+      const run = await get<{ created_at: string }>(`/actions/runs/${id}`, token);
+      const createdAt = Date.parse(run.created_at);
+      if (!Number.isFinite(createdAt)) throw new Error("invalid workflow run creation time");
+      return createdAt;
+    },
+    async baseChanges(number: number) {
+      const history = await retryGitHub(() => reader.pullRequestHistory(repo, number, signal), signal);
+      return history.baseChanges;
+    },
     async defaultBranch() {
       const info = await get<{ default_branch: string }>("", token);
       if (!info.default_branch) throw new Error("missing default branch");
@@ -77,7 +87,7 @@ export function verdictForge({ repo, apiUrl, gitUrl, appSlug, token, appToken, c
       const pull = await retryGitHub(() => reader.getLivePullRequest(repo, number, signal), signal);
       return pull.state === "open" && pull.headRepo === repo && pull.baseRepo === repo ? pull : null;
     },
-    pr: (number: number) => githubPrForge({ target: { number, repo }, token: appToken, apiUrl, appSlug }),
+    pr: (number: number) => githubPrForge({ target: { number, repo }, token: appToken, apiUrl, appSlug, fetch }),
     jobs: (id: number, attempt: number) => pages<Job>(`/actions/runs/${id}/attempts/${attempt}/jobs`, "jobs"),
     artifacts: (id: number) => pages<Artifact>(`/actions/runs/${id}/artifacts`, "artifacts"),
     download: (id: number) => retryGitHub(async () => {
@@ -88,7 +98,8 @@ export function verdictForge({ repo, apiUrl, gitUrl, appSlug, token, appToken, c
       if (!location?.startsWith("https://")) throw new Error("invalid artifact redirect");
       try {
         return await boundedZip(await fetch(location, { signal, redirect: "error" }));
-      } catch {
+      } catch (error) {
+        if (error instanceof GitHubRequestError) throw error;
         // Transport errors may include the signed URL.
         throw new Error("artifact download failed");
       }

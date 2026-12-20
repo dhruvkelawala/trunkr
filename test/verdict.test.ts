@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { verdictForge } from "../src/verdict-forge.ts";
 import { verdictPatch } from "../src/verdict-patch.ts";
 import { makeRepo, type Repo, repoAt, run, subprocessTimeout, tempDir, testEnv, trunkrHome } from "./support.ts";
 
@@ -98,12 +99,18 @@ type Options = {
   pin?: string;
   defaultBranch?: string;
   retarget?: boolean;
+  retargetDuringTip?: "away" | "roundTrip";
+  baseChangeAt?: string;
+  historyErrorOn?: number;
+  createdAt?: string;
   changeDefault?: boolean;
   associated?: number[];
   secondPullLate?: boolean;
   movements?: number;
+  advanceOnReplay?: boolean;
+  advanceDuringMatch?: boolean;
   transient?: string;
-  damage?: "parent" | "inflate" | "crc" | "encrypted" | "localEncrypted" | "truncated";
+  damage?: "parent" | "inflate" | "crc" | "encrypted" | "localEncrypted" | "truncated" | "shortDirectory" | "pastEnd";
   fallback?: boolean;
   replay?: (posted: string) => { author: typeof bot; body: string }[];
   error?: string;
@@ -124,15 +131,16 @@ async function verify(options: Options = {}) {
   await checkout.write("event.json", JSON.stringify(payload));
   const site = "https://example.invalid";
   await checkout.git("config", `url.${origin.dir}.insteadOf`, `${site}/${repo}.git`);
-  const entry = options.damage === "parent" ? "xxxevidence.json" : options.entry ?? "evidence.json";
+  const entry = options.entry ?? "evidence.json";
   await origin.write(entry, JSON.stringify({
     head, base, command: "bun test", exitCode: 0, startedAt: "2026-01-01T00:00:00Z",
     finishedAt: "2026-01-01T00:00:01Z", logTail: "all green", ...options.evidence,
   }) + (options.damage === "inflate" ? " ".repeat(256 * 1024) : ""));
   const entries = [entry];
-  if (options.extraFile) {
-    entries.push(options.extraFile);
-    await origin.write(options.extraFile, "arbitrary other evidence");
+  const extraFile = options.damage === "parent" ? "xxxlog.txt" : options.extraFile;
+  if (extraFile) {
+    entries.push(extraFile);
+    await origin.write(extraFile, "arbitrary other evidence");
   }
   await origin.git("add", ...entries);
   await origin.git("archive", "--format=zip", "-o", "log.zip", (await origin.git("write-tree")).trim(), ...entries);
@@ -143,14 +151,17 @@ async function verify(options: Options = {}) {
     const central = view.getUint32(zip.length - 6, true);
     expect(view.getUint32(central, true)).toBe(0x02014b50);
     switch (options.damage) {
-      case "parent":
-        for (const at of [30, central + 46]) zip.set(new TextEncoder().encode("../evidence.json"), at);
+      case "parent": {
+        // A valid root evidence file plus a sibling that only the parent-segment guard rejects.
+        const sibling = central + 46 + view.getUint16(central + 28, true) + view.getUint16(central + 30, true);
+        expect(view.getUint32(sibling, true)).toBe(0x02014b50);
+        const local = view.getUint32(sibling + 42, true);
+        for (const at of [local + 30, sibling + 46]) zip.set(new TextEncoder().encode("../log.txt"), at);
         break;
+      }
       case "inflate":
         expect(view.getUint16(central + 10, true)).toBe(8);
         expect(view.getUint32(central + 24, true)).toBeGreaterThan(256 * 1024);
-        view.setUint32(central + 24, 123, true);
-        view.setUint32(22, 123, true);
         break;
       case "crc":
         view.setUint32(central + 16, view.getUint32(central + 16, true) ^ 1, true);
@@ -163,6 +174,19 @@ async function verify(options: Options = {}) {
         break;
       case "truncated":
         zip = zip.subarray(0, central + 12);
+        break;
+      case "shortDirectory": {
+        // Keep the EOCD intact but cut the directory short in the middle of its first record.
+        const short = new Uint8Array(central + 12 + 22);
+        short.set(zip.subarray(0, central + 12));
+        short.set(zip.subarray(-22), central + 12);
+        zip = short;
+        break;
+      }
+      case "pastEnd":
+        // Even when every listed entry parses, the declared directory must fit before the EOCD.
+        view.setUint32(zip.length - 10, zip.length - central + 1, true);
+        break;
     }
   }
   const digest = new Bun.CryptoHasher("sha256").update(zip).digest("hex");
@@ -176,6 +200,8 @@ async function verify(options: Options = {}) {
   let reads = 0;
   let associations = 0;
   let refReads = 0;
+  let historyReads = 0;
+  let retargeted = false;
   let defaults = 0;
   let retried = false;
   const server = Bun.serve({
@@ -193,7 +219,9 @@ async function verify(options: Options = {}) {
       if (path === "") return Response.json({ default_branch: ++defaults > 1 && options.changeDefault ? "next" : branch });
       if (decodeURIComponent(path) === "/git/ref/heads/" + branch) {
         const remaining = Math.max(0, (options.movements ?? 0) - refReads++);
-        return Response.json({ ref: "refs/heads/" + branch, object: { type: "commit", sha: remaining % 2 ? mergeBase : base } });
+        if (refReads === 2 && options.retargetDuringTip) retargeted = true;
+        const oldTip = remaining % 2 || (options.advanceOnReplay && !history.length) || (options.advanceDuringMatch && reads < 2);
+        return Response.json({ ref: "refs/heads/" + branch, object: { type: "commit", sha: oldTip ? mergeBase : base } });
       }
       const pull = {
         number: 7, state: "open", head: { sha: head, repo: payload.repository },
@@ -201,7 +229,7 @@ async function verify(options: Options = {}) {
       };
       if (path === "/pulls/7") {
         const sha = ++reads === options.moveOn ? "b".repeat(40) : head;
-        const ref = options.retarget && reads > 1 ? "other" : pull.base.ref;
+        const ref = (options.retarget && reads > 1) || (retargeted && options.retargetDuringTip === "away") ? "other" : pull.base.ref;
         return Response.json({ ...pull, head: { ...pull.head, sha }, base: { ...pull.base, ref } });
       }
       if (path === `/commits/${head}/pulls`) {
@@ -212,6 +240,10 @@ async function verify(options: Options = {}) {
           { ...pull, number: 10, head: { sha: head, repo: { full_name: "fork/demo" } } },
           { ...pull, number: 11, head: { ...pull.head, sha: "c".repeat(40) } },
         ]);
+      }
+      if (path === "/actions/runs/42") {
+        return Response.json({ ...payload.workflow_run, created_at: options.createdAt ?? "2026-01-01T12:00:00Z",
+          run_started_at: "2026-01-02T12:00:00Z" });
       }
       if (path === "/actions/runs/42/attempts/2/jobs") {
         const jobs = [{ conclusion: options.job ?? "success", steps: options.steps ?? [step] }];
@@ -225,8 +257,23 @@ async function verify(options: Options = {}) {
       if (path === "/actions/artifacts/33/zip") return options.gone ? new Response("", { status: 410 }) : new Response(zip);
       if (decodeURIComponent(path) === "/users/trunkr-review[bot]") return Response.json({ id: 999, login: "trunkr-review[bot]", type: "Bot" });
       if (path === "/graphql") {
+        const { query } = await request.json();
+        const pageInfo = { hasNextPage: false };
+        if (query.includes("userContentEdits")) {
+          return Response.json({ data: { repository: { pullRequest: { userContentEdits: { nodes: [], pageInfo } } } } });
+        }
+        if (query.includes("timelineItems")) {
+          if (++historyReads === options.historyErrorOn) return Response.json({ errors: [{ message: "dummy-app dummy-actions" }] });
+          const change = (createdAt: string, previousRefName: string, currentRefName: string) =>
+            ({ __typename: "BaseRefChangedEvent", createdAt, previousRefName, currentRefName });
+          const nodes = options.baseChangeAt ? [change(options.baseChangeAt, "x", branch)] : [];
+          if (retargeted && options.retargetDuringTip === "roundTrip") {
+            nodes.push(change("2026-01-02T12:01:00Z", branch, "x"), change("2026-01-02T12:02:00Z", "x", branch));
+          }
+          return Response.json({ data: { repository: { pullRequest: { timelineItems: { nodes, pageInfo } } } } });
+        }
         const nodes = history.map((comment, i) => ({ ...comment, fullDatabaseId: i + 1, editor: null, lastEditedAt: null }));
-        return Response.json({ data: { repository: { pullRequest: { comments: { nodes, pageInfo: { hasNextPage: false } } } } } });
+        return Response.json({ data: { repository: { pullRequest: { comments: { nodes, pageInfo } } } } });
       }
       if (request.method === "POST" && path === "/issues/7/comments") {
         comments.push((await request.json()).body);
@@ -339,6 +386,13 @@ test("only the newest App verdict suppresses a duplicate comment, never the chec
   expect(changed.comments.length).toBe(1);
 }, subprocessTimeout);
 
+test("a PASS on a newer base needs a fresh marker for the same head and patch", async () => {
+  const result = await verify({ advanceOnReplay: true, replay: body => [{ author: bot, body }] });
+  expect(result.comments.length).toBe(1);
+  expect(result.checks[0]?.conclusion).toBe("success");
+  expect(result.comments[0]).toContain('"base":"' + result.base + '"');
+}, subprocessTimeout);
+
 async function skipped(options: Options) {
   const result = await verify(options);
   expect(result.code).toBe(0);
@@ -348,8 +402,37 @@ async function skipped(options: Options) {
   return result;
 }
 
+test("a re-run after retargeting cannot reuse the old branch workflow, even without a listed PR", async () => {
+  for (const fallback of [false, true]) {
+    const result = await skipped({ fallback, baseChangeAt: "2026-01-01T13:00:00Z" });
+    expect(result.stdout).toContain("base changed");
+  }
+  await skipped({ baseChangeAt: "2026-01-01T12:00:00Z" });
+}, subprocessTimeout);
+
+test("a base change before the original run is eligible", async () => {
+  const result = await verify({ baseChangeAt: "2026-01-01T11:59:59Z" });
+  expect(result.checks[0]?.conclusion).toBe("success");
+}, subprocessTimeout);
+
+test("unreadable base history or timestamps fail closed before and during publication", async () => {
+  for (const options of [{ historyErrorOn: 1 }, { historyErrorOn: 2 }, { createdAt: "invalid" }, { baseChangeAt: "invalid" }]) {
+    const result = await verify(options);
+    expect(result.code).toBe(1);
+    expect(result.stderr).toMatch(/history|creation time/);
+    expect(JSON.stringify(result)).not.toContain("dummy-");
+    expect(result.comments).toEqual([]);
+    expect(result.checks).toEqual([]);
+  }
+}, subprocessTimeout);
+
+test("retargeting during the last tip read prevents publication even if the target changes back", async () => {
+  await skipped({ retargetDuringTip: "away" });
+  await skipped({ retargetDuringTip: "roundTrip" });
+}, subprocessTimeout);
+
 test("a stale head at discovery or just before publication leaves no check or comment", async () => {
-  for (const moveOn of [1, 2]) await skipped({ moveOn });
+  for (const moveOn of [1, 2, 3]) await skipped({ moveOn });
 }, subprocessTimeout);
 
 test("only the default branch qualifies, including at publication, and a pin can only narrow eligibility", async () => {
@@ -367,6 +450,10 @@ test("only the default branch qualifies, including at publication, and a pin can
 test("the payload cannot override missing, ambiguous or different live same-repo PRs", async () => {
   for (const associated of [[], [7, 8], [8]]) await skipped({ associated });
   await skipped({ secondPullLate: true });
+}, subprocessTimeout);
+
+test("a tip change during PR revalidation recomputes setup before publication", async () => {
+  await failure({ advanceDuringMatch: true, baseOnly: workflow }, "setup differs from base");
 }, subprocessTimeout);
 
 test("a moving branch gets at most three recomputations with the new tip, then skips without posting", async () => {
@@ -397,7 +484,24 @@ test("a transient GitHub read failure is retried", async () => {
   expect(result.checks.map(check => check.conclusion)).toEqual(["success"]);
 }, subprocessTimeout);
 
-for (const damage of ["parent", "inflate", "crc", "encrypted", "localEncrypted", "truncated"] as const) {
+test("a storage 503 retries the download without sending credentials to storage", async () => {
+  const location = "https://storage.invalid/zip?signature=dummy";
+  let attempts = 0;
+  const forge = verdictForge({
+    repo, token: "dummy-actions", appToken: "dummy-app", appSlug: "trunkr-review", checkName: "verify",
+    gitUrl: "https://example.invalid", apiUrl: "https://api.example.invalid",
+    fetch: async (url, init) => {
+      if (url.endsWith("/actions/artifacts/33/zip")) return new Response("", { status: 302, headers: { location } });
+      expect(url).toBe(location);
+      expect(init?.headers).toBe(undefined);
+      return ++attempts === 1 ? new Response("", { status: 503 }) : new Response("zip");
+    },
+  }, new AbortController().signal);
+  expect(await forge.download(33)).toEqual(new TextEncoder().encode("zip"));
+  expect(attempts).toBe(2);
+}, subprocessTimeout);
+
+for (const damage of ["parent", "inflate", "crc", "encrypted", "localEncrypted", "truncated", "shortDirectory", "pastEnd"] as const) {
   test("invalid ZIP fails without crashing: " + damage, async () => {
     await failure({ damage }, "evidence missing/invalid");
   }, subprocessTimeout);
