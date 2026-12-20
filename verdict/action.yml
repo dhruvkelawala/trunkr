@@ -1,0 +1,13 @@
+name: trunkr verdict
+description: Judge a completed verification run and post its check and PR comment
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      working-directory: ${{ github.action_path }}/..
+      run: |
+        set -euo pipefail
+        tools=$(mktemp -d "$RUNNER_TEMP/trunkr-verdict.XXXXXX")
+        trap 'rm -rf -- "$tools"' EXIT
+        ci/install-tools.sh "$tools" bun
+        "$tools/bin/bun" --no-env-file --config=/dev/null src/cli.ts verdict --repo "$GITHUB_WORKSPACE"

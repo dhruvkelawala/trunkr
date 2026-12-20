@@ -42,7 +42,7 @@ trunkr is an open-source (Apache-2.0), advisory-only AI code reviewer. It treats
 
 - It reviews four change sources through one pipeline: pull requests, push ranges on `main`, the local tree before pushing, and frozen replay snapshots.
 - It ports Lakitu's review method (with Argent's permission): rules and prompt from the base only, per-file rule packs plus repo rules and context, review then verify, recheck of open findings, one editable record of findings, and fail-soft everywhere.
-- It never blocks: it posts only `COMMENT` reviews and neutral check runs, and the job is always green.
+- Reviews never block. They post `COMMENT` reviews and neutral check runs, and the review job stays green.
 - It talks to any model endpoint that serves the OpenAI Responses API (`/v1/responses`). Dhruv's CLIProxyAPI on his Mac mini is one such endpoint, reached over Tailscale.
 - It posts as a GitHub App the user creates themselves, or as `github-actions[bot]` when no App is configured.
 - In later milestones it attaches evidence to findings: mutation testing on changed lines, and property and differential tests written by the model. These run in jobs that hold no secrets.
@@ -342,7 +342,7 @@ trunkr is an open-source (Apache-2.0), advisory-only AI code reviewer. It treats
   - In M5, tests written by the model need three jobs: generate tests (holds the model key, runs no repo code), run evidence (no secrets, fresh runner), then verify and publish (holds the key, reads the evidence artifact as data).
 
 ### Workflows and trust boundary
-- **Three reusable workflows** share two composite actions. `review-pr` and `review-push` use the review action. `refresh-triage` uses a separate Bun-only action.
+- **Five reusable workflows.** `review-pr` and `review-push` use the review action. `refresh-triage` and `verify-post` each use a Bun-only action. `verify-run` runs the caller’s command directly.
   - They are split because a caller must grant the union of every job's permissions in a called workflow, even for skipped jobs.
   - The caller owns the trigger events. The examples ship `pull_request` with `opened`, `ready_for_review` and `review_requested` (adding `synchronize` is a one-line change), and, for push mode, `push` to the default branch plus `workflow_dispatch` with Boolean `enroll` and `reset` inputs forwarded to `review-push`.
   - Never `pull_request_target`.
@@ -355,6 +355,11 @@ trunkr is an open-source (Apache-2.0), advisory-only AI code reviewer. It treats
   - `review-push` runs for a push to the default branch that isn't a branch deletion, or for a `workflow_dispatch` on the default branch (enrolment with `enroll: true`, or a manual resume), when the event sender is not a bot and `vars.TRUNKR_ENABLED != 'false'`. The push payload's `pusher` has no type field, so the check uses the sender. Push and dispatch runs share the serialized concurrency group.
   - `refresh-triage` runs on the default branch for a caller’s `issue_comment` events when `TRUNKR_ENABLED` is not false. A read-only job checks the PR and comment before the App key is used. A creation requires a valid command line. Edits and deletions can remove the last command. The commenter must be a trusted user or the configured App, whose public slug identifies its bot for the ID check. The summary itself cannot trigger a refresh. The live head and base repositories must both match the caller. No checkout, Tailscale or model credentials are involved.
   - Eligibility tests use real-shaped event payloads.
+- **Opt-in PR verification** (#47) uses two callers. `TRUNKR_ENABLED=false` pauses both.
+  - `verify-run` runs the PR head on a fresh runner for `pull_request`. The timed `Run verify command` step runs `verify-command` in Bash with error and pipeline failure checks. Even on failure, the job attempts to upload `trunkr-verify-evidence` with root `evidence.json` and optional `evidence-paths` matches. The manifest records head, base, command, exit code, times and up to 64 KiB of log output. Staging allows 7 MiB including overhead. The reader limits the ZIP to 8 MiB and the manifest to 256 KiB.
+  - `verify-post` runs on the default branch for a completed `workflow_run`. It accepts success or failure from the configured PR workflow path in this repository. Exactly one open same-repo PR must still have that head and target the default branch. A change of target at or after run creation skips the verdict. The job checks out only the default branch and compares `.github/**` and `setup-paths` on the head against the live default branch tip using git objects.
+  - PASS requires identical setup, exactly one `Run verify command` step and success for both that step and its job in GitHub’s jobs API. The run must have one valid evidence artifact bound to the run ID, head and GitHub digest. The artifact is untrusted display data. A PR can weaken its own tests.
+  - The App posts the check (default `trunkr verify`) and a `ship-verdict:v1` comment. A repeated verdict for the same head, base and patch skips the duplicate comment. The App key is a repository secret under the same trusted-writer model as review.
 - **Where things come from:** the prompt and rule packs come from the trunkr ref the caller pins. Repo config, context, agent docs and selection policy come from the policy commit.
   - Because the caller workflow itself comes from the change (see the trust model), the summary flags any change to the caller workflow, and the selector reviews it under the agent-instructions rule.
   - SECURITY.md states exactly which guarantees hold against which party.
@@ -367,12 +372,15 @@ trunkr is an open-source (Apache-2.0), advisory-only AI code reviewer. It treats
 - **No cache in a job that holds credentials.** No `actions/cache` and no caching setup action restores anything there. A workflow test enforces this.
 - **Concurrency:**
   - PR mode: one group per repo and PR. A review cancels in-progress work. A triage refresh joins the same group without cancelling a running review.
+  - Verification posts serialize by repository and head SHA without cancelling a running post.
   - Push mode: one group per repo and branch, without cancel-in-progress. GitHub then keeps one run going and only the newest waiting, so bursts coalesce and running reviews finish.
 - **Job permissions:**
   - `review-pr`: `contents: read`, `pull-requests: write`, `id-token: write`
   - `review-push`: `contents: read`, `checks: write`, `issues: write`, `id-token: write`
   - `refresh-triage`: `contents: read`, `pull-requests: write`, `issues: read`. Eligibility uses only `contents: read` and `pull-requests: read`.
-  
+  - `verify-run` has only `contents: read`. It has no secrets, App token, tailnet or cache.
+  - `verify-post` has `actions: read` and `contents: read`. Its App token has only `pull-requests: write` and `checks: write`.
+
   With an App, the installation token is minted with `actions/create-github-app-token`, scoped to this repo and these permissions only, and revoked at job end.
 - **Thread auto-resolve** needs Contents: write (GitHub requires it for `resolveReviewThread`), so it is opt-in and documented as a privilege increase. It is only offered with an App token.
 - **Evidence jobs (M4+):**
@@ -388,8 +396,8 @@ trunkr is an open-source (Apache-2.0), advisory-only AI code reviewer. It treats
   - The `@*` wildcard means trunkr upgrades need no console edit. The cost is trusting any ref of the private trunkr repo, which only Dhruv writes to.
   - Council members checked Tailscale's documented wildcard claim matching. The live M2 federation check is still pending.
   - The tailnet policy grants the tag only the endpoint's port.
-- **Advisory always.** trunkr's check runs are never added to required branch-protection checks. The README says so.
-- **Self-reference.** A reusable workflow can't pin its own repo's action by its own commit. Each tag updates all three reusable workflows to call their composite actions at that same tag. CI checks every self-reference. M2 uses pre-release tags (`v0.0.x`). Immutable releases are turned on for trunkr. This was checked on 2026-12-09: `gh api repos/dhruvkelawala/trunkr/immutable-releases` returned `enabled: true`. A published release's tag therefore can't be moved under a caller. The setting covers only releases published after it is on. The first `v0.0.1` was published before Dhruv turned it on, so it was deleted and republished at the same commit (`6d1210c`), and the release now shows `immutable: true`.
+- **Advisory always.** review checks are never required; a repo may require the verify check.
+- **Self-reference.** A reusable workflow can't pin its own repo's action by its own commit. Each release updates the reusable workflows that call composite actions to use that same tag. CI checks every self-reference. M2 uses pre-release tags (`v0.0.x`). Immutable releases are turned on for trunkr. This was checked on 2026-12-09: `gh api repos/dhruvkelawala/trunkr/immutable-releases` returned `enabled: true`. A published release's tag therefore can't be moved under a caller. The setting covers only releases published after it is on. The first `v0.0.1` was published before Dhruv turned it on, so it was deleted and republished at the same commit (`6d1210c`), and the release now shows `immutable: true`.
 
 ### Inputs and secrets (names use the TRUNKR_ prefix)
 - Inputs:

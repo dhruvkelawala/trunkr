@@ -8,7 +8,7 @@ Report a vulnerability privately to the maintainer, @dhruvkelawala on GitHub. Do
 
 ## Trust model
 
-trunkr is advisory. It posts `COMMENT` reviews and neutral check runs, and its jobs always succeed.
+Reviews are advisory. trunkr posts `COMMENT` reviews and neutral review checks. A repository may require the separate opt-in verification check.
 
 ### Who is trusted
 
@@ -18,13 +18,21 @@ The App private key lets its holder read code and post as the App across every r
 
 Local review treats the directory named by `--previous` as trusted findings state. Use a trunkr report directory you control. `trunkr answer` records answers there. The review and verify prompts omit the answers.
 
-### Forks and untrusted bots never reach a job that holds secrets
+### PR review and triage
 
 The reusable PR workflow requires the head and base to be in the caller's repository. It skips bot authors and bot senders before checkout, token creation, or a Tailscale join. trunkr checks the live PR again before publishing and stops if the head has moved.
 
 The optional comment workflow runs on the default branch. A read-only job checks the comment author, event and live PR repositories before the writer can use the App private key. The configured App is the only bot that can issue commands. The writer uses the pinned triage action and never checks out PR code, uses a model key or passes comment text to a shell. It trusts only the posting bot’s own summary, checks the last editor and reviewed head, and applies commands from the current conversation.
 
-### Code under review runs only inside the engine's sandbox
+### Opt-in PR verification
+
+Job A runs PR code on a fresh runner with `contents: read`, no repository secrets, no tailnet and no cache. Checkout discards its credentials. Use a disposable runner isolated from jobs that hold secrets. Treat the command output and any files it produces as untrusted.
+
+Job B runs through `workflow_run` from the default branch. It checks out only that branch, fetches git objects for comparison and runs the pinned trunkr action. It reads the run, jobs and artifact with the Actions token. It uses a repository-scoped App token to read the PR and write the comment and check. The App key remains a repository secret under the [trusted-writer model](#who-is-trusted).
+
+PASS means the exact PR head passed the command with the same workflow and declared setup files as the live default branch. GitHub must report success for both the command step and its job. Job B validates the artifact and displays escaped evidence. The artifact cannot override GitHub's result. A PR can still weaken its tests or change setup outside the declared paths.
+
+### Review engine sandbox
 
 With the Codex engine (`TRUNKR_ENGINE=codex`), the model's shell runs in Codex's sandbox (bubblewrap on Linux) with no network and a read-only filesystem. Codex gets a fresh `HOME` and `CODEX_HOME`, all its settings come from command-line overrides, and project docs, skills, plugins and every tool but the shell are off. A session stops at the first event that isn't a message, a reasoning step, a shell command or one of Codex's own error notices.
 

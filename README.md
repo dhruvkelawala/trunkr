@@ -1,6 +1,6 @@
 # trunkr
 
-trunkr is an advisory AI code reviewer for trunk-based development. It reviews pull requests, pushes to `main`, local work before you push, and replayed snapshots of past pull requests. It never blocks a merge, and it runs in your own GitHub Actions and on your own machine.
+trunkr is an advisory AI code reviewer for trunk-based development. It reviews pull requests, pushes to `main`, local work before you push, and replayed snapshots of past pull requests. Reviews never block a merge. trunkr runs in your own GitHub Actions and on your own machine.
 
 Status: early development. Nothing here is ready to use yet. `docs/spec.md` describes what is being built.
 
@@ -62,9 +62,20 @@ Enable `triage-state: true` on `review-pr` and copy [the refresh caller](example
 
 After a completed review, post a line such as `trunkr: tracked 0123456789ab #42` or `trunkr: decline 0123456789ab intentional` with a key from the summary's hidden state. Trusted commands, edits and deletions update only the summary. A moved head or a summary from an older release waits for the next review. Disable the refresh caller to resume applying commands only at review time.
 
+## Verify PRs (opt-in)
+
+For same-repository PRs targeting the default branch, trunkr can run your tests and post a separate `trunkr verify` check and PR comment. You can require this check from your GitHub App. Keep review checks optional.
+
+1. Install the App with **Pull requests** and **Checks** write access. Set repository variables `TRUNKR_APP_CLIENT_ID` and `TRUNKR_APP_SLUG` (without `[bot]`) and the repository secret `TRUNKR_APP_PRIVATE_KEY`. [Trust every writer](SECURITY.md#who-is-trusted) before adding the key.
+2. Copy [trunkr-verify.yml](examples/trunkr-verify.yml) and [trunkr-verdict.yml](examples/trunkr-verdict.yml) into `.github/workflows/` on the default branch. Pin both to the same published release containing the verifier. Keep the workflow names and paths as shown.
+3. Set `verify-command` to the Bash commands that install dependencies and run your tests on a fresh runner. Optionally list report files under `evidence-paths` with one relative glob per line. The artifact includes up to 64 KiB of log output. Files that exceed the remaining 7 MiB staging budget are skipped.
+4. In the verdict caller, list every file that controls how tests run under `setup-paths`. Include manifests, lockfiles, test configuration and scripts such as `scripts/verify/**`, one glob per line. trunkr always compares `.github/**` too. A difference from the current default branch fails verification. Land setup changes separately and rebase if the base moved.
+
+**PASS** means this exact PR head passed verification. The command and listed setup files matched the default branch, and GitHub recorded success for both the step and its job. A PR can weaken its own tests, so PASS cannot prove the change is correct.
+
 ## Push review
 
-Copy [the caller](examples/trunkr-push.yml) to `.github/workflows/trunkr-push.yml` and use a published trunkr release containing push mode. Set the branch filter to the default branch. Keep trunkr checks advisory and leave them out of required branch protection checks.
+Copy [the caller](examples/trunkr-push.yml) to `.github/workflows/trunkr-push.yml` and use a published trunkr release containing push mode. Set the branch filter to the default branch. Keep review checks advisory and leave them out of required branch protection checks.
 
 The example reads `TRUNKR_RUNS_ON`, `TRUNKR_MODEL_URL`, `TRUNKR_MODEL` and the repository secret `TRUNKR_MODEL_KEY`. For an App, set `TRUNKR_APP_CLIENT_ID` and the secret `TRUNKR_APP_PRIVATE_KEY` together. Otherwise the job uses GitHub Actions. For Tailscale, set `TRUNKR_TS_PUSH_CLIENT_ID` and `TRUNKR_TS_PUSH_AUDIENCE` together and [configure the push identity](docs/spec.md#workflows-and-trust-boundary).
 

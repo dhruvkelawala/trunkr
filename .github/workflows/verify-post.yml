@@ -1,0 +1,75 @@
+name: Post PR verification
+
+on:
+  workflow_call:
+    inputs:
+      verify-workflow-path:
+        type: string
+        default: .github/workflows/trunkr-verify.yml
+      setup-paths:
+        description: Additional setup globs to compare with the default branch, one per line
+        type: string
+      check-name:
+        type: string
+        default: trunkr verify
+      app-client-id:
+        type: string
+        required: true
+      app-slug:
+        description: Posting App slug without [bot]
+        type: string
+        required: true
+      runs-on:
+        type: string
+        default: ubuntu-latest
+    secrets:
+      app-private-key:
+        required: true
+
+jobs:
+  verdict:
+    if: >-
+      github.event_name == 'workflow_run' &&
+      github.event.action == 'completed' &&
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      github.event.workflow_run.path == inputs['verify-workflow-path'] &&
+      (github.event.workflow_run.conclusion == 'success' || github.event.workflow_run.conclusion == 'failure') &&
+      vars.TRUNKR_ENABLED != 'false'
+    runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+    concurrency:
+      group: trunkr-verdict-${{ github.repository }}-${{ github.event.workflow_run.head_sha }}
+      cancel-in-progress: false
+    steps:
+      - name: Check out the default branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/heads/${{ github.event.repository.default_branch }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Mint a token for this repository
+        id: app
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ inputs.app-client-id }}
+          private-key: ${{ secrets.app-private-key }}
+          permission-pull-requests: write
+          permission-checks: write
+
+      - name: Post the verification verdict
+        if: steps.app.outputs.app-slug == inputs.app-slug
+        uses: dhruvkelawala/trunkr/verdict@v0.0.8 # zizmor: ignore[unpinned-uses] Immutable trunkr release.
+        env:
+          TRUNKR_TRY_VERIFY: '1'
+          TRUNKR_VERIFY_WORKFLOW_PATH: ${{ inputs.verify-workflow-path }}
+          TRUNKR_VERIFY_BASE_BRANCH: ${{ github.event.repository.default_branch }}
+          TRUNKR_SETUP_PATHS: ${{ inputs.setup-paths }}
+          TRUNKR_CHECK_NAME: ${{ inputs.check-name }}
+          TRUNKR_APP_SLUG: ${{ steps.app.outputs.app-slug }}
+          TRUNKR_APP_TOKEN: ${{ steps.app.outputs.token }}
+          GITHUB_TOKEN: ${{ github.token }}

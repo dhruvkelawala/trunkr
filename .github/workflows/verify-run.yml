@@ -1,0 +1,131 @@
+name: Run PR verification
+
+on:
+  workflow_call:
+    inputs:
+      verify-command:
+        description: Bash command to run on the PR head
+        type: string
+        required: true
+      evidence-paths:
+        description: Workspace-relative file globs, one per line
+        type: string
+      runs-on:
+        type: string
+        default: ubuntu-latest
+      timeout-minutes:
+        type: number
+        default: 60
+
+jobs:
+  verify:
+    if: github.event_name == 'pull_request' && vars.TRUNKR_ENABLED != 'false'
+    runs-on: ${{ inputs.runs-on }}
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Check out the pull request head
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Run verify command
+        id: verify
+        timeout-minutes: ${{ inputs.timeout-minutes > 0 && inputs.timeout-minutes <= 60 && inputs.timeout-minutes || 60 }}
+        env:
+          VERIFY_COMMAND: ${{ inputs.verify-command }}
+        run: |
+          echo "started=$(date -u +%FT%TZ)" >> "$GITHUB_OUTPUT"
+          set +e
+          bash -eo pipefail -c "$VERIFY_COMMAND" 2>&1 | tee "$RUNNER_TEMP/trunkr-verify.log"
+          status=("${PIPESTATUS[@]}")
+          set -e
+          echo "finished=$(date -u +%FT%TZ)" >> "$GITHUB_OUTPUT"
+          echo "exit_code=${status[0]}" >> "$GITHUB_OUTPUT"
+          if (( status[0] != 0 )); then exit "${status[0]}"; fi
+          exit "${status[1]}"
+
+      - name: Collect verification evidence
+        id: evidence
+        if: always()
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          VERIFY_COMMAND: ${{ inputs.verify-command }}
+          EVIDENCE_PATHS: ${{ inputs.evidence-paths }}
+          STARTED_AT: ${{ steps.verify.outputs.started }}
+          FINISHED_AT: ${{ steps.verify.outputs.finished }}
+          EXIT_CODE: ${{ steps.verify.outputs.exit_code }}
+        run: |
+          /usr/bin/python3 -I -S - <<'PY'
+          import json, os, tempfile
+          from datetime import datetime, timezone
+          from pathlib import Path
+
+          env = os.environ
+          temp = Path(env["RUNNER_TEMP"])
+          out = Path(tempfile.mkdtemp(dir=temp, prefix="trunkr-evidence-"))
+          now = datetime.now(timezone.utc).isoformat()
+          log = temp / "trunkr-verify.log"
+          tail = ""
+          if log.is_file() and not log.is_symlink():
+              with log.open("rb") as stream:
+                  stream.seek(max(0, log.stat().st_size - 65536))
+                  tail = stream.read(65536).decode("utf-8", "replace")
+          # Decoding binary output can expand it, as can JSON escapes.
+          data = dict(head=env["HEAD_SHA"], base=env["BASE_SHA"], command=env["VERIFY_COMMAND"],
+                      exitCode=int(env["EXIT_CODE"] or 1), startedAt=env["STARTED_AT"] or now,
+                      finishedAt=env["FINISHED_AT"] or now,
+                      logTail=tail.encode()[-65536:].decode("utf-8", "ignore"))
+          manifest = json.dumps(data, ensure_ascii=False).encode()
+          while len(manifest) > 256 * 1024 and data["logTail"]:
+              data["logTail"] = data["logTail"][8192:]
+              manifest = json.dumps(data, ensure_ascii=False).encode()
+          if len(manifest) > 256 * 1024:
+              raise SystemExit("Verify command too large for evidence.json")
+          (out / "evidence.json").write_bytes(manifest)
+
+          # Leave room for ZIP headers and compression overhead under the 8 MiB limit.
+          remaining = 7 * 1024 * 1024 - len(manifest)
+          root = Path.cwd()
+          for pattern in env["EVIDENCE_PATHS"].splitlines():
+              pattern = pattern.strip()
+              if not pattern or Path(pattern).is_absolute() or ".." in Path(pattern).parts:
+                  continue
+              if pattern == "**" or pattern.endswith("/**"):
+                  pattern += "/*"
+              for path in root.glob(pattern):
+                  relative = path.relative_to(root)
+                  if any(part.startswith(".") or part == "evidence.json" for part in relative.parts):
+                      continue
+                  if any(c in str(relative) for c in '\\:"<>|*?\r\n') or path.is_symlink() or not path.is_file():
+                      continue
+                  if path.resolve() != path:
+                      continue
+                  target = out / relative
+                  overhead = 256 + 2 * len(os.fsencode(relative))
+                  if target.exists() or path.stat().st_size + overhead > remaining:
+                      continue
+                  with path.open("rb") as source:
+                      content = source.read(remaining - overhead + 1)
+                  if len(content) + overhead <= remaining:
+                      target.parent.mkdir(parents=True, exist_ok=True)
+                      target.write_bytes(content)
+                      remaining -= len(content) + overhead
+          with open(env["GITHUB_OUTPUT"], "a") as outputs:
+              print(f"directory={out}", file=outputs)
+          PY
+
+      - name: Upload verification evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: trunkr-verify-evidence
+          path: ${{ steps.evidence.outputs.directory }}
+          if-no-files-found: error
+          overwrite: true

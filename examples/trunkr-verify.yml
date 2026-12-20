@@ -1,0 +1,19 @@
+# Install as .github/workflows/trunkr-verify.yml.
+name: trunkr verify
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    uses: dhruvkelawala/trunkr/.github/workflows/verify-run.yml@v0.0.8 # zizmor: ignore[unpinned-uses] Immutable trunkr release.
+    with:
+      verify-command: |
+        npm ci
+        npm test
+      evidence-paths: |
+        reports/**/*.xml
