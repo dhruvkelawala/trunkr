@@ -75,6 +75,33 @@ async function setup() {
   };
 }
 
+test("the push check, issue, checkpoint and job summary record a verifier switch", async () => {
+  const h = await setup();
+  await h.commit();
+  const verification = { verify_model: "gpt-backup", verify_fallback: { primary: "claude-primary", status: "429" } };
+  const engine = fakeEngine({ preflight: { ok: true, verification }, review: report([finding()]) });
+  const result = await h.run({ engine: () => engine });
+  const line = "Verify ran on gpt-backup because claude-primary was unavailable (429)";
+  expect(h.mirror().verify_model).toBe("gpt-backup");
+  for (const body of [h.issue().body, h.findings()[0]!.write.output.summary]) {
+    expect(body).toContain("Tests not run.\n\n" + line);
+  }
+  expect(result.usage.join("\n")).toContain(line);
+  await h.run();
+  expect(h.issue().body).toContain(line);
+  expect(h.findings()[0]!.write.output.summary).toContain(line);
+
+  await h.commit("next change");
+  const selected = { ...verification, verify_model: "other-backup" };
+  const failed = await h.run({ engine: () => fakeEngine({ preflight: { ok: true, verification: selected }, review: "invalid" }) });
+  expect(failed.status).toBe("failed");
+  expect(h.mirror().verify_model).toBe("gpt-backup");
+  for (const text of [failed.usage.join("\n"), h.issue().body, h.checks.at(-1)!.write.output.summary]) {
+    expect(text).toContain("Selected other-backup for verify because claude-primary was unavailable (429)");
+    expect(text).not.toContain(line);
+  }
+}, subprocessTimeout);
+
 test("publishes once, blames newest changed line, keeps unattributed findings and prunes fixed after reporting", async () => {
   const h = await setup();
   const first = await h.commit();

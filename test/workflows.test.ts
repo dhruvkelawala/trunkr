@@ -131,6 +131,24 @@ describe("project CI", () => {
   });
 });
 
+test("both review workflows pass optional Pi verifier settings through the action", async () => {
+  const files = await loadWorkflows();
+  const action = await loadAction() as CompositeAction & { inputs: Record<string, unknown> };
+  const env = action.runs.steps.find(step => step.env?.TRUNKR_MODEL)?.env;
+  for (const file of ["review-pr.yml", "review-push.yml"]) {
+    const workflow = files.find(entry => entry.file === file)!.workflow;
+    const on = workflow.on as { workflow_call: { inputs: Record<string, unknown> } };
+    const args = steps(workflow).find(step => step.uses?.startsWith("dhruvkelawala/trunkr@"))?.with;
+    for (const input of ["verify-model", "verify-fallback-model", "verify-effort"]) {
+      const value = input === "verify-effort" ? "medium" : "";
+      expect(on.workflow_call.inputs[input]).toMatchObject({ type: "string", default: value });
+      expect(action.inputs[input]).toMatchObject({ default: value });
+      expect(args?.[input]).toBe("${{ inputs." + input + " }}");
+      expect(env?.["TRUNKR_" + input.toUpperCase().replaceAll("-", "_")]).toBe(args?.[input]);
+    }
+  }
+});
+
 describe("reusable PR review", () => {
   async function review() {
     const workflow = (await loadWorkflows()).find(({ file }) => file === "review-pr.yml")?.workflow;

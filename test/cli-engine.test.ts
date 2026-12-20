@@ -83,6 +83,8 @@ describe("trunkr review's engine settings", () => {
       const { report: written } = await reviewWith({ TRUNKR_MODEL_URL: endpoint.url, TRUNKR_MODEL: "gpt-6.2-sol", TRUNKR_MODEL_KEY: dummyKey, TRUNKR_PI: piPath, TRUNKR_BWRAP: bwrapPath });
 
       expect(written.status).toBe("complete");
+      expect(written.verify_model).toBe("claude-opus-5-5");
+      expect(written.verify_fallback).toBe(undefined);
       const passes = endpoint.requests.filter((request) => !JSON.stringify(request.body).includes("connectivity check"));
       const models = (verify: boolean) => [...new Set(passes.filter((request) => JSON.stringify(request.body).includes('"verdicts"') === verify).map((request) => request.body.model))];
       expect(models(false)).toEqual(["gpt-6.2-sol"]);
@@ -92,8 +94,85 @@ describe("trunkr review's engine settings", () => {
     }
   }, piTimeout);
 
+  for (const [status, message, fallback, expected] of [
+    [503, "temporary failure", "gpt-backup", "503"],
+    [429, "slow down", "gpt-6.2-sol", "429"],
+    [400, "target_unavailable", "gpt-backup", "target_unavailable"],
+    [400, "weekly quota exhausted", "gpt-backup", "quota"],
+    [400, "capacity limit reached", "gpt-backup", "capacity"],
+    [503, "API key is invalid", "gpt-backup", null],
+    [503, "The model claude-typo does not exist", "gpt-backup", null],
+    [401, "invalid API key", "gpt-backup", null],
+    [403, "forbidden: quota exceeded", "gpt-backup", null],
+    [400, "unknown model target_unavailable", "gpt-backup", null],
+    [400, "target_unavailable", "gpt-unavailable", null],
+    [400, "target_unavailable", "", null],
+  ] as const) {
+    test(`verify preflight: ${status} ${message} with fallback '${fallback}'`, async () => {
+      const endpoint = modelEndpoint(({ body }) => {
+        if (body.model === "claude-primary" || body.model === "gpt-unavailable") {
+          return new Response(JSON.stringify({ error: { message: `${message} for ${dummyKey}` } }), {
+            status, headers: { "content-type": "application/json", "x-should-retry": "false" },
+          });
+        }
+        const text = JSON.stringify(body);
+        if (text.includes("connectivity check")) return submitEmpty;
+        return text.includes('"verdicts"') ? submit(verdicts([{}])) : submit(report([finding()]));
+      });
+      try {
+        const { code, report: written, files, stderr } = await reviewWith({
+          ...given, TRUNKR_MODEL_URL: endpoint.url, TRUNKR_PI: piPath, TRUNKR_BWRAP: bwrapPath,
+          TRUNKR_VERIFY_MODEL: "claude-primary", TRUNKR_VERIFY_FALLBACK_MODEL: fallback,
+        });
+        expect(code).toBe(0);
+        expect(stderr + files).not.toContain(dummyKey);
+        const models = endpoint.requests.map(({ body }) => body.model);
+        expect(models.slice(0, 2)).toEqual([given.TRUNKR_MODEL, "claude-primary"]);
+        if (!expected) {
+          expect(written.status).toBe("failed");
+          expect(stderr).toContain("engine preflight refused");
+          expect(models.includes(fallback)).toBe(fallback === "gpt-unavailable");
+          expect(files).not.toContain("Verify ran on");
+          return;
+        }
+        expect(stderr).toBe("");
+        expect(written).toMatchObject({
+          status: "complete", verify_model: fallback, verify_fallback: { primary: "claude-primary", status: expected },
+          state: { verify_model: fallback },
+        });
+        expect(models.slice(-2)).toEqual([given.TRUNKR_MODEL, fallback]);
+        expect(endpoint.requests.some(({ body }) => body.model === fallback && JSON.stringify(body).includes("connectivity check"))).toBe(true);
+        expect(files).toContain(`Verify ran on ${fallback} because claude-primary was unavailable (${expected})`);
+      } finally {
+        endpoint.stop();
+      }
+    }, piTimeout);
+  }
+
+  test("a mid-run verify failure never switches models", async () => {
+    const endpoint = modelEndpoint(({ body }) => {
+      const text = JSON.stringify(body);
+      if (text.includes("connectivity check")) return submitEmpty;
+      if (text.includes('"verdicts"')) return Response.json({ error: { message: "target_unavailable" } }, { status: 400 });
+      return submit(report([finding()]));
+    });
+    try {
+      const { report: written, stderr } = await reviewWith({
+        ...given, TRUNKR_MODEL_URL: endpoint.url, TRUNKR_PI: piPath, TRUNKR_BWRAP: bwrapPath,
+        TRUNKR_VERIFY_MODEL: "", TRUNKR_VERIFY_FALLBACK_MODEL: "gpt-backup",
+      });
+      expect(written.status).toBe("failed");
+      expect(stderr).toContain("verify pass");
+      expect(endpoint.requests.map(({ body }) => body.model)).not.toContain("gpt-backup");
+      expect(endpoint.requests.at(-1)?.body.model).toBe("claude-opus-5-5");
+    } finally {
+      endpoint.stop();
+    }
+  }, piTimeout);
+
   const refusals: [string, Record<string, string>, string][] = [
     ["an engine it doesn't have", { TRUNKR_ENGINE: "claude" }, 'TRUNKR_ENGINE is "claude"; use pi or codex'],
+    ["a fallback the Codex engine would ignore", { TRUNKR_ENGINE: "codex", TRUNKR_VERIFY_FALLBACK_MODEL: "gpt-backup" }, "TRUNKR_VERIFY_FALLBACK_MODEL is set, but only the Pi engine honours it"],
     ["a verify model the Codex engine would ignore", { TRUNKR_ENGINE: "codex", TRUNKR_VERIFY_MODEL: "claude-opus-5-5" }, "TRUNKR_VERIFY_MODEL is set, but only the Pi engine honours it"],
   ];
   for (const [what, settings, reason] of refusals) {

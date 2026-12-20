@@ -1,6 +1,6 @@
 import { StopReview, type Change } from "./change.ts";
 import { actOn, parseState, renderState, withoutTriage, type FindingsState, type StateFinding } from "./findings.ts";
-import type { Formatted, Outcome } from "./format.ts";
+import { verifyNotice, type Formatted, type Outcome } from "./format.ts";
 import { retryGitHub } from "./forge.ts";
 import { markers } from "./markers.ts";
 import { GitHubWriteError, type InlineComment, type PrComment, type PrForge, type PrThread } from "./pr-forge.ts";
@@ -102,7 +102,8 @@ export function prSink({ target, source, forge, secrets, appendSummary, dryRun =
     await appendSummary(body);
   }
 
-  const stopped = (reason: string) => appendSummary(interruptedReview("stopped", redact(reason, secrets)) + "\n");
+  const stopped = (reason: string, outcome: Outcome) =>
+    appendSummary([interruptedReview("stopped", redact(reason, secrets)), verifyNotice(outcome)].filter(Boolean).join("\n\n") + "\n");
 
   return {
     walkthrough: true,
@@ -114,7 +115,7 @@ export function prSink({ target, source, forge, secrets, appendSummary, dryRun =
       return { self, records: state ? [{ body: renderState(state), author: self, editor: null }] : [] };
     },
     async deliver({ outcome }: Formatted) {
-      if (outcome.status === "stopped") return stopped(outcome.reason ?? "the pull request is no longer eligible");
+      if (outcome.status === "stopped") return stopped(outcome.reason ?? "the pull request is no longer eligible", outcome);
       const signal = AbortSignal.timeout(75_000);
       let stepSummary: string;
       let commandsRead = false;
@@ -150,7 +151,7 @@ export function prSink({ target, source, forge, secrets, appendSummary, dryRun =
           stepSummary = await publish(outcome, body, inline, history, base, notices, signal);
         }
       } catch (error) {
-        if (error instanceof StopReview) await stopped(error.message).catch(() => {});
+        if (error instanceof StopReview) await stopped(error.message, outcome).catch(() => {});
         else await failed(outcome, error, commandsRead, AbortSignal.timeout(30_000)).catch(() => {});
         throw error;
       }
@@ -184,7 +185,7 @@ async function readHistory(forge: PrForge, target: PrTarget, signal: AbortSignal
   const threads = ownThreads(allThreads, self);
   const stored = summary && parseState(summary.body);
   const findings = new Map(stored ? stored.findings.map((finding) => [finding.key, finding] as const) : []);
-  let stamp: Pick<FindingsState, "head" | "base"> | null = stored || null;
+  let stamp: FindingsState | null = stored || null;
   for (const [key, { root }] of threads) {
     const inline = root && parseState(root.body);
     const finding: StateFinding | undefined = inline?.findings[0];
@@ -192,7 +193,7 @@ async function readHistory(forge: PrForge, target: PrTarget, signal: AbortSignal
     findings.set(key, finding);
     if (!stamp || (stamp.head === target.head && inline.head !== target.head)) stamp = inline;
   }
-  const snapshot = stamp ? { version: 1 as const, head: stamp.head, base: stamp.base, findings: [...findings.values()] } : null;
+  const snapshot = stamp ? { ...stamp, findings: [...findings.values()] } : null;
   const state = snapshot && { ...snapshot, findings: snapshot.findings.map(withoutTriage) };
   return { self, threads, state, stored: snapshot };
 }

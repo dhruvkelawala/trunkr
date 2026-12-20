@@ -1,12 +1,12 @@
 import { displayName } from "./brand.ts";
 import type { ChangedPath, Snapshot, Sourced } from "./change.ts";
-import type { PassTiming, PassUsage } from "./engine.ts";
+import type { PassTiming, PassUsage, Verification } from "./engine.ts";
 import { actOn, renderState, type FindingsState, type KeyedFinding, type Since, type StateFinding } from "./findings.ts";
 import { markers } from "./markers.ts";
 import type { Finding, Report, Walkthrough } from "./report.ts";
 import type { LeftOut } from "./select.ts";
 
-export type Outcome = {
+export type Outcome = Partial<Verification> & {
   status: "complete" | "failed" | "stopped";
   reason: string | null;
   head: string | null;
@@ -85,6 +85,15 @@ export function snapshotLines(snapshot: Snapshot): string[] {
 
 const short = (sha: string) => `\`${sha.slice(0, 12)}\``;
 
+/** A single line, including when a configured model name contains Markdown. */
+export function verifyNotice({ verify_model, verify_fallback, verify_ran }: Partial<Verification> & { verify_ran?: boolean }): string {
+  if (!verify_model || !verify_fallback) return "";
+  const plain = (name: string) => name.replace(/[\r\n]/g, " ").replace(/[^a-zA-Z0-9 ._:/+-]/gu, char => `&#${char.codePointAt(0)};`).replaceAll("&#64;", "@\u200b");
+  const model = plain(verify_model);
+  const choice = verify_ran ? `Verify ran on ${model}` : `Selected ${model} for verify`;
+  return `${choice} because ${plain(verify_fallback.primary)} was unavailable (${plain(verify_fallback.status)})`;
+}
+
 export function format(outcome: Outcome): Formatted {
   const lines = [`<!-- ${markers.summary} -->`];
   if (outcome.state) lines.push(renderState(outcome.state));
@@ -96,6 +105,8 @@ export function format(outcome: Outcome): Formatted {
     const { score, reason, scope } = outcome.score;
     lines.push(`**Confidence ${score}/5** · ${openNotes(outcome.findings)} · ${reason}. ${scope}`, "");
   }
+  const notice = verifyNotice(outcome);
+  if (notice) lines.push(notice, "");
   if (outcome.since) {
     const { head, new: fresh, stillOpen, fixed } = outcome.since;
     lines.push(`${fresh} new · ${stillOpen} still open · ${fixed} fixed since ${short(head)}`, "");

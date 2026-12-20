@@ -93,6 +93,18 @@ async function fixture() {
 }
 
 describe("PR review delivery", () => {
+  test("discloses the verifier selection on clean and failed runs without claiming a verify pass", async () => {
+    const f = await fixture();
+    const verification = { verify_model: "backup", verify_fallback: { primary: "primary", status: "429" } };
+    for (const review of [report([]), "invalid"]) {
+      await f.run(fakeEngine({ preflight: { ok: true, verification }, review }));
+      for (const text of [f.previews.at(-1)!, f.summaries[0]!.body]) {
+        expect(text).toContain("Selected backup for verify because primary was unavailable (429)");
+        expect(text).not.toContain("Verify ran on");
+      }
+    }
+  }, subprocessTimeout);
+
   test("posts skipped files and context limits even when the report miscounts the selection", async () => {
     const f = await fixture();
     await f.repo.write("src/helper.ts", "export const limit = 5;\n");
@@ -668,6 +680,20 @@ describe("comment-triggered triage refresh", () => {
     f.pull.baseRepo = "other/app";
     expect(await check()).toBe(false);
     expect(f.writes).toEqual([]);
+  }, subprocessTimeout);
+
+  test("the PR, job summary and triage refresh keep the verifier switch and model", async () => {
+    const f = await fixture();
+    const verification = { verify_model: "gpt-backup", verify_fallback: { primary: "claude-primary", status: "503" } };
+    await f.run(fakeEngine({ preflight: { ok: true, verification }, review: report([finding()]) }), triage);
+    f.commands.push(command(body));
+    f.issues.add(42);
+    await refreshTriage(target, f.forge, signal());
+    expect(f.writes).toContain("edit summary");
+    for (const text of [f.previews[0]!, f.summaries[0]!.body]) {
+      expect(text).toContain("Tests not run.\n\nVerify ran on gpt-backup because claude-primary was unavailable (503)");
+      expect(parseState(text)?.verify_model).toBe("gpt-backup");
+    }
   }, subprocessTimeout);
 
   test("edits only the summary and matches the next same-head review byte for byte, including edits and deletion", async () => {

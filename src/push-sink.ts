@@ -2,6 +2,7 @@ import { writeFile } from "node:fs/promises";
 import type { Change } from "./change.ts";
 import { refusingEngine, type Engine } from "./engine.ts";
 import type { FindingsState, StateFinding } from "./findings.ts";
+import { verifyNotice } from "./format.ts";
 import { retryGitHub } from "./forge.ts";
 import { git } from "./git.ts";
 import { Pipeline, systemClock, type Clock, type PipelineConfig } from "./pipeline.ts";
@@ -95,16 +96,25 @@ export function pushSink(chunk: Extract<Chunk, { kind: "review" }>, state: PushS
     walkthrough: true,
     async localState() { return previous; },
     async deliver({ outcome }, change) {
-      if (outcome.usage.length) usage = `Tokens for ${span(attempt)}\n\n${tokenUsage(outcome, previous, attempt.head)}`;
+      usage = [
+        verifyNotice(outcome),
+        outcome.usage.length ? `Tokens for ${span(attempt)}\n\n${tokenUsage(outcome, previous, attempt.head)}` : "",
+      ].filter(Boolean).join("\n\n");
       if (outcome.status !== "complete" || !change || !outcome.state) {
         await finish(failure);
-        const notice = `> [!CAUTION]\n> Review ${span(attempt)} · ${failure}`;
+        const notice = [`> [!CAUTION]\n> Review ${span(attempt)} · ${failure}`, verifyNotice(outcome)].filter(Boolean).join("\n\n");
         await write.publish(atCursor(chunk, state), state, freshLoss, undefined, notice, chunk.tip);
         return;
       }
       try {
         const next = await attribute(change, state, outcome.state.findings, signal);
-        const saved = await write.checkpoint(completed(chunk, next), next);
+        const record = completed(chunk, next);
+        if (outcome.verify_model) record.verify_model = outcome.verify_model;
+        if (outcome.verify_fallback) {
+          record.verify_fallback = outcome.verify_fallback;
+          record.verify_ran = outcome.verify_ran;
+        }
+        const saved = await write.checkpoint(record, next);
         durable = true;
         await finish("succeeded");
         await write.publish(saved, next, freshLoss, { outcome, change, previous });

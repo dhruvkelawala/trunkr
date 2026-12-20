@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import type { Verification } from "./engine.ts";
 import { isStateFinding, type StateFinding, type StateRecord } from "./findings.ts";
 import { markers } from "./markers.ts";
 import { isGitHubSha as sha } from "./pull-request.ts";
@@ -16,8 +17,9 @@ export type PushState = {
 export type Parts = { generation: number; ids: number[]; count: number; digest: string };
 export type StatePart = { kind: "part"; head: string; generation: number; number: number; count: number; data: string };
 
-export type Checkpoint = {
+export type Checkpoint = Partial<Verification> & {
   kind: "checkpoint";
+  verify_ran?: boolean;
   outcome: "baseline" | "complete" | "skipped";
   enrollment: string;
   base: string;
@@ -105,7 +107,18 @@ function record(body: string): Checkpoint | Attempt | null {
   if (plan !== null && !(object(plan) && sha(plan.end) && sha(plan.policy))) return null;
   const payload = parts(item.state) ? item.state : state(item.state);
   if (!payload) return null;
-  return { kind, base, head, outcome, enrollment, policy, plan: plan as Plan | null, state: payload };
+  const { verify_model, verify_fallback } = item;
+  if (verify_model !== undefined && typeof verify_model !== "string") return null;
+  const checkpoint: Checkpoint = { kind, base, head, outcome, enrollment, policy, plan: plan as Plan | null, state: payload };
+  if (verify_model) checkpoint.verify_model = verify_model;
+  if (verify_fallback !== undefined) {
+    if (!verify_model || !object(verify_fallback)) return null;
+    const { primary, status } = verify_fallback;
+    if (typeof primary !== "string" || typeof status !== "string") return null;
+    checkpoint.verify_fallback = { primary, status };
+    if (typeof item.verify_ran === "boolean") checkpoint.verify_ran = item.verify_ran;
+  }
+  return checkpoint;
 }
 
 export function checkRecord(check: PushCheck, appId: number) {

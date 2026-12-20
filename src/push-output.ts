@@ -1,6 +1,6 @@
 import type { Change } from "./change.ts";
 import type { FindingsState } from "./findings.ts";
-import type { Outcome } from "./format.ts";
+import { verifyNotice, type Outcome } from "./format.ts";
 import { reviewLayout } from "./pr-output.ts";
 import type { Annotation } from "./push-forge.ts";
 import type { Checkpoint, PushState } from "./push-record.ts";
@@ -54,7 +54,7 @@ export function pushSummary(repo: string, record: Checkpoint, state: PushState, 
   });
   const sections = {
     loss: freshLoss && loss ? "> [!CAUTION]\n> " + loss : "",
-    notice, title: headline(outcome, coverage), gaps: gaps.join("\n"),
+    notice, title: headline(outcome, coverage), verifier: review || notice ? "" : verifyNotice(record), gaps: gaps.join("\n"),
     ...walkthroughSections(outcome, url, head, context.change, "push"),
     tables, details, fixed, prompt: promptForAgent(outcome.findings, head, true),
     files: files(outcome, coverage), review: reviewDetails(outcome, coverage, context), omitted: "",

@@ -16,6 +16,7 @@ export type PiEngineOptions = PiLaunchOptions & {
   model: string;
   /** The verify pass's model; null uses `model`. */
   verifyModel: string | null;
+  verifyFallbackModel?: string | null;
   effort: string;
   verifyEffort: string;
   /** How long preflight waits for each model's answer. Default two minutes. */
@@ -70,9 +71,30 @@ export async function piVersion(pi: string): Promise<string | null> {
   }
 }
 
+/** Pi prefixes HTTP errors with the status. Match only model errors, never stderr or a refused submission. */
+function unavailable(error: string | null): string | null {
+  if (!error) return null;
+  const status = /^(?:HTTP\s+)?(\d{3})\b/i.exec(error)?.[1];
+  if (status === "401" || status === "403") return null;
+  const words = error.toLowerCase().replace(/[_-]/g, " ");
+  // Some proxies wrap configuration errors in a retryable status.
+  if (/\b(?:unauthorized|forbidden|authentication (?:error|failed)|invalid credentials)\b/.test(words)) return null;
+  if (/\b(?:invalid|wrong|incorrect|missing|expired|revoked) (?:api )?key\b/.test(words)) return null;
+  if (/\b(?:api )?key (?:is )?(?:invalid|wrong|incorrect|missing|expired|revoked)\b/.test(words)) return null;
+  if (/\b(?:unknown|invalid|unsupported) model\b|\bmodel\b.{0,150}\b(?:not found|does not exist|not supported)\b/.test(words)) return null;
+  if (status === "429" || status === "503") return status;
+  if (/\btarget_unavailable\b/i.test(error)) return "target_unavailable";
+  const exhausted = /\b(quota|capacity) (?:is )?(?:exceeded|exhausted|depleted|reached|limit reached|unavailable)\b/.exec(words);
+  if (exhausted) return exhausted[1]!;
+  if (/\b(?:insufficient quota|(?:exceeded|exhausted|no) (?:your )?(?:current )?quota)\b/.test(words)) return "quota";
+  if (/\b(?:(?:at|over|insufficient|no) (?:available )?capacity|overloaded)\b/.test(words)) return "capacity";
+  return null;
+}
+
 export function piEngine(options: PiEngineOptions): Engine {
   const usage: PassUsage[] = [];
-  const verifyModel = options.verifyModel ?? options.model;
+  const primary = options.verifyModel ?? options.model;
+  let verifyModel = primary;
 
   async function pass(
     name: PassUsage["pass"],
@@ -90,7 +112,7 @@ export function piEngine(options: PiEngineOptions): Engine {
   }
 
   /** One session per model with the real report schema, so a wrong URL, key, model or tool handling fails before a review. */
-  async function probe(model: string, signal: AbortSignal, schema: object): Promise<Preflight> {
+  async function probe(model: string, signal: AbortSignal, schema: object): Promise<Preflight & { outage?: string | null }> {
     const limit = options.preflightTimeoutMs ?? 120_000;
     const timeout = new AbortController();
     const timer = setTimeout(() => timeout.abort(), limit);
@@ -100,7 +122,7 @@ export function piEngine(options: PiEngineOptions): Engine {
       const ran = await runPi(options, { change: null, prompt: preflightPrompt, schema, model, effort: "low" }, timeout.signal);
       if (ran.aborted && !signal.aborted) return { ok: false, reason: `${options.baseUrl} did not answer within ${limit / 1000} s for ${model}` };
       const problem = failure(ran, "preflight");
-      if (problem) return { ok: false, reason: `${model}: ${problem}` };
+      if (problem) return { ok: false, reason: `${model}: ${problem}`, outage: unavailable(ran.modelError) };
       parseReport(ran.output as string);
       return { ok: true };
     } finally {
@@ -117,11 +139,19 @@ export function piEngine(options: PiEngineOptions): Engine {
       if (version !== pinnedPi) return { ok: false, reason: `${options.pi} is Pi ${version}, and trunkr needs the pinned ${pinnedPi} (install it with ci/install-pi.sh)` };
       const sandbox = await sandboxProblem(options.bwrap);
       if (sandbox) return { ok: false, reason: sandbox };
-      for (const model of new Set([options.model, verifyModel])) {
-        const result = await probe(model, signal, schema);
-        if (!result.ok) return result;
-      }
-      return { ok: true };
+      verifyModel = primary;
+      const review = await probe(options.model, signal, schema);
+      if (!review.ok) return review;
+      const verify = primary === options.model ? review : await probe(primary, signal, schema);
+      if (verify.ok) return { ok: true, verification: { verify_model: primary } };
+
+      const fallback = options.verifyFallbackModel;
+      if (!fallback || fallback === primary || !verify.outage) return verify;
+      // A healthy review model already passed the same strict probe.
+      const backup = fallback === options.model ? review : await probe(fallback, signal, schema);
+      if (!backup.ok) return backup;
+      verifyModel = fallback;
+      return { ok: true, verification: { verify_model: fallback, verify_fallback: { primary, status: verify.outage } } };
     },
     review: ({ prompt, schema, change }, signal) =>
       pass("review", { change, prompt: prompt + hostNote("report"), schema, model: options.model, effort: options.effort }, signal),

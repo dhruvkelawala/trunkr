@@ -78,6 +78,10 @@ describe("the engine a replay records", () => {
     expect(engineInputs({ ...settings, TRUNKR_VERIFY_MODEL: "gpt-x" }, "1.7.0")).toEqual({ name: "pi", pi: "1.7.0", verifyModel: "gpt-x" });
   });
 
+  test("refuses an outage fallback that could mix verifiers in calibrated replays", () => {
+    expect(() => engineInputs({ ...settings, TRUNKR_VERIFY_FALLBACK_MODEL: "gpt-backup" }, "1.7.0")).toThrow("TRUNKR_VERIFY_FALLBACK_MODEL");
+  });
+
   test("is Codex with TRUNKR_ENGINE=codex", () => {
     expect(engineInputs({ ...settings, TRUNKR_ENGINE: "codex" }, null)).toEqual({ name: "codex" });
   });

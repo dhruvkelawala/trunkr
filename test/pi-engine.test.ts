@@ -305,8 +305,19 @@ describe("the Pi engine", () => {
     test("passes an endpoint whose model submits the real report through Pi, for each model the engine uses", async () => {
       const endpoint = modelEndpoint();
       try {
-        expect(await preflight(endpoint.url, { verifyModel: "claude-opus-5-5" })).toEqual({ ok: true });
+        expect(await preflight(endpoint.url, { verifyModel: "claude-opus-5-5" })).toEqual({ ok: true, verification: { verify_model: "claude-opus-5-5" } });
         expect(endpoint.requests.map((request) => request.body.model).sort()).toEqual(["claude-opus-5-5", "gpt-6.2-sol"]);
+      } finally {
+        endpoint.stop();
+      }
+    }, piTimeout);
+
+    test("cannot replace the review model even when it also verifies", async () => {
+      const endpoint = modelEndpoint(() => Response.json({ error: { message: "target_unavailable" } }, { status: 400 }));
+      try {
+        const result = await preflight(endpoint.url, { verifyFallbackModel: "gpt-backup" });
+        expect(result.ok).toBe(false);
+        expect(endpoint.requests.map(({ body }) => body.model)).not.toContain("gpt-backup");
       } finally {
         endpoint.stop();
       }
@@ -357,7 +368,7 @@ describe("the Pi engine", () => {
       try {
         const result = await preflight(endpoint.url, { bwrap: fake });
         if (process.platform === "darwin") {
-          expect(result).toEqual({ ok: true });
+          expect(result).toEqual({ ok: true, verification: { verify_model: "gpt-6.2-sol" } });
           expect(endpoint.requests.length).toBe(1);
         } else {
           expect(result.ok ? "" : result.reason).toContain(`bubblewrap at ${fake} can't start a sandbox: bwrap: No permissions to create new namespace`);

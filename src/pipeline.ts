@@ -1,5 +1,5 @@
 import { StopReview, type Change, type ChangeSource } from "./change.ts";
-import type { Engine, PassTiming } from "./engine.ts";
+import type { Engine, PassTiming, Verification } from "./engine.ts";
 import { format, type Outcome } from "./format.ts";
 import { loadPolicy } from "./policy.ts";
 import { renderPrompt, renderVerifyPrompt, renderWalkthroughPrompt } from "./prompt.ts";
@@ -162,6 +162,7 @@ async function run(source: ChangeSource, config: PipelineConfig, engine: Engine,
   let change: Change | null = null;
   let earlier: FindingsState | null = null;
   let preflightPassed = false;
+  let verification: Verification | undefined;
   const timings: PassTiming[] = [];
   // Passes still running; when the run stops, each is timed up to the stop.
   const inFlight = new Set<{ pass: PassTiming["pass"]; started: number }>();
@@ -184,6 +185,7 @@ async function run(source: ChangeSource, config: PipelineConfig, engine: Engine,
     const preflight = await engine.preflight(work.signal, schemas.review);
     if (!preflight.ok) throw new Error(`engine preflight refused: ${preflight.reason}`);
     preflightPassed = true;
+    verification = preflight.verification;
     earlier ??= await readEarlier(sink, work.signal);
     change = await source.resolve(work.signal);
     const walkthrough = !!(sink.walkthrough || change.snapshot?.pr.value);
@@ -233,6 +235,10 @@ async function run(source: ChangeSource, config: PipelineConfig, engine: Engine,
     };
   } finally {
     work.abort();
+  }
+  if (verification) {
+    Object.assign(outcome, verification);
+    if (outcome.status === "complete" && outcome.state) outcome.state.verify_model = verification.verify_model;
   }
   const stoppedAt = clock.now();
   outcome.timings = [...timings, ...[...inFlight].map(({ pass, started }) => ({ pass, ms: stoppedAt - started }))];

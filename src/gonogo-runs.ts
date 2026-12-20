@@ -69,6 +69,7 @@ export function engineInputs(env: Record<string, string | undefined>, piVersion:
   const choice = engineChoice(env);
   if (choice.name === "refused") throw new Error(choice.reason);
   if (choice.name === "codex") return choice;
+  if (env.TRUNKR_VERIFY_FALLBACK_MODEL) throw new Error("Unset TRUNKR_VERIFY_FALLBACK_MODEL for calibration so every replay uses the same verifier");
   if (piVersion === null) throw new Error("the Pi engine is chosen, but Pi was not found (install it with ci/install-pi.sh, set TRUNKR_PI, or set TRUNKR_ENGINE=codex)");
   return { name: "pi", pi: piVersion, verifyModel: choice.verifyModel };
 }

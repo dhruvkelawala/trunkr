@@ -14,6 +14,14 @@ on:
       effort:
         type: string
         default: xhigh
+      verify-model:
+        description: Pi verifier (defaults to claude-opus-5-5)
+        type: string
+        default: ''
+      verify-fallback-model:
+        description: Optional verifier for outages detected at preflight
+        type: string
+        default: ''
       verify-effort:
         type: string
         default: medium
@@ -152,6 +160,8 @@ jobs:
           model: ${{ inputs.model }}
           model-key: ${{ secrets.model-key }}
           effort: ${{ inputs.effort }}
+          verify-model: ${{ inputs.verify-model }}
+          verify-fallback-model: ${{ inputs.verify-fallback-model }}
           verify-effort: ${{ inputs.verify-effort }}
           review-drafts: ${{ inputs.review-drafts }}
           triage-state: ${{ inputs.triage-state }}

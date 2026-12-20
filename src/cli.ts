@@ -49,7 +49,8 @@ findings, write report.json and summary.md, and exit 0 once the review starts.
 
 The model is reached through TRUNKR_MODEL_URL, TRUNKR_MODEL and TRUNKR_MODEL_KEY.
 The engine is Pi (installed by ci/install-pi.sh, or TRUNKR_PI), whose verify pass
-uses TRUNKR_VERIFY_MODEL (default claude-opus-5-5); TRUNKR_ENGINE=codex runs
+uses TRUNKR_VERIFY_MODEL (default claude-opus-5-5). TRUNKR_VERIFY_FALLBACK_MODEL
+opts into a backup on preflight outages. TRUNKR_ENGINE=codex runs
 Codex from TRUNKR_CODEX or PATH (installed by ci/install-codex.sh) instead.
 TRUNKR_EFFORT and TRUNKR_VERIFY_EFFORT default to xhigh and medium.
 `;
@@ -145,6 +146,7 @@ async function engineFor(repo: string | null, runDir: string, env: Record<string
     // Codex's package bundles a bubblewrap, so a machine set up for Codex can run Pi's sandbox too.
     bwrap: env.TRUNKR_BWRAP || Bun.which("bwrap") || `${dirname(dirname(codex))}/codex-resources/bwrap`,
     verifyModel: choice.verifyModel,
+    verifyFallbackModel: env.TRUNKR_VERIFY_FALLBACK_MODEL || null,
     ...shared,
   });
 }

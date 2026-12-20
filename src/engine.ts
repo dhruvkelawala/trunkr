@@ -2,7 +2,13 @@ import { lstatSync, readFileSync } from "node:fs";
 import type { Change } from "./change.ts";
 import type { Finding } from "./report.ts";
 
-export type Preflight = { ok: true } | { ok: false; reason: string };
+/** Pi's selection after probing the endpoint. Never retain the endpoint's error body. */
+export type Verification = {
+  verify_model: string;
+  verify_fallback?: { primary: string; status: string };
+};
+
+export type Preflight = { ok: true; verification?: Verification } | { ok: false; reason: string };
 
 /** Tokens one model session used, as the engine reported them. */
 export type PassUsage = {
@@ -69,6 +75,8 @@ export function engineChoice(env: Record<string, string | undefined>): EngineCho
   const name = env.TRUNKR_ENGINE || "pi";
   if (name === "pi") return { name, verifyModel: env.TRUNKR_VERIFY_MODEL || defaultVerifyModel };
   if (name !== "codex") return { name: "refused", reason: `TRUNKR_ENGINE is ${JSON.stringify(name)}; use pi or codex` };
-  if (env.TRUNKR_VERIFY_MODEL) return { name: "refused", reason: "TRUNKR_VERIFY_MODEL is set, but only the Pi engine honours it" };
+  for (const setting of ["TRUNKR_VERIFY_MODEL", "TRUNKR_VERIFY_FALLBACK_MODEL"]) {
+    if (env[setting]) return { name: "refused", reason: `${setting} is set, but only the Pi engine honours it` };
+  }
   return { name };
 }

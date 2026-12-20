@@ -25,6 +25,12 @@ inputs:
   effort:
     description: Review effort
     default: xhigh
+  verify-model:
+    description: Pi verifier (defaults to claude-opus-5-5)
+    default: ''
+  verify-fallback-model:
+    description: Optional verifier for outages detected at preflight
+    default: ''
   verify-effort:
     description: Verify effort
     default: medium
@@ -77,6 +83,8 @@ runs:
         TRUNKR_MODEL: ${{ inputs.model }}
         TRUNKR_MODEL_KEY: ${{ inputs.model-key }}
         TRUNKR_EFFORT: ${{ inputs.effort }}
+        TRUNKR_VERIFY_MODEL: ${{ inputs.verify-model }}
+        TRUNKR_VERIFY_FALLBACK_MODEL: ${{ inputs.verify-fallback-model }}
         TRUNKR_VERIFY_EFFORT: ${{ inputs.verify-effort }}
         TRUNKR_MODE: ${{ inputs.mode }}
         TRUNKR_ENROLLED: ${{ inputs.enrolled }}

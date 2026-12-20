@@ -1,7 +1,7 @@
 import type { Change } from "./change.ts";
 import { actOn, renderState, score, type FindingsState, type KeyedFinding, type StateFinding } from "./findings.ts";
 import { plainFlowchart } from "./flowchart.ts";
-import { location, quotePath, type Outcome } from "./format.ts";
+import { location, quotePath, verifyNotice, type Outcome } from "./format.ts";
 import { git } from "./git.ts";
 import { markers } from "./markers.ts";
 import type { InlineComment } from "./pr-forge.ts";
@@ -125,11 +125,11 @@ export function interruptedReview(status: "failed" | "stopped", reason: string) 
 }
 
 function headline(outcome: Outcome, coverage: Outcome["coverage"]) {
-  if (outcome.status !== "complete") return interruptedReview(outcome.status, outcome.reason ?? "unknown reason");
+  if (outcome.status !== "complete") return blocks(interruptedReview(outcome.status, outcome.reason ?? "unknown reason"), verifyNotice(outcome));
   const result = coverage ? score(outcome.findings, coverage) : outcome.score;
   const heading = `## trunkr review${result ? ` · Confidence ${result.score}/5` : ""}`;
   const worst = outcome.findings[0]; // advance orders fixes before notes, worst first.
-  const scope = result?.scope ?? "";
+  const scope = blocks(result?.scope ?? "", verifyNotice(outcome));
   if (!worst) {
     const limit = coverage?.status === "nothing-selected" ? " No reviewable files selected." : "";
     return `${heading}\n\n> [!TIP]\n> No open findings.${limit} ${scope}`.trimEnd();
@@ -302,7 +302,7 @@ type Layout = {
   inlineKeys: string[];
   recheck: boolean;
 };
-type SummaryInputs = Pick<Outcome, "engine" | "model" | "verify_ran" | "dropped" | "selection" | "coverage" | "usage" | "walkthrough">;
+type SummaryInputs = Pick<Outcome, "engine" | "model" | "verify_model" | "verify_fallback" | "verify_ran" | "dropped" | "selection" | "coverage" | "usage" | "walkthrough">;
 
 function refreshMarker(outcome: Outcome, coverage: Outcome["coverage"], layout: Layout, notices: string[]) {
   const { engine, model, verify_ran, dropped, selection, usage, walkthrough } = outcome;
@@ -316,6 +316,8 @@ function refreshMarker(outcome: Outcome, coverage: Outcome["coverage"], layout: 
   for (const item of skipped ?? []) linked.add(item.path);
   const inputs: SummaryInputs = {
     engine, model, verify_ran, dropped,
+    ...(outcome.verify_model && { verify_model: outcome.verify_model }),
+    ...(outcome.verify_fallback && { verify_fallback: outcome.verify_fallback }),
     selection: selection && { selected: selection.selected.filter(item => linked.has(item.path)), leftOut: selection.leftOut },
     coverage: coverage && {
       status: coverage.status, all_changed_files: coverage.all_changed_files,

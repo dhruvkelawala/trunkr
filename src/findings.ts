@@ -31,7 +31,7 @@ export function withoutTriage(finding: StateFinding): StateFinding {
 }
 
 /** What one run hands the next: the commits it reviewed and every finding it knows of. */
-export type FindingsState = { version: 1; head: string; base: string; findings: StateFinding[] };
+export type FindingsState = { version: 1; verify_model?: string; head: string; base: string; findings: StateFinding[] };
 
 /** A comment, issue or record that may carry state, with who wrote it and who last edited it (null: never edited). */
 export type StateRecord = { body: string; author: number | null; editor: number | null };
@@ -264,11 +264,12 @@ export function parseState(text: string): FindingsState | null {
     return null;
   }
   if (typeof value !== "object" || value === null) return null;
-  const { version, head, base, findings } = value as Partial<Record<keyof FindingsState, unknown>>;
+  const { version, head, base, findings, verify_model } = value as Partial<Record<keyof FindingsState, unknown>>;
   if (version !== 1 || !isSha(head) || !isSha(base)) return null;
   if (!Array.isArray(findings) || !findings.every(isStateFinding)) return null;
   if (new Set(findings.map(({ key }) => key)).size !== findings.length) return null;
-  return { version, head, base, findings: findings.map(withTier) };
+  if (verify_model !== undefined && typeof verify_model !== "string") return null;
+  return { version, head, base, findings: findings.map(withTier), ...(verify_model ? { verify_model } : {}) };
 }
 
 /**
