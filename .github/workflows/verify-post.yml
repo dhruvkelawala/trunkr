@@ -71,6 +71,7 @@ jobs:
           TRUNKR_TRY_VERIFY: '1'
           TRUNKR_VERIFY_WORKFLOW_PATH: ${{ inputs.verify-workflow-path }}
           TRUNKR_VERIFY_BASE_BRANCH: ${{ github.event.repository.default_branch }}
+          TRUNKR_RUNS_ON_VAR: ${{ vars.TRUNKR_RUNS_ON }}
           TRUNKR_CHECK_NAME: ${{ inputs.check-name }}
           TRUNKR_APP_SLUG: ${{ steps.app.outputs.app-slug }}
           TRUNKR_APP_TOKEN: ${{ steps.app.outputs.token }}

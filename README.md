@@ -94,7 +94,7 @@ For same-repository PRs targeting the default branch, trunkr can run your tests 
 
 The Bash command must install whatever it needs on a fresh runner. Both path lists are optional arrays of repository-relative globs. Include every manifest, lockfile, test configuration file and script that controls verification in `setupPaths`. trunkr always includes `.github/**` and `.trunkr/**`. Land setup changes separately and rebase if your head has fallen behind. The evidence artifact includes up to 64 KiB of log output and skips files that exceed the remaining 7 MiB staging budget.
 
-Leave `with.runs-on` out of the verify caller for `ubuntu-latest`, or set it to one literal label for a fresh, isolated runner. Expressions such as `${{ vars.TRUNKR_RUNS_ON || 'ubuntu-latest' }}` fail verification. GitHub records the resolved label, and the verdict job lacks permission to read repository variables.
+Use a fresh, isolated runner for verification. Omit `with.runs-on` for `ubuntu-latest`, set one literal label, or use `${{ vars.TRUNKR_RUNS_ON || 'ubuntu-latest' }}`. The verdict job reads `TRUNKR_RUNS_ON` from the caller’s repository variables and falls back to `ubuntu-latest` if it is empty or unset. Other expressions fail verification because the verdict job cannot evaluate arbitrary caller expressions.
 
 GitHub can reuse a caller from a PR’s earlier target on a rerun. The pinned workflow reads the command from the default branch before checking out the PR head, so the caller cannot choose a different command. If setup changes on the default branch while the run is in flight, rerun verification.
 

@@ -94,6 +94,7 @@ type Options = {
   extraOriginalJob?: boolean;
   job?: string;
   labels?: unknown;
+  runsOnVar?: string;
   evidence?: Record<string, unknown>;
   artifact?: Record<string, unknown>;
   duplicateArtifact?: boolean;
@@ -310,6 +311,7 @@ async function verify(options: Options = {}) {
         GITHUB_EVENT_NAME: "workflow_run", GITHUB_EVENT_PATH: checkout.dir + "/event.json",
         GITHUB_TOKEN: "dummy-actions", TRUNKR_APP_TOKEN: "dummy-app", TRUNKR_APP_SLUG: "trunkr-review",
         GITHUB_API_URL: `http://127.0.0.1:${server.port}`, GITHUB_SERVER_URL: site,
+        ...(options.runsOnVar !== undefined && { TRUNKR_RUNS_ON_VAR: options.runsOnVar }),
         ...(options.pin && { TRUNKR_VERIFY_BASE_BRANCH: options.pin }),
       },
     });
@@ -458,14 +460,27 @@ test("the same pin on a different runner fails even when the command succeeded",
   expect((await verify({ caller: custom, labels: ["custom-linux"] })).checks[0]?.conclusion).toBe("success");
 }, subprocessTimeout);
 
-test("runner labels must match the entire literal list and never an expression", async () => {
-  const withRunner = (value: string) => caller("v0.0.8") + "    with:\n      runs-on: " + value + "\n";
-  const list = withRunner("[self-hosted, linux]");
+const withRunner = (value: string) => caller("v0.0.8") + "    with:\n      runs-on: " + value + "\n";
+const runnerExpression = "${{ vars.TRUNKR_RUNS_ON || 'ubuntu-latest' }}";
+
+test("the documented runner expression uses the repository variable or its fallback", async () => {
+  const workflow = withRunner(runnerExpression);
+  const custom = { caller: workflow, runsOnVar: "custom-linux" };
+  expect((await verify({ ...custom, labels: ["custom-linux"] })).checks[0]?.conclusion).toBe("success");
+  await failure(custom, "runner differs from the default branch's caller");
+  expect((await verify({ caller: workflow })).checks[0]?.conclusion).toBe("success");
+  const compact = withRunner("${{vars.TRUNKR_RUNS_ON||'ubuntu-latest'}}");
+  expect((await verify({ caller: compact, runsOnVar: "" })).checks[0]?.conclusion).toBe("success");
+}, subprocessTimeout);
+
+test("other runner expressions and non-string inputs fail closed", async () => {
   const reason = "runner differs from the default branch's caller";
-  expect((await verify({ caller: list, labels: ["self-hosted", "linux"] })).checks[0]?.conclusion).toBe("success");
-  await failure({ caller: list, labels: ["linux"] }, reason);
-  await failure({ caller: list, labels: ["linux", "self-hosted"] }, reason);
-  await failure({ caller: withRunner("${{ vars.TRUNKR_RUNS_ON || 'ubuntu-latest' }}") }, reason);
+  const other = "${{ vars.OTHER || 'ubuntu-latest' }}";
+  await failure({ caller: withRunner(other) }, reason);
+  await failure({ caller: withRunner(other), labels: [other] }, reason);
+  await failure({ caller: withRunner('"' + runnerExpression + ' "') }, reason);
+  await failure({ caller: withRunner("[self-hosted, linux]"), labels: ["self-hosted", "linux"] }, reason);
+  await failure({ caller: withRunner("[ubuntu-latest]") }, reason);
   await failure({ caller: withRunner("[]"), labels: [] }, reason);
   await failure({ caller: withRunner("null") }, reason);
   await failure({ caller: caller("v0.0.8") + "    with: ${{ inputs }}\n" }, reason);

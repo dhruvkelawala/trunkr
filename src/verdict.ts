@@ -56,14 +56,16 @@ function trustedCaller(caller: string, run: WorkflowRun, attempt: number) {
   return matches ? job : null;
 }
 
-function matchesRunner(caller: CallerJob, labels: string[]) {
-  // GitHub reports resolved labels. actions: read cannot resolve the caller's variables.
+const runnerExpression = /^\$\{\{\s*vars\.TRUNKR_RUNS_ON\s*\|\|\s*'ubuntu-latest'\s*\}\}$/;
+
+function matchesRunner(caller: CallerJob, labels: string[], runsOnVar: string | undefined) {
   const inputs = caller.with === undefined ? {} : caller.with;
   if (!inputs || typeof inputs !== "object" || Array.isArray(inputs)) return false;
   const { "runs-on": runner = "ubuntu-latest" } = inputs;
-  const expected = Array.isArray(runner) ? runner : [runner];
-  return Array.isArray(labels) && expected.length > 0 && labels.length === expected.length &&
-    expected.every((label, i) => typeof label === "string" && label.trim() && !label.includes("${{") && label === labels[i]);
+  if (typeof runner !== "string") return false;
+  const expected = runnerExpression.test(runner) ? runsOnVar || "ubuntu-latest" : runner;
+  return !!expected.trim() && !expected.includes("${{") &&
+    Array.isArray(labels) && labels.length === 1 && labels[0] === expected;
 }
 
 function judge(job: Job | null): { failure: string | null; recorded?: string; passed?: boolean } {
@@ -130,7 +132,7 @@ export async function runVerdict(checkout: string, env: Record<string, string | 
     const reasons: string[] = [];
     if (setup.length) reasons.push("setup differs from base");
     if (!trusted) reasons.push("untrusted verification workflow");
-    else if (job && !matchesRunner(trusted, job.labels)) reasons.push("runner differs from the default branch's caller");
+    else if (job && !matchesRunner(trusted, job.labels, env.TRUNKR_RUNS_ON_VAR)) reasons.push("runner differs from the default branch's caller");
     if (changedOnBase) reasons.push("verify config changed on base; re-run");
     if (failure) reasons.push(failure);
     if (!evidence) reasons.push("evidence missing/invalid");

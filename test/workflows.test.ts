@@ -628,6 +628,7 @@ describe("opt-in PR verification", () => {
       TRUNKR_APP_SLUG: "${{ steps.app.outputs.app-slug }}", TRUNKR_CHECK_NAME: "${{ inputs.check-name }}",
       TRUNKR_VERIFY_WORKFLOW_PATH: "${{ inputs.verify-workflow-path }}",
       TRUNKR_VERIFY_BASE_BRANCH: "${{ github.event.repository.default_branch }}",
+      TRUNKR_RUNS_ON_VAR: "${{ vars.TRUNKR_RUNS_ON }}",
     });
     expect(verdict?.if).toBe(undefined);
     const action = await loadAction("verdict/action.yml");
