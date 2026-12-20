@@ -1,0 +1,15 @@
+# trunkr verifies its own PRs (#47 live trial).
+name: trunkr verify
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    uses: dhruvkelawala/trunkr/.github/workflows/verify-run.yml@f026585fa362be07873e34d953095186381cf416 # v0.0.10
+    with:
+      runs-on: ${{ vars.TRUNKR_RUNS_ON || 'ubuntu-latest' }}

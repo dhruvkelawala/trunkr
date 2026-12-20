@@ -1,7 +1,14 @@
 {
   "verify": {
-    "command": "ci/install-tools.sh \"$RUNNER_TEMP/tools\" bun\nexport PATH=\"$RUNNER_TEMP/tools/bin:$PATH\"\nbun install --frozen-lockfile --ignore-scripts\nbun run typecheck\nbun run test test/verdict.test.ts test/workflows.test.ts",
-    "setupPaths": ["package.json", "bun.lock", "bunfig.toml", "tsconfig.json", "ci/**", "scripts/**"],
+    "command": "if [ -e trial-verify-fail ]; then echo \"trial failure marker present\"; exit 1; fi\nci/install-tools.sh \"$RUNNER_TEMP/tools\" bun\nexport PATH=\"$RUNNER_TEMP/tools/bin:$PATH\"\nbun install --frozen-lockfile --ignore-scripts\nbun run typecheck\nbun run test test/verdict.test.ts test/workflows.test.ts",
+    "setupPaths": [
+      "package.json",
+      "bun.lock",
+      "bunfig.toml",
+      "tsconfig.json",
+      "ci/**",
+      "scripts/**"
+    ],
     "evidencePaths": []
   }
 }

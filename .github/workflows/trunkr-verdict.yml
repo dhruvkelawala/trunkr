@@ -1,0 +1,20 @@
+name: Post trunkr verdict
+
+on:
+  workflow_run: # zizmor: ignore[dangerous-triggers] Only base is checked out. The artifact is data and the jobs API decides the result.
+    workflows: ["trunkr verify"]
+    types: [completed]
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  verdict:
+    uses: dhruvkelawala/trunkr/.github/workflows/verify-post.yml@f026585fa362be07873e34d953095186381cf416 # v0.0.10
+    with:
+      runs-on: ${{ vars.TRUNKR_RUNS_ON || 'ubuntu-latest' }}
+      app-client-id: ${{ vars.TRUNKR_APP_CLIENT_ID }}
+      app-slug: trunkr-review
+    secrets:
+      app-private-key: ${{ secrets.TRUNKR_APP_PRIVATE_KEY }}
