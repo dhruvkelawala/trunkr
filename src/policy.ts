@@ -1,7 +1,7 @@
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import type { Change } from "./change.ts";
-import { git, gitBytes } from "./git.ts";
+import { git, gitBytes, type GitOptions } from "./git.ts";
 import { isPlainTreePath } from "./ignores.ts";
 import { assemble, type NamedRule } from "./rules.ts";
 
@@ -43,7 +43,7 @@ function stringList(value: unknown, field: string, where: string): string[] {
   return value;
 }
 
-function parseConfig(text: string, where: string): RepoConfig {
+function configObject(text: string, where: string) {
   let raw: unknown;
   try {
     raw = JSON.parse(text);
@@ -51,7 +51,11 @@ function parseConfig(text: string, where: string): RepoConfig {
     throw new PolicyError(`${where} is not valid JSON`);
   }
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) throw new PolicyError(`${where} must be a JSON object`);
-  const config = raw as Record<string, unknown>;
+  return raw as Record<string, unknown>;
+}
+
+function parseConfig(text: string, where: string): RepoConfig {
+  const config = configObject(text, where);
   const rules = config.rules ?? [];
   if (!Array.isArray(rules) || rules.some((rule) => typeof rule?.path !== "string" || typeof rule?.rule !== "string")) {
     throw new PolicyError(`${where}: each rule needs a "path" and a "rule" string`);
@@ -64,12 +68,11 @@ function parseConfig(text: string, where: string): RepoConfig {
   };
 }
 
-/** Reads the policy commit's config, context, `.gitignore` files and tracked paths, and assembles its rules. Nothing comes from the head or the working tree. */
-export async function loadPolicy(change: Change): Promise<Policy> {
-  const commit = change.policyCommit;
-  const options = { cwd: change.git.GIT_DIR, env: { GIT_DIR: change.git.GIT_DIR, GIT_ATTR_SOURCE: change.git.GIT_ATTR_SOURCE } };
-  const tree: TreeEntry[] = new TextDecoder()
-    .decode(await gitBytes(["ls-tree", "-r", "-z", "--full-tree", commit], options))
+const regular = (entry: TreeEntry) => entry.mode === "100644" || entry.mode === "100755";
+
+async function policyTree(commit: string, options: GitOptions, ...paths: string[]): Promise<TreeEntry[]> {
+  return new TextDecoder()
+    .decode(await gitBytes(["ls-tree", "-r", "-z", "--full-tree", commit, "--", ...paths], options))
     .split("\0")
     .filter(Boolean)
     .map((line) => {
@@ -77,8 +80,41 @@ export async function loadPolicy(change: Change): Promise<Policy> {
       const [mode = "", , object = ""] = line.slice(0, tab).split(" ");
       return { mode, object, path: line.slice(tab + 1) };
     });
+}
+
+/** Read only a regular file from the given commit, never a checkout or a symlink. */
+export async function policyFile(commit: string, path: string, options: GitOptions) {
+  if (!isPlainTreePath(path)) throw new PolicyError("invalid policy path");
+  const entries = await policyTree(commit, options, ":(literal)" + path);
+  const entry = entries.find(item => item.path === path && regular(item));
+  if (!entry) throw new PolicyError(`${path} missing at ${commit.slice(0, 12)}`);
+  return git(["cat-file", "blob", entry.object], options);
+}
+
+export async function verifyConfig(commit: string, options: GitOptions) {
+  const where = `${configPath} at ${commit.slice(0, 12)}`;
+  const { verify } = configObject(await policyFile(commit, configPath, options), where);
+  if (!verify || typeof verify !== "object" || Array.isArray(verify)) throw new PolicyError(`${where}: missing verify object`);
+  const { command, setupPaths, evidencePaths } = verify as Record<string, unknown>;
+  if (typeof command !== "string" || !command.trim() || command.includes("\0")) {
+    throw new PolicyError(`${where}: verify.command must be a non-empty Bash command`);
+  }
+  function paths(value: unknown, field: string) {
+    const patterns = stringList(value, field, where);
+    if (patterns.some(path => !isPlainTreePath(path) || path.trim() !== path || /[\r\n\0]/.test(path))) {
+      throw new PolicyError(`${where}: ${field} must contain repository-relative globs`);
+    }
+    return patterns;
+  }
+  return { command, setupPaths: paths(setupPaths, "verify.setupPaths"), evidencePaths: paths(evidencePaths, "verify.evidencePaths") };
+}
+
+/** Reads the policy commit's config, context, `.gitignore` files and tracked paths, and assembles its rules. Nothing comes from the head or the working tree. */
+export async function loadPolicy(change: Change): Promise<Policy> {
+  const commit = change.policyCommit;
+  const options = { cwd: change.git.GIT_DIR, env: { GIT_DIR: change.git.GIT_DIR, GIT_ATTR_SOURCE: change.git.GIT_ATTR_SOURCE } };
+  const tree = await policyTree(commit, options);
   const blob = (entry: TreeEntry) => gitBytes(["cat-file", "blob", entry.object], options);
-  const regular = (entry: TreeEntry) => entry.mode === "100644" || entry.mode === "100755";
 
   const configEntry = tree.find((entry) => entry.path === configPath && regular(entry));
   const where = `${configPath} at ${commit.slice(0, 12)}`;

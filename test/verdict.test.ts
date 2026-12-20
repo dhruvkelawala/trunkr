@@ -71,14 +71,19 @@ test("rx ship-verdict:v1 compatibility includes UTF-8 replacement decoding", asy
   await checkout.git("config", "diff.interHunkContext", "3");
   await checkout.git("config", "diff.renames", "false");
   await checkout.git("config", "core.quotePath", "false");
-  const patch = await verdictPatch(checkout.dir, { url: origin.dir, env: {} }, base, head, [], new AbortController().signal);
+  const patch = await verdictPatch(checkout.dir, { url: origin.dir, env: {} }, base, head, new AbortController().signal);
   expect(patch).toEqual({
-    mergeBase, patchId: "49111765d77411b7715ce4683a5433b251ac7df65e77d84487f4a0f26f311977", setup: [],
+    mergeBase, patchId: "49111765d77411b7715ce4683a5433b251ac7df65e77d84487f4a0f26f311977",
   });
   expect((await checkout.git("rev-parse", "HEAD")).trim()).toBe(mergeBase);
 }, subprocessTimeout);
 
-const step = { name: "Run verify command", conclusion: "success" };
+const configPath = ".trunkr/config.json";
+const config = JSON.stringify({ verify: { command: "bun test", setupPaths: ["package.json", "scripts/verify/**"] } });
+const reusable = "dhruvkelawala/trunkr/.github/workflows/verify-run.yml";
+const trusted = { path: reusable + "@v0.0.8", ref: "refs/tags/v0.0.8", sha: "a".repeat(40) };
+const caller = (pin: string) => `jobs:\n  verify:\n    uses: ${reusable}@${pin}\n`;
+const step = { name: "Run verify command (base BASE)", conclusion: "success" };
 const bot = { __typename: "Bot", login: "trunkr-review", databaseId: 999 };
 type Check = { name: string; head_sha: string; conclusion: string; output: { title: string; summary: string } };
 type Options = {
@@ -86,6 +91,7 @@ type Options = {
   baseOnly?: string;
   steps?: typeof step[];
   secondJob?: boolean;
+  extraOriginalJob?: boolean;
   job?: string;
   evidence?: Record<string, unknown>;
   artifact?: Record<string, unknown>;
@@ -99,10 +105,12 @@ type Options = {
   pin?: string;
   defaultBranch?: string;
   retarget?: boolean;
-  retargetDuringTip?: "away" | "roundTrip";
-  baseChangeAt?: string;
-  historyErrorOn?: number;
-  createdAt?: string;
+  retargetDuringTip?: boolean;
+  caller?: string;
+  references?: unknown;
+  attempt?: number;
+  oldSetup?: string;
+  config?: string;
   changeDefault?: boolean;
   associated?: number[];
   secondPullLate?: boolean;
@@ -118,11 +126,20 @@ type Options = {
 
 async function verify(options: Options = {}) {
   const { checkout, origin, head, base, mergeBase } = await splitHistory({
-    app: "old\n", [workflow]: "verify\n",
+    app: "old\n", [workflow]: options.caller ?? caller("v0.0.8"), [configPath]: options.config ?? config,
   }, async pr => {
     await pr.write("app", "new\n");
     if (options.extra) await pr.write(options.extra, "different");
   }, options.baseOnly);
+  let recorded = mergeBase;
+  if (options.oldSetup) {
+    await origin.git("checkout", "-qb", "earlier", mergeBase);
+    await origin.write(options.oldSetup, options.oldSetup === configPath ? config.replace("bun test", "true") : "old setup");
+    await origin.git("add", ".");
+    await origin.git("commit", "-qm", "older setup");
+    recorded = (await origin.git("rev-parse", "HEAD")).trim();
+    await origin.git("checkout", "-q", "main");
+  }
   const payload = event(head);
   const branch = options.defaultBranch ?? "main";
   payload.workflow_run.pull_requests[0]!.base.ref = options.payloadBase ?? branch;
@@ -200,7 +217,6 @@ async function verify(options: Options = {}) {
   let reads = 0;
   let associations = 0;
   let refReads = 0;
-  let historyReads = 0;
   let retargeted = false;
   let defaults = 0;
   let retried = false;
@@ -229,7 +245,7 @@ async function verify(options: Options = {}) {
       };
       if (path === "/pulls/7") {
         const sha = ++reads === options.moveOn ? "b".repeat(40) : head;
-        const ref = (options.retarget && reads > 1) || (retargeted && options.retargetDuringTip === "away") ? "other" : pull.base.ref;
+        const ref = (options.retarget && reads > 1) || retargeted ? "other" : pull.base.ref;
         return Response.json({ ...pull, head: { ...pull.head, sha }, base: { ...pull.base, ref } });
       }
       if (path === `/commits/${head}/pulls`) {
@@ -242,12 +258,16 @@ async function verify(options: Options = {}) {
         ]);
       }
       if (path === "/actions/runs/42") {
-        return Response.json({ ...payload.workflow_run, created_at: options.createdAt ?? "2026-01-01T12:00:00Z",
-          run_started_at: "2026-01-02T12:00:00Z" });
+        return Response.json({ ...payload.workflow_run, run_attempt: options.attempt ?? 2,
+          referenced_workflows: options.references === undefined ? [trusted] : options.references });
+      }
+      if (path === "/actions/runs/42/attempts/1/jobs") {
+        return Response.json({ total_count: options.extraOriginalJob ? 2 : 1, jobs: [{ conclusion: "failure", steps: [] }] });
       }
       if (path === "/actions/runs/42/attempts/2/jobs") {
-        const jobs = [{ conclusion: options.job ?? "success", steps: options.steps ?? [step] }];
-        if (options.secondJob) return Response.json({ total_count: 2, jobs: url.search.includes("page=2") ? [{ conclusion: "success", steps: [step] }] : jobs });
+        const steps = (options.steps ?? [step]).map(item => ({ ...item, name: item.name.replace("BASE", recorded) }));
+        const jobs = [{ conclusion: options.job ?? "success", steps }];
+        if (options.secondJob) return Response.json({ total_count: 2, jobs: url.search.includes("page=2") ? [{ conclusion: "success", steps: [] }] : jobs });
         return Response.json({ total_count: jobs.length, jobs });
       }
       if (path === "/actions/runs/42/artifacts") {
@@ -259,19 +279,7 @@ async function verify(options: Options = {}) {
       if (path === "/graphql") {
         const { query } = await request.json();
         const pageInfo = { hasNextPage: false };
-        if (query.includes("userContentEdits")) {
-          return Response.json({ data: { repository: { pullRequest: { userContentEdits: { nodes: [], pageInfo } } } } });
-        }
-        if (query.includes("timelineItems")) {
-          if (++historyReads === options.historyErrorOn) return Response.json({ errors: [{ message: "dummy-app dummy-actions" }] });
-          const change = (createdAt: string, previousRefName: string, currentRefName: string) =>
-            ({ __typename: "BaseRefChangedEvent", createdAt, previousRefName, currentRefName });
-          const nodes = options.baseChangeAt ? [change(options.baseChangeAt, "x", branch)] : [];
-          if (retargeted && options.retargetDuringTip === "roundTrip") {
-            nodes.push(change("2026-01-02T12:01:00Z", branch, "x"), change("2026-01-02T12:02:00Z", "x", branch));
-          }
-          return Response.json({ data: { repository: { pullRequest: { timelineItems: { nodes, pageInfo } } } } });
-        }
+        if (query.includes("userContentEdits") || query.includes("timelineItems")) return new Response("", { status: 403 });
         const nodes = history.map((comment, i) => ({ ...comment, fullDatabaseId: i + 1, editor: null, lastEditedAt: null }));
         return Response.json({ data: { repository: { pullRequest: { comments: { nodes, pageInfo } } } } });
       }
@@ -299,7 +307,6 @@ async function verify(options: Options = {}) {
         GITHUB_TOKEN: "dummy-actions", TRUNKR_APP_TOKEN: "dummy-app", TRUNKR_APP_SLUG: "trunkr-review",
         GITHUB_API_URL: `http://127.0.0.1:${server.port}`, GITHUB_SERVER_URL: site,
         ...(options.pin && { TRUNKR_VERIFY_BASE_BRANCH: options.pin }),
-        TRUNKR_SETUP_PATHS: "package.json\nscripts/verify/**",
       },
     });
     if (options.replay) {
@@ -346,7 +353,7 @@ async function failure(options: Options, reason: string) {
 }
 
 test("setup must match the live base, including changes only on base since branching", async () => {
-  for (const options of [{ extra: workflow }, { baseOnly: "scripts/verify/run" }]) {
+  for (const options of [{ extra: workflow }, { extra: configPath }, { extra: ".trunkr/rules" }, { extra: "package.json" }, { baseOnly: "scripts/verify/run" }]) {
     const body = await failure(options, "setup differs from base");
     expect(body).toContain(options.extra ?? options.baseOnly);
   }
@@ -354,10 +361,25 @@ test("setup must match the live base, including changes only on base since branc
 
 test("only a single successful Run verify command in a successful job can pass, even across pages", async () => {
   await failure({ steps: [{ ...step, name: step.name + " " }] }, "step missing");
-  await failure({ secondJob: true }, "several steps");
+  await failure({ steps: [{ ...step, name: "Run verify command" }] }, "step missing");
+  await failure({ steps: [step, step] }, "several steps");
+  await failure({ secondJob: true }, "expected one verification job");
   await failure({ job: "failure" }, "job failed");
   const forged = await failure({ steps: [{ ...step, conclusion: "failure" }], job: "failure" }, "step failed");
   expect(forged).toContain("disagrees");
+}, subprocessTimeout);
+
+test("a partial re-run cannot hide an extra job from the original attempt", async () => {
+  await failure({ extraOriginalJob: true }, "expected one verification job");
+}, subprocessTimeout);
+
+test("invalid live config fails closed even when the step and job succeeded", async () => {
+  for (const config of ["{", "{}", '{"verify":{"command":"true","setupPaths":false}}']) {
+    const result = await verify({ config });
+    expect(result.code).toBe(1);
+    expect(result.comments).toEqual([]);
+    expect(result.checks[0]).toMatchObject({ conclusion: "failure", output: { title: "could not verify" } });
+  }
 }, subprocessTimeout);
 
 test("invalid artifact metadata, ZIP layout or evidence schema fails without an evidence reference", async () => {
@@ -402,33 +424,42 @@ async function skipped(options: Options) {
   return result;
 }
 
-test("a re-run after retargeting cannot reuse the old branch workflow, even without a listed PR", async () => {
+test("a retargeted re-run or a closed sibling PR sharing this head cannot substitute another workflow", async () => {
   for (const fallback of [false, true]) {
-    const result = await skipped({ fallback, baseChangeAt: "2026-01-01T13:00:00Z" });
-    expect(result.stdout).toContain("base changed");
-  }
-  await skipped({ baseChangeAt: "2026-01-01T12:00:00Z" });
-}, subprocessTimeout);
-
-test("a base change before the original run is eligible", async () => {
-  const result = await verify({ baseChangeAt: "2026-01-01T11:59:59Z" });
-  expect(result.checks[0]?.conclusion).toBe("success");
-}, subprocessTimeout);
-
-test("unreadable base history or timestamps fail closed before and during publication", async () => {
-  for (const options of [{ historyErrorOn: 1 }, { historyErrorOn: 2 }, { createdAt: "invalid" }, { baseChangeAt: "invalid" }]) {
-    const result = await verify(options);
-    expect(result.code).toBe(1);
-    expect(result.stderr).toMatch(/history|creation time/);
-    expect(JSON.stringify(result)).not.toContain("dummy-");
-    expect(result.comments).toEqual([]);
-    expect(result.checks).toEqual([]);
+    await failure({ fallback, references: [] }, "untrusted verification workflow");
+    await failure({ fallback, references: [{ ...trusted, path: trusted.path.replace("trunkr/", "other/") }] }, "untrusted verification workflow");
   }
 }, subprocessTimeout);
 
-test("retargeting during the last tip read prevents publication even if the target changes back", async () => {
-  await skipped({ retargetDuringTip: "away" });
-  await skipped({ retargetDuringTip: "roundTrip" });
+test("a trusted re-run can PASS after retargeting or closing a sibling because the command came from the default branch", async () => {
+  for (const fallback of [false, true]) {
+    const result = await verify({ fallback, evidence: { command: "true" } });
+    expect(result.checks[0]?.conclusion).toBe("success");
+  }
+}, subprocessTimeout);
+
+test("only the caller's single immutable release or full SHA qualifies for this attempt", async () => {
+  const sha = { path: reusable + "@" + trusted.sha, sha: trusted.sha };
+  expect((await verify({ caller: caller(sha.sha), references: [sha] })).checks[0]?.conclusion).toBe("success");
+  for (const options of [
+    { references: null }, { references: [trusted, trusted] }, { references: [{ ...trusted, sha: "abc" }] },
+    { references: [{ ...trusted, ref: "refs/heads/v0.0.8" }] }, { attempt: 3 },
+    { caller: caller("v0.0.9") }, { caller: caller("main"), references: [{ ...trusted, ref: "refs/heads/main" }] },
+    { caller: caller("aaaaaaa"), references: [sha] },
+    { caller: caller(sha.sha), references: [{ ...sha, sha: "b".repeat(40) }] },
+    { caller: caller("v0.0.8") + `  extra:\n    uses: ${trusted.path}\n` },
+  ]) await failure(options, "untrusted verification workflow");
+}, subprocessTimeout);
+
+test("setup changes between the recorded base and live tip require a re-run even when the head matches the tip", async () => {
+  for (const oldSetup of [configPath, "scripts/verify/run", ".github/actions/setup.yml"]) {
+    const body = await failure({ oldSetup }, "verify config changed on base; re-run");
+    expect(body).not.toContain("setup differs from base");
+  }
+}, subprocessTimeout);
+
+test("retargeting during the last tip read prevents publication", async () => {
+  await skipped({ retargetDuringTip: true });
 }, subprocessTimeout);
 
 test("a stale head at discovery or just before publication leaves no check or comment", async () => {

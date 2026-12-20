@@ -78,12 +78,25 @@ After a completed review, post a line such as `trunkr: tracked 0123456789ab #42`
 
 For same-repository PRs targeting the default branch, trunkr can run your tests and post a separate `trunkr verify` check and PR comment. You can require this check from your GitHub App. Keep review checks optional.
 
-1. Install the App with **Pull requests** and **Checks** write access. Set repository variables `TRUNKR_APP_CLIENT_ID` and `TRUNKR_APP_SLUG` (without `[bot]`) and the repository secret `TRUNKR_APP_PRIVATE_KEY`. [Trust every writer](SECURITY.md#who-is-trusted) before adding the key.
-2. Copy [trunkr-verify.yml](examples/trunkr-verify.yml) and [trunkr-verdict.yml](examples/trunkr-verdict.yml) into `.github/workflows/` on the default branch. Pin both to the same published release containing the verifier. Keep the workflow names and paths as shown.
-3. Set `verify-command` to the Bash commands that install dependencies and run your tests on a fresh runner. Optionally list report files under `evidence-paths` with one relative glob per line. The artifact includes up to 64 KiB of log output. Files that exceed the remaining 7 MiB staging budget are skipped.
-4. In the verdict caller, list every file that controls how tests run under `setup-paths`. Include manifests, lockfiles, test configuration and scripts such as `scripts/verify/**`, one glob per line. trunkr always compares `.github/**` too. A difference from the current default branch fails verification. Land setup changes separately and rebase if the base moved.
+1. Install the App with **Pull requests** and **Checks** write access. Set repository variables `TRUNKR_APP_CLIENT_ID` and `TRUNKR_APP_SLUG` (without `[bot]`) and the repository secret `TRUNKR_APP_PRIVATE_KEY`. The [trusted-writer model](SECURITY.md#who-is-trusted) assumes everyone who can push can access the App key through a workflow.
+2. Copy [trunkr-verify.yml](examples/trunkr-verify.yml) and [trunkr-verdict.yml](examples/trunkr-verdict.yml) into `.github/workflows/` on the default branch. Use the same immutable trunkr release containing the verifier or its full commit SHA in both callers. The verifier is unreleased and the example pins still need the release update. Keep the workflow names and paths as shown and give the verify caller just the one reusable job.
+3. Add a `verify` object to `.trunkr/config.json` on the default branch. This example installs dependencies and runs a Node project’s tests.
 
-**PASS** means this exact PR head passed verification. The command and listed setup files matched the default branch, and GitHub recorded success for both the step and its job. A PR can weaken its own tests, so PASS cannot prove the change is correct.
+```json
+{
+  "verify": {
+    "command": "npm ci\nnpm test",
+    "setupPaths": ["package.json", "package-lock.json", "scripts/verify/**"],
+    "evidencePaths": ["reports/**/*.xml"]
+  }
+}
+```
+
+The Bash command must install whatever it needs on a fresh runner. Both path lists are optional arrays of repository-relative globs. Include every manifest, lockfile, test configuration file and script that controls verification in `setupPaths`. trunkr always includes `.github/**` and `.trunkr/**`. Land setup changes separately and rebase if your head has fallen behind. The evidence artifact includes up to 64 KiB of log output and skips files that exceed the remaining 7 MiB staging budget.
+
+GitHub can reuse a caller from a PR’s earlier target on a rerun. The pinned workflow reads the command from the default branch before checking out the PR head, so the caller cannot choose a different command. If setup changes on the default branch while the run is in flight, rerun verification.
+
+**PASS** means the pinned trunkr workflow ran the default branch’s command successfully on this exact PR head, with setup identical to the live default branch. GitHub records the step and job results. A PR can weaken its own tests, so PASS cannot prove the change is correct.
 
 ## Push review
 

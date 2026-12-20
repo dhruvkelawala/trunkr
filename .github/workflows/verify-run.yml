@@ -3,13 +3,6 @@ name: Run PR verification
 on:
   workflow_call:
     inputs:
-      verify-command:
-        description: Bash command to run on the PR head
-        type: string
-        required: true
-      evidence-paths:
-        description: Workspace-relative file globs, one per line
-        type: string
       runs-on:
         type: string
         default: ubuntu-latest
@@ -19,7 +12,11 @@ on:
 
 jobs:
   verify:
-    if: github.event_name == 'pull_request' && vars.TRUNKR_ENABLED != 'false'
+    if: >-
+      github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.base.ref == github.event.repository.default_branch &&
+      vars.TRUNKR_ENABLED != 'false'
     runs-on: ${{ inputs.runs-on }}
     permissions:
       contents: read
@@ -27,6 +24,17 @@ jobs:
       run:
         shell: bash
     steps:
+      - name: Check out the default branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/heads/${{ github.event.repository.default_branch }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Read verification config from the default branch
+        id: config
+        uses: dhruvkelawala/trunkr/verify-config@v0.0.8 # zizmor: ignore[unpinned-uses] Immutable trunkr release.
+
       - name: Check out the pull request head
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -34,11 +42,11 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Run verify command
+      - name: Run verify command (base ${{ steps.config.outputs.base }})
         id: verify
         timeout-minutes: ${{ inputs.timeout-minutes > 0 && inputs.timeout-minutes <= 60 && inputs.timeout-minutes || 60 }}
         env:
-          VERIFY_COMMAND: ${{ inputs.verify-command }}
+          VERIFY_COMMAND: ${{ steps.config.outputs.command }}
         run: |
           echo "started=$(date -u +%FT%TZ)" >> "$GITHUB_OUTPUT"
           set +e
@@ -55,9 +63,9 @@ jobs:
         if: always()
         env:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          VERIFY_COMMAND: ${{ inputs.verify-command }}
-          EVIDENCE_PATHS: ${{ inputs.evidence-paths }}
+          BASE_SHA: ${{ steps.config.outputs.base }}
+          VERIFY_COMMAND: ${{ steps.config.outputs.command }}
+          EVIDENCE_PATHS: ${{ steps.config.outputs.evidence }}
           STARTED_AT: ${{ steps.verify.outputs.started }}
           FINISHED_AT: ${{ steps.verify.outputs.finished }}
           EXIT_CODE: ${{ steps.verify.outputs.exit_code }}

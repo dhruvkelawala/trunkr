@@ -1,11 +1,12 @@
 import { retryGitHub } from "./forge.ts";
+import { policyFile } from "./policy.ts";
 import { reviewLayout } from "./pr-output.ts";
 import { isGitHubSha } from "./pull-request.ts";
 import { redact } from "./redact.ts";
 import { readEvidence } from "./verdict-evidence.ts";
-import { verdictForge, type Job } from "./verdict-forge.ts";
+import { verdictForge, type Job, type WorkflowRun } from "./verdict-forge.ts";
 import { alreadyPosted, renderVerdict } from "./verdict-output.ts";
-import { verdictPatch } from "./verdict-patch.ts";
+import { verdictPatch, verdictSetup } from "./verdict-patch.ts";
 
 type Run = {
   id: number;
@@ -35,31 +36,34 @@ async function matchPull(run: Run, forge: ReturnType<typeof verdictForge>, pin?:
   return { number, branch };
 }
 
-class BaseHistoryError extends Error {}
+const reusable = "dhruvkelawala/trunkr/.github/workflows/verify-run.yml";
 
-// A re-run uses the original merge workflow even if the completion payload lists a new base.
-async function baseChanged(forge: ReturnType<typeof verdictForge>, number: number, createdAt: number) {
-  try {
-    const changes = await forge.baseChanges(number);
-    return changes.some(({ at }) => {
-      const time = Date.parse(at);
-      if (!Number.isFinite(time)) throw new Error("invalid base change time");
-      return time >= createdAt;
-    });
-  } catch {
-    throw new BaseHistoryError("could not verify PR base change history");
-  }
+function trustedWorkflow(caller: string, run: WorkflowRun, attempt: number) {
+  const refs = run.referenced_workflows;
+  if (run.run_attempt !== attempt || !Array.isArray(refs) || refs.length !== 1) return false;
+  const ref = refs[0];
+  if (!ref || !isGitHubSha(ref.sha)) return false;
+  const workflow = Bun.YAML.parse(caller) as { jobs?: Record<string, { uses?: unknown }> } | null;
+  const jobs = Object.values(workflow?.jobs ?? {});
+  const uses = jobs[0]?.uses;
+  if (jobs.length !== 1 || typeof uses !== "string" || !uses.startsWith(reusable + "@") || ref.path !== uses) return false;
+  const pin = uses.slice(reusable.length + 1);
+  if (isGitHubSha(pin)) return ref.sha === pin;
+  // GitHub resolves immutable release tags for us. The consumer's token need not read trunkr.
+  return /^v[0-9]+\.[0-9]+\.[0-9]+$/.test(pin) && ref.ref === "refs/tags/" + pin;
 }
 
-function judge(jobs: Job[]) {
-  const steps = jobs.flatMap(job => (job.steps ?? []).filter(step => step.name === "Run verify command")
-    .map(step => ({ step: step.conclusion, job: job.conclusion })));
+function judge(job: Job | null): { failure: string | null; recorded?: string; passed?: boolean } {
+  if (!job) return { failure: "expected one verification job" };
+  const steps = (job.steps ?? []).flatMap(step => {
+    const recorded = /^Run verify command \(base ([0-9a-f]{40})\)$/.exec(step.name)?.[1];
+    return recorded ? [{ recorded, passed: step.conclusion === "success" }] : [];
+  });
   const result = steps[0];
   if (!result) return { failure: "step missing" };
   if (steps.length !== 1) return { failure: "several steps" };
-  const passed = result.step === "success";
-  const failure = !passed ? "step failed" : result.job !== "success" ? "job failed" : null;
-  return { failure, passed };
+  const failure = !result.passed ? "step failed" : job.conclusion !== "success" ? "job failed" : null;
+  return { failure, ...result };
 }
 
 export async function runVerdict(checkout: string, env: Record<string, string | undefined>) {
@@ -84,14 +88,10 @@ export async function runVerdict(checkout: string, env: Record<string, string | 
   if (!match) return "Skipped: no unique open PR at this head targeting the default branch";
 
   const { number, branch } = match;
-  const createdAt = await forge.runCreatedAt(run.id);
-  const retargeted = "Skipped: PR base changed at or after workflow run creation";
-  if (await baseChanged(forge, number, createdAt)) return retargeted;
-
   let checkId: number | undefined;
   try {
-    const patterns = (env.TRUNKR_SETUP_PATHS || "").split(/\r?\n/).map(line => line.trim()).filter(Boolean);
-    const jobs = await forge.jobs(run.id, run.run_attempt);
+    const details = await forge.run(run.id);
+    const { failure, passed, recorded } = judge(await forge.verificationJob(run.id, run.run_attempt));
     const evidence = await readEvidence(await forge.artifacts(run.id), run.id, head, forge.download);
     const pr = forge.pr(number);
     const comments = await retryGitHub(() => pr.summaries(signal), signal);
@@ -99,9 +99,12 @@ export async function runVerdict(checkout: string, env: Record<string, string | 
 
     // The PR's base.sha can lag the branch. Recompute all base-dependent facts together.
     let base = await forge.tip(branch);
-    let patch;
+    let patch, setup, changedOnBase, trusted;
     for (let retries = 0; ; retries++) {
-      patch = await verdictPatch(checkout, forge.remote, base, head, patterns, signal);
+      patch = await verdictPatch(checkout, forge.remote, base, head, signal);
+      const caller = await policyFile(base, run.path, { cwd: checkout, signal });
+      trusted = trustedWorkflow(caller, details, run.run_attempt);
+      ({ setup, changedOnBase } = await verdictSetup(checkout, forge.remote, base, head, trusted ? recorded : undefined, signal));
       const current = await matchPull(run, forge, branch);
       if (current?.number !== number) return "Skipped: PR or default branch changed";
       const tip = await forge.tip(branch);
@@ -109,10 +112,11 @@ export async function runVerdict(checkout: string, env: Record<string, string | 
       if (retries === 3) return "Skipped: base kept moving during verification";
       base = tip;
     }
-    const { mergeBase, patchId, setup } = patch;
+    const { mergeBase, patchId } = patch;
     const reasons: string[] = [];
     if (setup.length) reasons.push("setup differs from base");
-    const { failure, passed } = judge(jobs);
+    if (!trusted) reasons.push("untrusted verification workflow");
+    if (changedOnBase) reasons.push("verify config changed on base; re-run");
     if (failure) reasons.push(failure);
     if (!evidence) reasons.push("evidence missing/invalid");
     const note = evidence && (evidence.data.head !== head ||
@@ -126,8 +130,7 @@ export async function runVerdict(checkout: string, env: Record<string, string | 
     const url = `${gitUrl}/${repo}/actions/runs/${run.id}/attempts/${run.run_attempt}`;
     const { body, summary } = renderVerdict(record, url, setup, evidence?.data, note);
     const duplicate = alreadyPosted(comments, bot, record);
-    // A delayed tip read can outlive a retarget. Check history and the live PR last.
-    if (await baseChanged(forge, number, createdAt)) return retargeted;
+    // A delayed tip read can outlive a retarget. Check the live PR last.
     const current = await matchPull(run, forge, branch);
     if (current?.number !== number) return "Skipped: PR or default branch changed";
     // Write the check first so its failure cannot leave a verdict comment.
@@ -136,7 +139,6 @@ export async function runVerdict(checkout: string, env: Record<string, string | 
     if (!duplicate) await pr.writeSummary(null, body, signal);
     return verdict;
   } catch (error) {
-    if (error instanceof BaseHistoryError) throw error;
     const reason = redact(error instanceof Error ? error.message : String(error), [token, appToken]);
     await forge.check(head, false, "could not verify", "could not verify: " + reviewLayout.prose(reason), checkId);
     throw new Error("could not verify");

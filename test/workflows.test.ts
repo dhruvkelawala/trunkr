@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { chmod, mkdir, readdir, symlink } from "node:fs/promises";
 import { readEvidence, zipLimit } from "../src/verdict-evidence.ts";
-import { run, subprocessTimeout, tempDir, testEnv } from "./support.ts";
+import { makeRepo, run, subprocessTimeout, tempDir, testEnv } from "./support.ts";
 
 type Step = { uses?: string; run?: string; if?: string; name?: string; id?: string; "continue-on-error"?: boolean; "working-directory"?: string; with?: Record<string, unknown>; env?: Record<string, string> };
 type Job = { "runs-on"?: unknown; if?: string; steps?: Step[]; uses?: string; permissions?: object; concurrency?: object };
@@ -10,7 +10,7 @@ type CompositeAction = { runs: { using: string; steps: Step[] } };
 
 const root = `${import.meta.dir}/..`;
 const workflowDir = `${root}/.github/workflows`;
-const trunkrAction = /^dhruvkelawala\/trunkr(?:\/(?:triage|verdict))?@v0\.0\.\d+$/;
+const trunkrAction = /^dhruvkelawala\/trunkr(?:\/(?:triage|verdict|verify-config))?@v0\.0\.\d+$/;
 
 async function loadAction(file = "action.yml"): Promise<CompositeAction> {
   return Bun.YAML.parse(await Bun.file(`${root}/${file}`).text()) as CompositeAction;
@@ -39,7 +39,7 @@ function usesRefs(workflow: Workflow): string[] {
 
 async function actionsByFile(): Promise<{ file: string; refs: string[] }[]> {
   const files = (await loadWorkflows()).map(({ file, workflow }) => ({ file, refs: usesRefs(workflow) }));
-  for (const file of ["action.yml", "triage/action.yml", "verdict/action.yml"]) {
+  for (const file of ["action.yml", "triage/action.yml", "verdict/action.yml", "verify-config/action.yml"]) {
     const action = await loadAction(file);
     files.push({ file, refs: action.runs.steps.flatMap(({ uses }) => uses ? [uses] : []) });
   }
@@ -397,13 +397,20 @@ describe("reusable push review", () => {
   test("all reusable workflows call the same release, and no workflow uses pull_request_target", async () => {
     const files = await loadWorkflows();
     for (const { workflow } of files) expect(Object.keys(workflow.on ?? {})).not.toContain("pull_request_target");
-    const tags = ["review-pr.yml", "review-push.yml", "refresh-triage.yml", "verify-post.yml"].flatMap(name => {
+    const tags = ["review-pr.yml", "review-push.yml", "refresh-triage.yml", "verify-run.yml", "verify-post.yml"].flatMap(name => {
       const refs = usesRefs(files.find(({ file }) => file === name)?.workflow ?? {}).filter(ref => trunkrAction.test(ref));
       expect(refs.length).toBe(name === "refresh-triage.yml" ? 2 : 1);
       return refs.map(ref => ref.split("@")[1]);
     });
     expect(new Set(tags).size).toBe(1);
-    if (process.env.GITHUB_REF_TYPE === "tag") expect(tags[0]).toBe(process.env.GITHUB_REF_NAME);
+    if (process.env.GITHUB_REF_TYPE === "tag") {
+      const examples = await Promise.all((await readdir(root + "/examples")).filter(file => /\.ya?ml$/.test(file)).map(async file =>
+        usesRefs(Bun.YAML.parse(await Bun.file(root + "/examples/" + file).text()) as Workflow)));
+      const refs = [...examples.flat(), ...(await actionsByFile()).flatMap(file => file.refs)];
+      for (const ref of refs.filter(ref => ref.startsWith("dhruvkelawala/trunkr/") || ref.startsWith("dhruvkelawala/trunkr@"))) {
+        expect(ref.split("@")[1]).toBe(process.env.GITHUB_REF_NAME);
+      }
+    }
   });
 
   test("the caller forwards boolean dispatch inputs, granting exactly the push permissions", async () => {
@@ -476,6 +483,7 @@ describe("opt-in PR verification", () => {
     const jobs = Object.values(workflow?.jobs ?? {});
     if (!workflow || jobs.length !== 1 || !jobs[0]) throw Error(file + " needs one job");
     expect(Object.keys(workflow.on ?? {})).toEqual(["workflow_call"]);
+    expect(JSON.stringify(workflow)).not.toMatch(/verify-command|setup-paths|evidence-paths/);
     return { workflow, job: jobs[0] };
   }
 
@@ -484,22 +492,63 @@ describe("opt-in PR verification", () => {
     expect(JSON.stringify(workflow)).not.toMatch(/secrets|create-github-app-token|tailscale|app-token|actions\/cache/i);
     expect(job.permissions).toEqual({ contents: "read" });
     expect(job).not.toMatchObject({ "continue-on-error": true });
-    expect(steps(workflow).filter(step => step.uses?.startsWith("actions/checkout@")).map(step => step.with))
-      .toEqual([{ ref: "${{ github.event.pull_request.head.sha }}", "persist-credentials": false, "fetch-depth": 0 }]);
-    const commands = steps(workflow).filter(step => step.name === "Run verify command");
+    const enabled = new Function("github", "vars", `return Boolean(${job.if})`);
+    const check = (repo = "octo/app", ref = "main") => enabled({
+      event_name: "pull_request", repository: "octo/app", event: { repository: { default_branch: "main" },
+        pull_request: { head: { repo: { full_name: repo } }, base: { ref } } },
+    }, {});
+    expect(check()).toBe(true);
+    expect(check("fork/app")).toBe(false);
+    expect(check("octo/app", "other")).toBe(false);
+    const [base, config, head, command] = steps(workflow);
+    expect(base?.uses).toMatch(/^actions\/checkout@/);
+    expect(base?.with).toMatchObject({ ref: "refs/heads/${{ github.event.repository.default_branch }}", "persist-credentials": false });
+    expect(config?.uses).toMatch(/^dhruvkelawala\/trunkr\/verify-config@v0\.0\.\d+$/);
+    expect(config?.id).toBe("config");
+    expect(head?.uses).toMatch(/^actions\/checkout@/);
+    expect(head?.with).toEqual({ ref: "${{ github.event.pull_request.head.sha }}", "persist-credentials": false, "fetch-depth": 0 });
+    expect(command?.name).toBe("Run verify command (base ${{ steps.config.outputs.base }})");
+    const commands = steps(workflow).filter(step => step.id === "verify");
     expect(commands.length).toBe(1);
     expect(commands[0]?.["continue-on-error"]).toBe(undefined);
-    expect(commands[0]?.env?.VERIFY_COMMAND).toBe("${{ inputs.verify-command }}");
+    expect(commands[0]?.env?.VERIFY_COMMAND).toBe("${{ steps.config.outputs.command }}");
     expect(commands[0]?.run).not.toContain("${{");
+    expect(steps(workflow).find(step => step.id === "evidence")?.env).toMatchObject({
+      VERIFY_COMMAND: "${{ steps.config.outputs.command }}", EVIDENCE_PATHS: "${{ steps.config.outputs.evidence }}",
+      BASE_SHA: "${{ steps.config.outputs.base }}",
+    });
     expect(steps(workflow).find(step => step.id === "evidence")?.if).toBe("always()");
     expect(steps(workflow).find(step => step.uses?.startsWith("actions/upload-artifact@"))).toMatchObject({
       if: "always()", with: { name: "trunkr-verify-evidence", path: "${{ steps.evidence.outputs.directory }}" },
     });
   });
 
+  test("the pinned action reads only the committed default config and passes multiline values as data", async () => {
+    const action = await loadAction("verify-config/action.yml");
+    expect(action.runs.steps[0]?.["working-directory"]).toBe("${{ github.action_path }}/..");
+    expect(action.runs.steps[0]?.run).toContain('--no-env-file --config=/dev/null src/verify-config.ts "$GITHUB_WORKSPACE"');
+    const path = ".trunkr/config.json";
+    const command = "npm ci\nnpm test\n# ${{ never interpolated }}";
+    const repo = await makeRepo({ [path]: JSON.stringify({ verify: { command, evidencePaths: ["reports/**", "a.xml"] } }) });
+    const base = (await repo.git("rev-parse", "HEAD")).trim();
+    await repo.write(path, "{}");
+    const invoke = (dir: string) => run([process.execPath, "--no-env-file", "--config=/dev/null", "src/verify-config.ts", dir],
+      { cwd: root, env: { ...testEnv, GITHUB_OUTPUT: dir + "/outputs" }, allowFailure: true });
+    expect((await invoke(repo.dir)).code).toBe(0);
+    const output = await Bun.file(repo.dir + "/outputs").text();
+    expect(output).toContain("base=" + base + "\n");
+    expect(output).toContain("\n" + command + "\n");
+    expect(output).toContain("\nreports/**\na.xml\n");
+    for (const verify of [null, {}, { command: "  " }, { command: true }, { command, setupPaths: "bad" },
+      { command, evidencePaths: [1] }, { command, evidencePaths: ["../outside"] }]) {
+      const bad = await makeRepo(verify ? { [path]: JSON.stringify({ verify }) } : undefined);
+      expect((await invoke(bad.dir)).code).not.toBe(0);
+    }
+  }, subprocessTimeout);
+
   test("Bash propagates failures through tee and the staged ZIP passes the actual verdict reader", async () => {
     const { workflow } = await verifier("verify-run.yml");
-    const verify = steps(workflow).find(step => step.name === "Run verify command");
+    const verify = steps(workflow).find(step => step.id === "verify");
     const evidence = steps(workflow).find(step => step.id === "evidence");
     if (!verify?.run || !evidence?.run) throw Error("missing verification scripts");
     const head = "a".repeat(40), base = "b".repeat(40);
@@ -560,8 +609,10 @@ describe("opt-in PR verification", () => {
       group: "trunkr-verdict-${{ github.repository }}-${{ github.event.workflow_run.head_sha }}", "cancel-in-progress": false,
     });
     expect(job.permissions).toEqual({ actions: "read", contents: "read" });
-    const [checkout, app, verdict] = steps(workflow);
-    expect(steps(workflow).length).toBe(3);
+    const [checkout, app, identity, verdict] = steps(workflow);
+    expect(steps(workflow).length).toBe(4);
+    expect(identity?.if).toBe("steps.app.outputs.app-slug != inputs.app-slug");
+    expect(identity?.run).toContain("exit 1");
     expect(checkout?.uses).toMatch(/^actions\/checkout@/);
     expect(checkout?.with).toEqual({ ref: "refs/heads/${{ github.event.repository.default_branch }}", "fetch-depth": 0, "persist-credentials": false });
     expect(app?.uses).toMatch(/^actions\/create-github-app-token@/);
@@ -573,10 +624,10 @@ describe("opt-in PR verification", () => {
     expect(verdict?.env).toEqual({
       TRUNKR_TRY_VERIFY: "1", GITHUB_TOKEN: "${{ github.token }}", TRUNKR_APP_TOKEN: "${{ steps.app.outputs.token }}",
       TRUNKR_APP_SLUG: "${{ steps.app.outputs.app-slug }}", TRUNKR_CHECK_NAME: "${{ inputs.check-name }}",
-      TRUNKR_VERIFY_WORKFLOW_PATH: "${{ inputs.verify-workflow-path }}", TRUNKR_SETUP_PATHS: "${{ inputs.setup-paths }}",
+      TRUNKR_VERIFY_WORKFLOW_PATH: "${{ inputs.verify-workflow-path }}",
       TRUNKR_VERIFY_BASE_BRANCH: "${{ github.event.repository.default_branch }}",
     });
-    expect(verdict?.if).toBe("steps.app.outputs.app-slug == inputs.app-slug");
+    expect(verdict?.if).toBe(undefined);
     const action = await loadAction("verdict/action.yml");
     expect(action.runs.steps.length).toBe(1);
     expect(action.runs.steps[0]?.["working-directory"]).toBe("${{ github.action_path }}/..");
@@ -586,6 +637,7 @@ describe("opt-in PR verification", () => {
   test("the completed workflow trigger matches the PR caller and neither caller adds permissions", async () => {
     const example = async (name: string) => Bun.YAML.parse(await Bun.file(`${root}/examples/trunkr-${name}.yml`).text()) as Workflow & { name: string; permissions: object };
     const verify = await example("verify"), verdict = await example("verdict");
+    expect(JSON.stringify([verify, verdict])).not.toMatch(/verify-command|setup-paths|evidence-paths/);
     expect(verify.name).toBe("trunkr verify");
     expect(verify.on).toEqual({ pull_request: { types: ["opened", "synchronize", "reopened", "ready_for_review"] } });
     expect(JSON.stringify(verify)).not.toContain("secrets");

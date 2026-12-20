@@ -6,9 +6,6 @@ on:
       verify-workflow-path:
         type: string
         default: .github/workflows/trunkr-verify.yml
-      setup-paths:
-        description: Additional setup globs to compare with the default branch, one per line
-        type: string
       check-name:
         type: string
         default: trunkr verify
@@ -61,14 +58,19 @@ jobs:
           permission-pull-requests: write
           permission-checks: write
 
+      - name: Reject an unexpected posting App
+        if: steps.app.outputs.app-slug != inputs.app-slug
+        shell: bash
+        run: |
+          echo "::error::The minted App slug does not match app-slug"
+          exit 1
+
       - name: Post the verification verdict
-        if: steps.app.outputs.app-slug == inputs.app-slug
         uses: dhruvkelawala/trunkr/verdict@v0.0.8 # zizmor: ignore[unpinned-uses] Immutable trunkr release.
         env:
           TRUNKR_TRY_VERIFY: '1'
           TRUNKR_VERIFY_WORKFLOW_PATH: ${{ inputs.verify-workflow-path }}
           TRUNKR_VERIFY_BASE_BRANCH: ${{ github.event.repository.default_branch }}
-          TRUNKR_SETUP_PATHS: ${{ inputs.setup-paths }}
           TRUNKR_CHECK_NAME: ${{ inputs.check-name }}
           TRUNKR_APP_SLUG: ${{ steps.app.outputs.app-slug }}
           TRUNKR_APP_TOKEN: ${{ steps.app.outputs.token }}

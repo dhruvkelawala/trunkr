@@ -3,6 +3,10 @@ import { githubPrForge } from "./pr-forge.ts";
 import { zipLimit, type Artifact } from "./verdict-evidence.ts";
 
 export type Job = { conclusion: string | null; steps?: { name: string; conclusion: string | null }[] };
+export type WorkflowRun = {
+  run_attempt: number;
+  referenced_workflows?: { path: string; sha: string; ref?: string }[];
+};
 type Branch = { repo: { full_name: string } | null };
 type Pull = { number: number; state: string; head: Branch & { sha: string }; base: Branch };
 type Context = {
@@ -40,27 +44,19 @@ export function verdictForge({ repo, apiUrl, gitUrl, appSlug, token, appToken, c
       return await response.json() as T;
     }, signal);
   }
-  async function pages<T>(path: string, field: "jobs" | "artifacts"): Promise<T[]> {
-    const items: T[] = [];
+  async function artifacts(id: number) {
+    const items: Artifact[] = [];
     for (let page = 1; ; page++) {
-      const result = await get<Record<typeof field, T[]> & { total_count: number }>(`${path}?per_page=100&page=${page}`, token);
-      items.push(...result[field]);
+      const result = await get<{ artifacts: Artifact[]; total_count: number }>(
+        `/actions/runs/${id}/artifacts?per_page=100&page=${page}`, token);
+      items.push(...result.artifacts);
       if (items.length === result.total_count) return items;
-      if (!result[field].length || !(items.length < result.total_count)) throw new Error(`incomplete GitHub ${field} list`);
+      if (!result.artifacts.length || !(items.length < result.total_count)) throw new Error("incomplete GitHub artifacts list");
     }
   }
   return {
     remote: githubForge({ token, gitUrl }).gitRemote(repo),
-    async runCreatedAt(id: number) {
-      const run = await get<{ created_at: string }>(`/actions/runs/${id}`, token);
-      const createdAt = Date.parse(run.created_at);
-      if (!Number.isFinite(createdAt)) throw new Error("invalid workflow run creation time");
-      return createdAt;
-    },
-    async baseChanges(number: number) {
-      const history = await retryGitHub(() => reader.pullRequestHistory(repo, number, signal), signal);
-      return history.baseChanges;
-    },
+    run: (id: number) => get<WorkflowRun>(`/actions/runs/${id}`, token),
     async defaultBranch() {
       const info = await get<{ default_branch: string }>("", token);
       if (!info.default_branch) throw new Error("missing default branch");
@@ -88,8 +84,16 @@ export function verdictForge({ repo, apiUrl, gitUrl, appSlug, token, appToken, c
       return pull.state === "open" && pull.headRepo === repo && pull.baseRepo === repo ? pull : null;
     },
     pr: (number: number) => githubPrForge({ target: { number, repo }, token: appToken, apiUrl, appSlug, fetch }),
-    jobs: (id: number, attempt: number) => pages<Job>(`/actions/runs/${id}/attempts/${attempt}/jobs`, "jobs"),
-    artifacts: (id: number) => pages<Artifact>(`/actions/runs/${id}/artifacts`, "artifacts"),
+    async verificationJob(id: number, attempt: number) {
+      const jobs = (n: number) => get<{ total_count: number; jobs: Job[] }>(
+        `/actions/runs/${id}/attempts/${n}/jobs?per_page=1`, token);
+      const current = await jobs(attempt);
+      if (current.total_count !== 1 || current.jobs.length !== 1) return null;
+      // Re-running only failed jobs can leave the original workflow's other jobs out of this attempt.
+      if (attempt > 1 && (await jobs(1)).total_count !== 1) return null;
+      return current.jobs[0] ?? null;
+    },
+    artifacts,
     download: (id: number) => retryGitHub(async () => {
       const response = await fetch(`${root}/actions/artifacts/${id}/zip`, { headers: headers(token), signal, redirect: "manual" });
       if (response.status !== 302) return boundedZip(response);

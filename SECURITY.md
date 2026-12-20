@@ -26,11 +26,13 @@ The optional comment workflow runs on the default branch. A read-only job checks
 
 ### Opt-in PR verification
 
-Job A runs PR code on a fresh runner with `contents: read`, no repository secrets, no tailnet and no cache. Checkout discards its credentials. Use a disposable runner isolated from jobs that hold secrets. Treat the command output and any files it produces as untrusted.
+GitHub loads a `pull_request` caller from the merge commit and can reuse it after the PR target changes. Two PRs can also share a head commit. Job A therefore accepts no command or path inputs. For same-repository PRs targeting the default branch, a pinned trunkr action reads `verify.command` and optional `verify.evidencePaths` from that branch’s committed `.trunkr/config.json` before checking out the PR head. The command step’s name records the default branch SHA.
 
-Job B runs through `workflow_run` from the default branch. It checks out only that branch, fetches git objects for comparison and runs the pinned trunkr action. It reads the run, jobs and artifact with the Actions token. It uses a repository-scoped App token to read the PR and write the comment and check. The App key remains a repository secret under the [trusted-writer model](#who-is-trusted).
+Job A runs PR code with `contents: read`, no repository secrets, no tailnet and no cache. Both checkouts discard their credentials. Use a fresh disposable runner isolated from jobs that hold secrets. Treat command output and files as untrusted.
 
-PASS means the exact PR head passed the command with the same workflow and declared setup files as the live default branch. GitHub must report success for both the command step and its job. Job B validates the artifact and displays escaped evidence. The artifact cannot override GitHub's result. A PR can still weaken its tests or change setup outside the declared paths.
+Job B runs through `workflow_run` from the default branch. It checks out only that branch and fetches git objects for comparison. It uses the Actions token to check GitHub’s run, job and artifact records. The only referenced workflow must match the default branch caller’s full SHA or immutable release tag. Job B compares `.github/**`, `.trunkr/**` and the live config’s `verify.setupPaths` between the recorded base, the live default branch and the head. Its repository-scoped App token reads the PR and writes the comment and check. The App key remains a repository secret accessible to writers under the [trusted-writer model](#who-is-trusted).
+
+PASS means the pinned trunkr workflow ran the default branch’s command on this exact head with identical setup. GitHub must report success for the command step and its sole job. The validated artifact supplies escaped display data and cannot override GitHub’s result. PASS cannot prove correctness. A PR can weaken its tests or change setup outside the declared paths.
 
 ### Review engine sandbox
 

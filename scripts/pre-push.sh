@@ -107,7 +107,7 @@ bun run test
 bun run typecheck
 git ls-files -z '*.sh' | xargs -0 --no-run-if-empty shellcheck
 actionlint
-zizmor --offline .github/workflows action.yml triage/action.yml verdict/action.yml
+zizmor --offline .github/workflows action.yml triage/action.yml verdict/action.yml verify-config/action.yml
 if [ "$skill" = yes ]; then
   echo "pre-push: verify skill script tests"
   bun test ./.agents/skills/verify-trunkr/scripts/verify.test.ts

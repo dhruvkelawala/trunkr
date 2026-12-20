@@ -15,9 +15,5 @@ jobs:
     with:
       app-client-id: ${{ vars.TRUNKR_APP_CLIENT_ID }}
       app-slug: ${{ vars.TRUNKR_APP_SLUG }}
-      setup-paths: |
-        package.json
-        package-lock.json
-        scripts/verify/**
     secrets:
       app-private-key: ${{ secrets.TRUNKR_APP_PRIVATE_KEY }}

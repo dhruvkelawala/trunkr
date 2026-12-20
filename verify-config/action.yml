@@ -1,0 +1,24 @@
+name: trunkr verify config
+description: Read verification settings at the checked-out default branch commit
+outputs:
+  base:
+    description: Default branch commit
+    value: ${{ steps.read.outputs.base }}
+  command:
+    description: Bash command
+    value: ${{ steps.read.outputs.command }}
+  evidence:
+    description: Evidence globs, one per line
+    value: ${{ steps.read.outputs.evidence }}
+runs:
+  using: composite
+  steps:
+    - id: read
+      shell: bash
+      working-directory: ${{ github.action_path }}/..
+      run: |
+        set -euo pipefail
+        tools=$(mktemp -d "$RUNNER_TEMP/trunkr-config.XXXXXX")
+        trap 'rm -rf -- "$tools"' EXIT
+        GITHUB_PATH= ci/install-tools.sh "$tools" bun
+        "$tools/bin/bun" --no-env-file --config=/dev/null src/verify-config.ts "$GITHUB_WORKSPACE"
