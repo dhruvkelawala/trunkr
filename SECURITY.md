@@ -32,7 +32,9 @@ Job A runs PR code with `contents: read`, no repository secrets, no tailnet and 
 
 Job B runs through `workflow_run` from the default branch. It checks out only that branch and fetches git objects for comparison. It uses the Actions token to check GitHub’s run, job and artifact records. The only referenced workflow must match the default branch caller’s full SHA or immutable release tag. Job B compares `.github/**`, `.trunkr/**` and the live config’s `verify.setupPaths` between the recorded base, the live default branch and the head. Its repository-scoped App token reads the PR and writes the comment and check. The App key remains a repository secret accessible to writers under the [trusted-writer model](#who-is-trusted).
 
-PASS means the pinned trunkr workflow ran the default branch’s command on this exact head with identical setup. GitHub must report success for the command step and its sole job. The validated artifact supplies escaped display data and cannot override GitHub’s result. PASS cannot prove correctness. A PR can weaken its tests or change setup outside the declared paths.
+Job B checks the workflow references and job for the same run attempt. GitHub’s job labels must exactly match the live default branch caller’s literal `with.runs-on` (default `ubuntu-latest`). Expressions fail because `actions: read` cannot read repository variables. This check runs after Job A and cannot prevent a caller from scheduling work on another runner. Restrict runner access separately.
+
+PASS means GitHub reported success for the pinned workflow’s sole job and the default branch’s command on this exact head, with matching runner labels and protected files. Labels do not identify a particular machine or guarantee a clean environment. The validated artifact supplies escaped display data and cannot override GitHub’s result. A PR can weaken its tests or change setup outside the declared paths.
 
 ### Review engine sandbox
 

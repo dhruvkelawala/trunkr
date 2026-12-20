@@ -37,20 +37,33 @@ async function matchPull(run: Run, forge: ReturnType<typeof verdictForge>, pin?:
 }
 
 const reusable = "dhruvkelawala/trunkr/.github/workflows/verify-run.yml";
+type CallerJob = { uses?: unknown; with?: { "runs-on"?: unknown } };
 
-function trustedWorkflow(caller: string, run: WorkflowRun, attempt: number) {
+function trustedCaller(caller: string, run: WorkflowRun, attempt: number) {
   const refs = run.referenced_workflows;
-  if (run.run_attempt !== attempt || !Array.isArray(refs) || refs.length !== 1) return false;
+  if (run.run_attempt !== attempt || !Array.isArray(refs) || refs.length !== 1) return null;
   const ref = refs[0];
-  if (!ref || !isGitHubSha(ref.sha)) return false;
-  const workflow = Bun.YAML.parse(caller) as { jobs?: Record<string, { uses?: unknown }> } | null;
+  if (!ref || !isGitHubSha(ref.sha)) return null;
+  const workflow = Bun.YAML.parse(caller) as { jobs?: Record<string, CallerJob> } | null;
   const jobs = Object.values(workflow?.jobs ?? {});
-  const uses = jobs[0]?.uses;
-  if (jobs.length !== 1 || typeof uses !== "string" || !uses.startsWith(reusable + "@") || ref.path !== uses) return false;
+  const job = jobs[0];
+  const uses = job?.uses;
+  if (jobs.length !== 1 || !job || typeof uses !== "string" || !uses.startsWith(reusable + "@") || ref.path !== uses) return null;
   const pin = uses.slice(reusable.length + 1);
-  if (isGitHubSha(pin)) return ref.sha === pin;
   // GitHub resolves immutable release tags for us. The consumer's token need not read trunkr.
-  return /^v[0-9]+\.[0-9]+\.[0-9]+$/.test(pin) && ref.ref === "refs/tags/" + pin;
+  const matches = isGitHubSha(pin) ? ref.sha === pin
+    : /^v[0-9]+\.[0-9]+\.[0-9]+$/.test(pin) && ref.ref === "refs/tags/" + pin;
+  return matches ? job : null;
+}
+
+function matchesRunner(caller: CallerJob, labels: string[]) {
+  // GitHub reports resolved labels. actions: read cannot resolve the caller's variables.
+  const inputs = caller.with === undefined ? {} : caller.with;
+  if (!inputs || typeof inputs !== "object" || Array.isArray(inputs)) return false;
+  const { "runs-on": runner = "ubuntu-latest" } = inputs;
+  const expected = Array.isArray(runner) ? runner : [runner];
+  return Array.isArray(labels) && expected.length > 0 && labels.length === expected.length &&
+    expected.every((label, i) => typeof label === "string" && label.trim() && !label.includes("${{") && label === labels[i]);
 }
 
 function judge(job: Job | null): { failure: string | null; recorded?: string; passed?: boolean } {
@@ -90,8 +103,9 @@ export async function runVerdict(checkout: string, env: Record<string, string | 
   const { number, branch } = match;
   let checkId: number | undefined;
   try {
-    const details = await forge.run(run.id);
-    const { failure, passed, recorded } = judge(await forge.verificationJob(run.id, run.run_attempt));
+    const details = await forge.runAttempt(run.id, run.run_attempt);
+    const job = await forge.verificationJob(run.id, run.run_attempt);
+    const { failure, passed, recorded } = judge(job);
     const evidence = await readEvidence(await forge.artifacts(run.id), run.id, head, forge.download);
     const pr = forge.pr(number);
     const comments = await retryGitHub(() => pr.summaries(signal), signal);
@@ -103,7 +117,7 @@ export async function runVerdict(checkout: string, env: Record<string, string | 
     for (let retries = 0; ; retries++) {
       patch = await verdictPatch(checkout, forge.remote, base, head, signal);
       const caller = await policyFile(base, run.path, { cwd: checkout, signal });
-      trusted = trustedWorkflow(caller, details, run.run_attempt);
+      trusted = trustedCaller(caller, details, run.run_attempt);
       ({ setup, changedOnBase } = await verdictSetup(checkout, forge.remote, base, head, trusted ? recorded : undefined, signal));
       const current = await matchPull(run, forge, branch);
       if (current?.number !== number) return "Skipped: PR or default branch changed";
@@ -116,6 +130,7 @@ export async function runVerdict(checkout: string, env: Record<string, string | 
     const reasons: string[] = [];
     if (setup.length) reasons.push("setup differs from base");
     if (!trusted) reasons.push("untrusted verification workflow");
+    else if (job && !matchesRunner(trusted, job.labels)) reasons.push("runner differs from the default branch's caller");
     if (changedOnBase) reasons.push("verify config changed on base; re-run");
     if (failure) reasons.push(failure);
     if (!evidence) reasons.push("evidence missing/invalid");

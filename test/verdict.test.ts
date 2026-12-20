@@ -93,6 +93,7 @@ type Options = {
   secondJob?: boolean;
   extraOriginalJob?: boolean;
   job?: string;
+  labels?: unknown;
   evidence?: Record<string, unknown>;
   artifact?: Record<string, unknown>;
   duplicateArtifact?: boolean;
@@ -108,7 +109,7 @@ type Options = {
   retargetDuringTip?: boolean;
   caller?: string;
   references?: unknown;
-  attempt?: number;
+  reportedAttempt?: number;
   oldSetup?: string;
   config?: string;
   changeDefault?: boolean;
@@ -258,7 +259,10 @@ async function verify(options: Options = {}) {
         ]);
       }
       if (path === "/actions/runs/42") {
-        return Response.json({ ...payload.workflow_run, run_attempt: options.attempt ?? 2,
+        return Response.json({ ...payload.workflow_run, run_attempt: 3, referenced_workflows: [trusted] });
+      }
+      if (path === "/actions/runs/42/attempts/2") {
+        return Response.json({ ...payload.workflow_run, run_attempt: options.reportedAttempt ?? 2,
           referenced_workflows: options.references === undefined ? [trusted] : options.references });
       }
       if (path === "/actions/runs/42/attempts/1/jobs") {
@@ -266,7 +270,7 @@ async function verify(options: Options = {}) {
       }
       if (path === "/actions/runs/42/attempts/2/jobs") {
         const steps = (options.steps ?? [step]).map(item => ({ ...item, name: item.name.replace("BASE", recorded) }));
-        const jobs = [{ conclusion: options.job ?? "success", steps }];
+        const jobs = [{ conclusion: options.job ?? "success", labels: "labels" in options ? options.labels : ["ubuntu-latest"], steps }];
         if (options.secondJob) return Response.json({ total_count: 2, jobs: url.search.includes("page=2") ? [{ conclusion: "success", steps: [] }] : jobs });
         return Response.json({ total_count: jobs.length, jobs });
       }
@@ -438,12 +442,41 @@ test("a trusted re-run can PASS after retargeting or closing a sibling because t
   }
 }, subprocessTimeout);
 
+test("a newer rerun does not replace the judged attempt's workflow references", async () => {
+  const result = await verify();
+  expect(result.checks[0]?.conclusion).toBe("success");
+  expect(result.comments[0]).toContain("/actions/runs/42/attempts/2");
+}, subprocessTimeout);
+
+test("the same pin on a different runner fails even when the command succeeded", async () => {
+  const reason = "runner differs from the default branch's caller";
+  for (const labels of [["other-linux"], ["ubuntu-latest", "extra"], [], undefined, "ubuntu-latest"]) {
+    await failure({ labels }, reason);
+  }
+  const custom = caller("v0.0.8") + "    with: { runs-on: custom-linux }\n";
+  await failure({ caller: custom }, reason);
+  expect((await verify({ caller: custom, labels: ["custom-linux"] })).checks[0]?.conclusion).toBe("success");
+}, subprocessTimeout);
+
+test("runner labels must match the entire literal list and never an expression", async () => {
+  const withRunner = (value: string) => caller("v0.0.8") + "    with:\n      runs-on: " + value + "\n";
+  const list = withRunner("[self-hosted, linux]");
+  const reason = "runner differs from the default branch's caller";
+  expect((await verify({ caller: list, labels: ["self-hosted", "linux"] })).checks[0]?.conclusion).toBe("success");
+  await failure({ caller: list, labels: ["linux"] }, reason);
+  await failure({ caller: list, labels: ["linux", "self-hosted"] }, reason);
+  await failure({ caller: withRunner("${{ vars.TRUNKR_RUNS_ON || 'ubuntu-latest' }}") }, reason);
+  await failure({ caller: withRunner("[]"), labels: [] }, reason);
+  await failure({ caller: withRunner("null") }, reason);
+  await failure({ caller: caller("v0.0.8") + "    with: ${{ inputs }}\n" }, reason);
+}, subprocessTimeout);
+
 test("only the caller's single immutable release or full SHA qualifies for this attempt", async () => {
   const sha = { path: reusable + "@" + trusted.sha, sha: trusted.sha };
   expect((await verify({ caller: caller(sha.sha), references: [sha] })).checks[0]?.conclusion).toBe("success");
   for (const options of [
     { references: null }, { references: [trusted, trusted] }, { references: [{ ...trusted, sha: "abc" }] },
-    { references: [{ ...trusted, ref: "refs/heads/v0.0.8" }] }, { attempt: 3 },
+    { references: [{ ...trusted, ref: "refs/heads/v0.0.8" }] }, { reportedAttempt: 3 },
     { caller: caller("v0.0.9") }, { caller: caller("main"), references: [{ ...trusted, ref: "refs/heads/main" }] },
     { caller: caller("aaaaaaa"), references: [sha] },
     { caller: caller(sha.sha), references: [{ ...sha, sha: "b".repeat(40) }] },

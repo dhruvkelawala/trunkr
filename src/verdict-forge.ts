@@ -2,7 +2,7 @@ import { githubForge, GitHubRequestError, retryGitHub } from "./forge.ts";
 import { githubPrForge } from "./pr-forge.ts";
 import { zipLimit, type Artifact } from "./verdict-evidence.ts";
 
-export type Job = { conclusion: string | null; steps?: { name: string; conclusion: string | null }[] };
+export type Job = { conclusion: string | null; labels: string[]; steps?: { name: string; conclusion: string | null }[] };
 export type WorkflowRun = {
   run_attempt: number;
   referenced_workflows?: { path: string; sha: string; ref?: string }[];
@@ -56,7 +56,7 @@ export function verdictForge({ repo, apiUrl, gitUrl, appSlug, token, appToken, c
   }
   return {
     remote: githubForge({ token, gitUrl }).gitRemote(repo),
-    run: (id: number) => get<WorkflowRun>(`/actions/runs/${id}`, token),
+    runAttempt: (id: number, attempt: number) => get<WorkflowRun>(`/actions/runs/${id}/attempts/${attempt}`, token),
     async defaultBranch() {
       const info = await get<{ default_branch: string }>("", token);
       if (!info.default_branch) throw new Error("missing default branch");
