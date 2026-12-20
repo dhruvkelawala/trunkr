@@ -406,7 +406,9 @@ describe("reusable push review", () => {
     if (process.env.GITHUB_REF_TYPE === "tag") {
       const examples = await Promise.all((await readdir(root + "/examples")).filter(file => /\.ya?ml$/.test(file)).map(async file =>
         usesRefs(Bun.YAML.parse(await Bun.file(root + "/examples/" + file).text()) as Workflow)));
-      const refs = [...examples.flat(), ...(await actionsByFile()).flatMap(file => file.refs)];
+      // trunkr's own callers (such as trunkr-push.yml) pin a release by SHA and are not part of the release.
+      const shipped = (await actionsByFile()).filter(({ file }) => file === "action.yml" || Object.keys(files.find(found => found.file === file)?.workflow.on ?? {}).includes("workflow_call"));
+      const refs = [...examples.flat(), ...shipped.flatMap(file => file.refs)];
       for (const ref of refs.filter(ref => ref.startsWith("dhruvkelawala/trunkr/") || ref.startsWith("dhruvkelawala/trunkr@"))) {
         expect(ref.split("@")[1]).toBe(process.env.GITHUB_REF_NAME);
       }
