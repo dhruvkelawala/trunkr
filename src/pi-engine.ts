@@ -79,13 +79,13 @@ function unavailable(error: string | null): string | null {
   const words = error.toLowerCase().replace(/[_-]/g, " ");
   // Some proxies wrap configuration errors in a retryable status.
   if (/\b(?:unauthorized|forbidden|authentication (?:error|failed)|invalid credentials)\b/.test(words)) return null;
-  if (/\b(?:invalid|wrong|incorrect|missing|expired|revoked) (?:api )?key\b/.test(words)) return null;
-  if (/\b(?:api )?key (?:is )?(?:invalid|wrong|incorrect|missing|expired|revoked)\b/.test(words)) return null;
-  if (/\b(?:unknown|invalid|unsupported) model\b|\bmodel\b.{0,150}\b(?:not found|does not exist|not supported)\b/.test(words)) return null;
+  if (/\b(?:invalid|wrong|incorrect|missing|expired|revoked) (?:x )?(?:api )?key\b/.test(words)) return null;
+  if (/\b(?:x )?(?:api )?key (?:is )?(?:invalid|wrong|incorrect|missing|expired|revoked)\b/.test(words)) return null;
+  if (/\b(?:unknown|invalid|unsupported) model\b|\bmodel\b.{0,150}\b(?:not found|does not exist|not supported)\b|\bnot found error\b/.test(words)) return null;
   if (status === "429" || status === "503") return status;
   if (/\btarget_unavailable\b/i.test(error)) return "target_unavailable";
-  const exhausted = /\b(quota|capacity) (?:is )?(?:exceeded|exhausted|depleted|reached|limit reached|unavailable)\b/.exec(words);
-  if (exhausted) return exhausted[1]!;
+  const exhausted = /\b(quota|capacity)(?: limit)? (?:is |has been )?(?:exceeded|exhausted|depleted|reached|limit reached|unavailable)\b|\bout of (quota|capacity)\b/.exec(words);
+  if (exhausted) return (exhausted[1] ?? exhausted[2])!;
   if (/\b(?:insufficient quota|(?:exceeded|exhausted|no) (?:your )?(?:current )?quota)\b/.test(words)) return "quota";
   if (/\b(?:(?:at|over|insufficient|no) (?:available )?capacity|overloaded)\b/.test(words)) return "capacity";
   return null;
@@ -122,7 +122,8 @@ export function piEngine(options: PiEngineOptions): Engine {
       const ran = await runPi(options, { change: null, prompt: preflightPrompt, schema, model, effort: "low" }, timeout.signal);
       if (ran.aborted && !signal.aborted) return { ok: false, reason: `${options.baseUrl} did not answer within ${limit / 1000} s for ${model}` };
       const problem = failure(ran, "preflight");
-      if (problem) return { ok: false, reason: `${model}: ${problem}`, outage: unavailable(ran.modelError) };
+      // A stopped session says nothing about the model, so it never counts as an outage.
+      if (problem) return { ok: false, reason: `${model}: ${problem}`, outage: ran.aborted || signal.aborted ? null : unavailable(ran.modelError) };
       parseReport(ran.output as string);
       return { ok: true };
     } finally {
@@ -146,7 +147,7 @@ export function piEngine(options: PiEngineOptions): Engine {
       if (verify.ok) return { ok: true, verification: { verify_model: primary } };
 
       const fallback = options.verifyFallbackModel;
-      if (!fallback || fallback === primary || !verify.outage) return verify;
+      if (!fallback || fallback === primary || !verify.outage || signal.aborted) return verify;
       // A healthy review model already passed the same strict probe.
       const backup = fallback === options.model ? review : await probe(fallback, signal, schema);
       if (!backup.ok) return backup;
