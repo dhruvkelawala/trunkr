@@ -478,6 +478,8 @@ test("other runner expressions and non-string inputs fail closed", async () => {
   const other = "${{ vars.OTHER || 'ubuntu-latest' }}";
   await failure({ caller: withRunner(other) }, reason);
   await failure({ caller: withRunner(other), labels: [other] }, reason);
+  await failure({ caller: withRunner("${{ vars.TRUNKR_RUNS_ON || 'custom-linux' }}") }, reason);
+  await failure({ caller: withRunner("${{ vars.TRUNKR_RUNS_ON_X || 'ubuntu-latest' }}") }, reason);
   await failure({ caller: withRunner('"' + runnerExpression + ' "') }, reason);
   await failure({ caller: withRunner("[self-hosted, linux]"), labels: ["self-hosted", "linux"] }, reason);
   await failure({ caller: withRunner("[ubuntu-latest]") }, reason);
