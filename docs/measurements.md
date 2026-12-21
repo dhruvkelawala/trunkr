@@ -41,3 +41,4 @@ Base resolution took 6.94 s less (87.3%) on this sample. The combined times excl
 
 A separate check kept the same pinned head and set the cutoff to one second before the oldest of the 98 PRs was merged. The first-parent lookup took 1.45 s across three GraphQL requests.
 
+
