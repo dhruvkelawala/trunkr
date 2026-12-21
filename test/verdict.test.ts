@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { readdir } from "node:fs/promises";
+import { chmod, readdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { verdictForge } from "../src/verdict-forge.ts";
 import { localVerdictPatch, verdictPatch } from "../src/verdict-patch.ts";
@@ -105,6 +105,22 @@ test("fingerprinting removes its temporary bare repo after success and failure",
   // A valid-looking but missing commit fails at merge-base, after creating the bare repo.
   expect(await fingerprint("a".repeat(40)).catch(String)).toMatch(/git .* failed/);
   expect(await leftovers()).toEqual([]);
+}, subprocessTimeout);
+
+test("fingerprinting refuses a git that ignores GIT_ATTR_SOURCE instead of computing a different patch id", async () => {
+  const repo = await makeRepo();
+  const base = (await repo.git("rev-parse", "HEAD")).trim();
+  const bin = await tempDir();
+  await writeFile(`${bin}/git`, `#!/bin/sh\nunset GIT_ATTR_SOURCE\nexec ${Bun.which("git")} "$@"\n`);
+  await chmod(`${bin}/git`, 0o755);
+  const path = process.env.PATH;
+  process.env.PATH = `${bin}:${path}`;
+  try {
+    expect(await localVerdictPatch(base, base, repo.dir, AbortSignal.timeout(5000)).catch(String)).toMatch(/ignores GIT_ATTR_SOURCE.*git 2\.41 or newer/);
+  } finally {
+    process.env.PATH = path;
+  }
+  expect((await readdir(tmpdir())).filter(name => name.startsWith("trunkr-patch-"))).toEqual([]);
 }, subprocessTimeout);
 
 const configPath = ".trunkr/config.json";

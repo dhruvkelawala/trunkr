@@ -2,7 +2,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import type { GitRemote } from "./forge.ts";
 import { anyGlob } from "./glob.ts";
-import { git, type GitOptions } from "./git.ts";
+import { git, requireAttrSource, type GitOptions } from "./git.ts";
 import { verifyConfig } from "./policy.ts";
 import { isGitHubSha } from "./pull-request.ts";
 
@@ -19,6 +19,8 @@ export async function verdictPatch(cwd: string, remote: GitRemote, base: string,
   return localVerdictPatch(base, head, cwd, signal);
 }
 
+const probeIdentity = { GIT_AUTHOR_NAME: "trunkr", GIT_AUTHOR_EMAIL: "trunkr@localhost", GIT_COMMITTER_NAME: "trunkr", GIT_COMMITTER_EMAIL: "trunkr@localhost" };
+
 /** The ship-verdict:v1 fingerprint, shared with PR review when objects are already local. */
 export async function localVerdictPatch(base: string, head: string, cwd: string, signal: AbortSignal) {
   if (!isGitHubSha(base) || !isGitHubSha(head)) throw new Error("invalid PR commits");
@@ -31,6 +33,8 @@ export async function localVerdictPatch(base: string, head: string, cwd: string,
     const bare = { cwd: dir, signal };
     await git(["init", "--bare", "--quiet", "--template="], bare);
     await writeFile(`${dir}/objects/info/alternates`, objects + "\n");
+    // An older git silently ignores GIT_ATTR_SOURCE and would produce a fingerprint rx never matches.
+    await requireAttrSource({ ...bare, env: { GIT_DIR: dir, ...probeIdentity } });
     return await fingerprint(base, head, { ...bare, env: { GIT_DIR: dir, GIT_ATTR_SOURCE: base, GIT_ATTR_NOSYSTEM: "1" } });
   } finally {
     await rm(dir, { recursive: true, force: true });
