@@ -21,7 +21,7 @@ permissions:
 
 jobs:
   review:
-    uses: dhruvkelawala/trunkr/.github/workflows/review-push.yml@v0.0.10 # zizmor: ignore[unpinned-uses] Immutable trunkr release.
+    uses: dhruvkelawala/trunkr/.github/workflows/review-push.yml@v0.0.11 # zizmor: ignore[unpinned-uses] Immutable trunkr release.
     with:
       enroll: ${{ inputs.enroll || false }}
       reset: ${{ inputs.reset || false }}
