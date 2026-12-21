@@ -356,7 +356,7 @@ export function prSummary(outcome: Outcome, context: SummaryContext): string {
   const interaction = outcome.status === "complete" && outcome.state?.review === "interaction" && outcome.state.scope;
   const count = context.savedLayout?.interactionCount ?? outcome.since?.new ?? 0;
   const title = carried
-    ? `Carried forward from ${short(carried)}: patch unchanged, nothing relevant landed on main`
+    ? blocks(headline(outcome, coverage), `Carried forward from ${short(carried)}: patch unchanged, nothing relevant landed on main`)
     : interaction
       ? blocks(`Interaction review after rebase: ${interaction.triggers.join(", ")}; ${count} new finding${count === 1 ? "" : "s"}`, verifyNotice(outcome))
       : headline(outcome, coverage);
@@ -375,7 +375,7 @@ export function prSummary(outcome: Outcome, context: SummaryContext): string {
   const paths = layout.setupPaths;
   const setup = paths.length ? `> [!IMPORTANT]\n> **Review setup changed**\n>\n${paths.map((path) => `> - ${pathCode(path)}`).join("\n")}` : "";
   const rejected = layout.placementRejected ? "**Warning:** GitHub rejected the inline locations. The verified findings are listed below." : "";
-  const footer = carried ? "" : `<sub>Advisory only: trunkr never approves or blocks. Reviewed ${short(target.head)} against ${short(base)}.</sub>`;
+  const footer = `<sub>Advisory only: trunkr never approves or blocks. Reviewed ${short(target.head)} against ${short(base)}.</sub>`;
   const since = outcome.status === "complete" && outcome.since;
   const delta = since ? `**${since.new}** new · **${since.stillOpen}** still open · **${since.fixed}** fixed since [${short(since.head)}](${repo}/commit/${since.head})` : "";
   const { tables, outsideDetails, details, fixed } = findingSections(outcome, context, repo);

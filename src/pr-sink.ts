@@ -121,7 +121,7 @@ export function prSink({
 
   return {
     prReview: {
-      scoped: rebaseReview === "scoped", version: trunkrVersion, settings: reviewSettings,
+      scoped: rebaseReview === "scoped" && forge.appIdentity === true, version: trunkrVersion, settings: reviewSettings,
       get baseline() { return previous?.baseline ?? null; },
       ...(forge.gitRemote && { remote: forge.gitRemote }),
     },
@@ -145,11 +145,9 @@ export function prSink({
         let notices: string[] = [];
         const carried = outcome.status === "complete" && outcome.state?.review === "carried";
         const interaction = outcome.status === "complete" && outcome.state?.review === "interaction";
-        if (triageState && interaction && outcome.state) {
-          outcome.state.findings = outcome.state.findings.map(withBucket);
-          outcome.fixed = outcome.fixed.map(withBucket);
-        } else if (triageState && !carried) {
+        if (triageState) {
           ({ outcome, notices } = await triageReview(outcome, history.state, forge, history.self, signal));
+          if (interaction) outcome.fixed = outcome.fixed.map(withBucket);
           commandsRead = true;
         }
         const state = outcome.state ?? history.state;

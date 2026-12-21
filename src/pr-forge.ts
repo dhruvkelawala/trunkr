@@ -24,6 +24,8 @@ export type InlineComment = {
 };
 
 export interface PrForge extends LivePullReader {
+  /** Only a dedicated App can attest to a review that will skip model work. */
+  readonly appIdentity?: boolean;
   gitRemote?(): GitRemote;
   identity(signal: AbortSignal): Promise<number>;
   summaries(signal: AbortSignal): Promise<PrComment[]>;
@@ -153,6 +155,7 @@ export function githubPrForge({ target, token, appSlug, gitUrl = "https://github
   }
 
   return {
+    appIdentity: !!appSlug && slug.toLowerCase() !== "github-actions",
     getLivePullRequest: reader.getLivePullRequest,
     gitRemote: () => reader.gitRemote(target.repo),
     async identity(signal) {

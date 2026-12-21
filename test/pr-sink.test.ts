@@ -4,6 +4,7 @@ import { GitHubRequestError, type LivePullRequest } from "../src/forge.ts";
 import type { Engine } from "../src/engine.ts";
 import { piEngine } from "../src/pi-engine.ts";
 import { modelEndpoint, piOptions, piTimeout, submit, submitEmpty } from "./pi-support.ts";
+import { verdictPatch } from "../src/verdict-patch.ts";
 import { Pipeline } from "../src/pipeline.ts";
 import { GitHubWriteError, type CommandComment, type InlineComment, type PrComment, type PrThread } from "../src/pr-forge.ts";
 import { prSink } from "../src/pr-sink.ts";
@@ -48,6 +49,7 @@ async function fixture(padding = "") {
   }
   const remoteReads: string[] = [];
   const forge = {
+    appIdentity: true,
     gitRemote() {
       remoteReads.push(repo.dir);
       return { url: repo.dir, env: {} };
@@ -910,7 +912,6 @@ describe("opt-in rebase review", () => {
     expect(before.patch_id).toMatch(/^[a-f0-9]{64}$/);
     expect(before.config_digest).toMatch(/^[a-f0-9]{64}$/);
     expect(before.findings[0]?.status).toBe("declined");
-    f.commands.length = 0;
     await rebase(f, { "other.ts": "export const x = 3;" });
     const engine = fakeEngine({});
     expect((await f.run(engine, { ...scoped, ...triage })).status).toBe("complete");
@@ -919,6 +920,7 @@ describe("opt-in rebase review", () => {
     const body = f.summaries[0]!.body;
     expect(body).toContain("Carried forward from `" + f.head.slice(0, 7) + "`: patch unchanged, nothing relevant landed on main");
     expect(parseState(body)).toEqual({ ...before, head: f.pull.headRefOid, base: f.pull.baseRefOid, review: "carried", carried_from: f.head });
+    f.commands.length = 0;
     await refreshTriage({ repo: repoName, number: 7 }, f.forge, AbortSignal.timeout(5000));
     expect(parseState(f.summaries[0]!.body)?.findings[0]?.status).toBe("open");
     expect(f.reviews).toEqual([]);
@@ -936,6 +938,78 @@ describe("opt-in rebase review", () => {
     expect(f.writes).toEqual(["review", "create summary", "edit summary"]);
     expect(parseState(f.summaries[0]!.body)?.findings).toEqual(before.findings);
     expect(f.summaries[0]!.body).toContain(finding().title);
+    expect(f.summaries[0]!.body).toContain("## trunkr review");
+    expect(f.summaries[0]!.body).toContain("> [!CAUTION]");
+    expect(f.summaries[0]!.body).toContain("Advisory only: trunkr never approves or blocks.");
+  }, subprocessTimeout);
+
+  for (const mode of ["carried", "interaction"]) {
+    test(`${mode} applies new resolution comments and reopens deleted resolutions`, async () => {
+      const f = await fixture();
+      const options = { ...scoped, ...triage };
+      await f.run(undefined, options);
+      for (const n of [1, 2]) {
+        if (n === 1) f.commands.push(command(`trunkr: decline ${counterKey} already handled`));
+        else f.commands.length = 0;
+        await rebase(f, { [mode === "carried" ? "other.ts" : "guide.md"]: String(n) });
+        const engine = fakeEngine({});
+        await f.run(engine, options);
+        const body = f.summaries[0]!.body;
+        const state = parseState(body)!;
+        expect(state.review).toBe(mode);
+        expect(state.findings[0]?.status).toBe(n === 1 ? "declined" : "open");
+        expect(body.includes("Resolved findings")).toBe(n === 1);
+        if (mode === "carried") expect(engine.calls).toEqual([]);
+      }
+      expect(f.reviews.length).toBe(1);
+    }, subprocessTimeout);
+  }
+
+  test("a rerun at the same head performs a full review even with matching metadata", async () => {
+    const f = await fixture();
+    await f.run(undefined, scoped);
+    const engine = fakeEngine({});
+    await f.run(engine, scoped);
+    expect(engine.prompts[0]).toContain("## The change");
+    expect(parseState(f.summaries[0]!.body)?.review).toBe(undefined);
+  }, subprocessTimeout);
+
+  test("an inline finding missing from the summary prevents carry and gets rechecked", async () => {
+    const f = await fixture();
+    await f.run(undefined, scoped);
+    const summary = f.summaries[0]!;
+    const state = parseState(summary.body)!;
+    summary.body = summary.body.replace(/<!-- trunkr:state .* -->/, renderState({ ...state, findings: [] }));
+    await rebase(f, { "other.ts": "" });
+    const engine = fakeEngine({});
+    await f.run(engine, scoped);
+    expect(engine.prompts[0]).toContain("## The change");
+    expect(engine.calls).toContain("verify");
+    expect(parseState(summary.body)?.findings[0]?.key).toBe(counterKey);
+  }, subprocessTimeout);
+
+  test("PR patch_id matches ship-verdict:v1 without checkout attributes or local diff settings", async () => {
+    const f = await fixture();
+    await f.repo.git("checkout", "-q", "main");
+    await f.repo.write(".gitattributes", "*.py diff=python\n");
+    const lines = "class Counter:\n    def current(self):\n        limit = 10\n        a = 1\n        b = 2\n        c = 3\n        return a\n";
+    await f.repo.write("counter.py", lines);
+    await f.repo.git("add", "-A");
+    await f.repo.git("commit", "-qm", "base with diff driver");
+    f.pull.baseRefOid = (await f.repo.git("rev-parse", "HEAD")).trim();
+    await f.repo.git("checkout", "-qb", "python");
+    await f.repo.write("counter.py", lines.replace("return a", "return b"));
+    await f.repo.git("commit", "-qam", "change result");
+    f.pull.headRefOid = (await f.repo.git("rev-parse", "HEAD")).trim();
+    const isolated = await tempDir();
+    await f.repo.git("init", "--bare", "-q", isolated);
+    const expected = await verdictPatch(isolated, { url: f.repo.dir, env: {} }, f.pull.baseRefOid, f.pull.headRefOid, AbortSignal.timeout(5000));
+    await f.repo.git("config", "diff.context", "7");
+    await f.run(undefined, scoped);
+    expect(parseState(f.summaries[0]!.body)?.patch_id).toBe(expected.patchId);
+    await f.repo.git("config", "diff.context", "invalid");
+    await f.run(undefined, scoped);
+    expect(parseState(f.summaries[0]!.body)?.patch_id).toBe(expected.patchId);
   }, subprocessTimeout);
 
   for (const [name, pr, delta, trigger] of [
@@ -949,7 +1023,7 @@ describe("opt-in rebase review", () => {
     ["policy", {}, { ".trunkr/context.md": "New instructions" }, "docs"],
     ["rules", {}, { ".trunkr/config.json": '{"rules":[{"path":"**","rule":"Check bounds"}]}' }, "trunkr"],
     ["version", {}, { "lib.ts": "" }, "trunkr"],
-    ["prompt input", {}, { "lib.ts": "" }, "trunkr"],
+    ["PR description", {}, { "lib.ts": "" }, "trunkr"],
   ] as const) {
     test(`${name} selects the expected scope on an identical patch`, async () => {
       const f = await fixture(trigger === "overlap" && "src/app.ts" in delta ? "\n".repeat(8) : "");
@@ -961,7 +1035,7 @@ describe("opt-in rebase review", () => {
       await f.run(undefined, scoped);
       const before = parseState(f.summaries[0]!.body)!;
       await rebase(f, delta);
-      if (name === "prompt input") f.pull.body = "Synthetic description";
+      if (name === "PR description") f.pull.body = "Synthetic description";
       const engine = fakeEngine({});
       await f.run(engine, { ...scoped, trunkrVersion: name === "version" ? "v2" : "v1" });
       const after = parseState(f.summaries[0]!.body)!;
@@ -1010,7 +1084,6 @@ describe("opt-in rebase review", () => {
       const engine = piEngine(piOptions({ runDir: await tempDir(), baseUrl: endpoint.url }));
       await f.run({ ...fakeEngine({ review: report([finding(), unrelated, declined]) }), name: engine.name }, options);
       const before = parseState(f.summaries[0]!.body)!;
-      f.commands.length = 0;
       f.threads.length = 0;
       await rebase(f, {
         "src/caller.ts": 'import { a } from "./app";\nexport const ok = a === 1;\n',
@@ -1211,6 +1284,22 @@ describe("opt-in rebase review", () => {
     expect(parseState(f.summaries[0]!.body)?.carried_from).toBe(f.head);
   }, subprocessTimeout);
 
+  test("an unusable object directory for the isolated fingerprint forces a full review", async () => {
+    const f = await fixture();
+    await f.run(undefined, scoped);
+    await rebase(f, { "other.ts": "" });
+    // Git can read this checkout but an alternates file cannot represent its path on one line.
+    const checkout = `${await tempDir()}/line\nbreak`;
+    await f.repo.git("clone", "-q", "--no-local", f.repo.dir, checkout);
+    const engine = fakeEngine({});
+    await f.run(engine, scoped, checkout);
+    expect(engine.prompts[0]).toContain("## The change");
+    const state = parseState(f.summaries[0]!.body)!;
+    expect(state.head).toBe(f.pull.headRefOid);
+    expect(state.patch_id).toBe(undefined);
+    expect(state.review).toBe(undefined);
+  }, subprocessTimeout);
+
   test("different blob bytes that have the same UTF-8 patch fingerprint force full review", async () => {
     const f = await fixture();
     async function commitBytes(byte: number) {
@@ -1232,7 +1321,7 @@ describe("opt-in rebase review", () => {
     expect(engine.calls).toContain("review");
   }, subprocessTimeout);
 
-  for (const reason of ["changed patch", "legacy state", "missing previous head", "fingerprint failure", "full", "unset"]) {
+  for (const reason of ["changed patch", "legacy state", "missing previous head", "invalid fingerprint", "full", "unset"]) {
     test(`${reason} uses a full review`, async () => {
       const f = await fixture();
       await f.run(undefined, scoped);
@@ -1242,7 +1331,7 @@ describe("opt-in rebase review", () => {
       if (reason === "changed patch") f.pull.headRefOid = await f.commit(3);
       if (reason === "legacy state") delete before.patch_id;
       if (reason === "missing previous head") before.head = "c".repeat(40);
-      if (reason === "fingerprint failure") await f.repo.git("config", "diff.context", "invalid");
+      if (reason === "invalid fingerprint") before.patch_id = "invalid";
       summary.body = summary.body.replace(/<!-- trunkr:state .* -->/, renderState(before));
       const engine = fakeEngine({});
       await f.run(engine, reason === "full" ? { ...scoped, rebaseReview: "full" } : reason === "unset" ? { trunkrVersion: "v1" } : scoped);
@@ -1252,7 +1341,6 @@ describe("opt-in rebase review", () => {
       expect(state.rebase_triggers).toBe(undefined);
       expect(state.findings[0]?.key).toBe(counterKey);
       expect(engine.calls).toContain("review");
-      if (reason === "fingerprint failure") expect(state.patch_id).toBe(undefined);
       expect(f.remoteReads.length).toBe(reason === "missing previous head" ? 1 : 0);
     }, subprocessTimeout);
   }

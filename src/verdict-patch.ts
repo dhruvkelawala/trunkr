@@ -1,3 +1,5 @@
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import type { GitRemote } from "./forge.ts";
 import { anyGlob } from "./glob.ts";
 import { git, type GitOptions } from "./git.ts";
@@ -14,12 +16,29 @@ export async function verdictPatch(cwd: string, remote: GitRemote, base: string,
   if (!isGitHubSha(base) || !isGitHubSha(head)) throw new Error("invalid PR commits");
   await git([...config, "fetch", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules", remote.url, base, head],
     { cwd, signal, env: remote.env });
-  return localVerdictPatch(base, head, { cwd, signal });
+  return localVerdictPatch(base, head, cwd, signal);
 }
 
 /** The ship-verdict:v1 fingerprint, shared with PR review when objects are already local. */
-export async function localVerdictPatch(base: string, head: string, options: GitOptions) {
+export async function localVerdictPatch(base: string, head: string, cwd: string, signal: AbortSignal) {
   if (!isGitHubSha(base) || !isGitHubSha(head)) throw new Error("invalid PR commits");
+  // A checkout's config, index or attributes can change diff hunk headers even with
+  // pinned flags. Give both callers the same empty bare repo with read-only access
+  // to the original objects, independent of the selector's policy attributes.
+  const objects = (await git(["rev-parse", "--path-format=absolute", "--git-path", "objects"], { cwd, signal })).trimEnd();
+  if (!objects.startsWith("/") || /[\r\n]/.test(objects)) throw new Error("invalid git object directory");
+  const dir = await mkdtemp(`${tmpdir()}/trunkr-patch-`);
+  try {
+    const bare = { cwd: dir, signal };
+    await git(["init", "--bare", "--quiet", "--template="], bare);
+    await writeFile(`${dir}/objects/info/alternates`, objects + "\n");
+    return await fingerprint(base, head, { ...bare, env: { GIT_DIR: dir } });
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+
+async function fingerprint(base: string, head: string, options: GitOptions) {
   const read = (...args: string[]) => git([...config, ...args], options);
   const mergeBase = (await read("merge-base", base, head)).trim();
   if (!isGitHubSha(mergeBase)) throw new Error("invalid merge base");

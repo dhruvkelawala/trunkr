@@ -74,10 +74,11 @@ test("the CLI writes the dry-run output to GITHUB_STEP_SUMMARY and sends only Gi
   await Bun.write(eventFile, JSON.stringify(event));
   const saved = await savedReview();
   const writes: string[] = [];
-  const comments: unknown[] = [];
+  const comments: { fullDatabaseId: string; author: typeof bot; editor: null; lastEditedAt: null; body: string | undefined }[] = [];
   const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
     const path = new URL(request.url).pathname;
     if (request.method === "GET" && path === "/repos/octo/app/pulls/7") return Response.json(event.pull_request);
+    if (request.method === "GET" && path === "/users/trunkr-octo%5Bbot%5D") return Response.json(identity);
     if (request.method === "GET" && path === "/users/github-actions%5Bbot%5D") return Response.json({ ...identity, login: "github-actions[bot]" });
     if (request.method === "POST" && path === "/graphql") {
       const { query } = await request.json() as { query: string };
@@ -139,24 +140,59 @@ test("the CLI writes the dry-run output to GITHUB_STEP_SUMMARY and sends only Gi
     event.action = "synchronize";
     await Bun.write(eventFile, JSON.stringify(event));
     await Bun.write(summaryFile, "");
-    const scoped = (report: string) => run([`${trunkrHome}/bin/trunkr`, "review-pr", "--dry-run", "--saved-report", report], {
+    const scoped = (report: string, settings: Record<string, string> = {}, home = trunkrHome) => run([`${home}/bin/trunkr`, "review-pr", "--dry-run", "--saved-report", report], {
       cwd: repo.dir,
       env: {
         ...testEnv, TRUNKR_TRIAGE_STATE: "true", TRUNKR_REBASE_REVIEW: "scoped", HOME: runDir,
         GITHUB_EVENT_NAME: "pull_request", GITHUB_REPOSITORY: target.repo, GITHUB_EVENT_PATH: eventFile,
         GITHUB_STEP_SUMMARY: summaryFile, GITHUB_TOKEN: "inert-token", GITHUB_API_URL: `http://127.0.0.1:${server.port}`,
+        TRUNKR_APP_SLUG: bot.login, ...settings,
       },
     });
+    // The shared Actions identity can write reviews but cannot attest to a scoped baseline.
+    for (const slug of ["", "github-actions"]) {
+      await Bun.write(summaryFile, "");
+      expect((await scoped(saved, { TRUNKR_APP_SLUG: slug })).stderr).toBe("");
+      const state = parseState(await Bun.file(summaryFile).text())!;
+      expect(state.head).toBe(event.pull_request.head.sha);
+      expect(state.review).toBe(undefined);
+    }
+    comments[0]!.author = bot;
+    await Bun.write(summaryFile, "");
     const carried = await scoped(`${runDir}/missing`);
     expect(carried.stderr).toBe("");
     const preview = await Bun.file(summaryFile).text();
     expect(parseState(preview)).toMatchObject({ head: event.pull_request.head.sha, carried_from: head, review: "carried" });
     expect(preview).not.toContain("Would post inline");
 
+    // Each effective setting independently invalidates an otherwise reusable baseline.
+    const changes: Record<string, string>[] = [
+      { TRUNKR_MODEL_URL: "https://model.example.invalid/v1" }, { TRUNKR_MODEL: "another-model" },
+      { TRUNKR_EFFORT: "low" }, { TRUNKR_VERIFY_EFFORT: "high" }, { TRUNKR_ENGINE: "codex" },
+      { TRUNKR_VERIFY_MODEL: "other-verifier" }, { TRUNKR_VERIFY_FALLBACK_MODEL: "backup" },
+    ];
+    for (const settings of changes) {
+      await Bun.write(summaryFile, "");
+      expect((await scoped(saved, settings)).stderr).toBe("");
+      expect(parseState(await Bun.file(summaryFile).text())?.rebase_triggers).toEqual(["trunkr"]);
+    }
+    // Change real prompt bytes in a private copy. The calibrated checkout stays untouched.
+    const copy = await tempDir();
+    await run(["cp", "-R", "bin", "src", "prompts", "rules", "package.json", copy], { cwd: trunkrHome });
+    for (const name of ["interaction", "review", "verify", "walkthrough", "pi-system"]) {
+      const file = `${copy}/prompts/${name}.md`;
+      const original = await Bun.file(file).text();
+      await Bun.write(file, original + "\nSynthetic change.\n");
+      await Bun.write(summaryFile, "");
+      expect((await scoped(saved, {}, copy)).stderr).toBe("");
+      expect(parseState(await Bun.file(summaryFile).text())?.rebase_triggers).toEqual(["trunkr"]);
+      await Bun.write(file, original);
+    }
+
     // This time the PR patch is still identical, but a docs change requires a model pass.
     const previousHead = event.pull_request.head.sha;
     comments.push({
-      fullDatabaseId: "24", author: { ...bot, login: "github-actions[bot]" }, editor: null, lastEditedAt: null, body: preview,
+      fullDatabaseId: "24", author: bot, editor: null, lastEditedAt: null, body: preview,
     });
     await repo.git("checkout", "-q", "main");
     await repo.write("guide.md", "The counter starts at one.");

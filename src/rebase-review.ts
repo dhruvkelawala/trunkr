@@ -1,7 +1,7 @@
 import { dirname, resolve } from "node:path";
 import { version } from "../package.json";
 import type { Change } from "./change.ts";
-import { actOn, type FindingsState, type RebaseTrigger } from "./findings.ts";
+import { actOn, withoutTriage, type FindingsState, type RebaseTrigger } from "./findings.ts";
 import type { GitRemote } from "./forge.ts";
 import type { Outcome } from "./format.ts";
 import { changedPaths, git, gitBytes, gitPrefix, type GitOptions } from "./git.ts";
@@ -157,7 +157,7 @@ async function interactionReview(change: Change, inputs: Inputs, previous: Findi
 export async function assessRebase(change: Change, pr: PrReview, inputs: Inputs, signal: AbortSignal): Promise<Decision> {
   const options = { cwd: change.git.GIT_DIR, signal, env: { ...change.git, GIT_NO_LAZY_FETCH: "1", GIT_NO_REPLACE_OBJECTS: "1" } };
   const [patch, digest] = await Promise.all([
-    localVerdictPatch(change.base, change.head, options).catch(() => null),
+    localVerdictPatch(change.base, change.head, change.git.GIT_DIR, signal).catch(() => null),
     configDigest(inputs, change, pr.settings).catch(() => null),
   ]);
   const metadata: Metadata = {
@@ -165,7 +165,7 @@ export async function assessRebase(change: Change, pr: PrReview, inputs: Inputs,
   };
   signal.throwIfAborted();
   const previous = pr.scoped && pr.baseline;
-  if (!previous || !patch || !digest || !previous.config_digest || !previous.trunkr_version ||
+  if (!previous || previous.head === change.head || !patch || !digest || !previous.config_digest || !previous.trunkr_version ||
       previous.patch_id !== patch.patchId) return { metadata };
   try {
     const before = await previousMergeBase(previous, options, pr.remote);
@@ -193,7 +193,10 @@ export async function assessRebase(change: Change, pr: PrReview, inputs: Inputs,
     const changed = await delta(previous.head, change.head, options);
     if ([...prSide.files.keys()].some(path => changed.has(path))) return { metadata };
     const { rebase_triggers: _, scope: _scope, ...prior } = previous;
-    return { metadata, carried: { ...prior, ...metadata, head: change.head, base: change.base, review: "carried", carried_from: previous.head } };
+    return { metadata, carried: {
+      ...prior, ...metadata, head: change.head, base: change.base, review: "carried", carried_from: previous.head,
+      findings: prior.findings.map(withoutTriage),
+    } };
   } catch {
     signal.throwIfAborted();
     return { metadata };

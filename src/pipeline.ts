@@ -120,8 +120,11 @@ async function review(
   // Validate an interaction before starting any other passes. If it fails, the full
   // review can recheck the original state without a competing scoped session.
   if (interaction) await reviewing;
-  const recheckable = earlier && earlier.head !== change.head
-    ? earlier.findings.filter(({ path, status, tier, answer }) =>
+  // Only the original summary tells us which findings were open. Merge into
+  // untriaged history below so the sink can apply today's commands afresh.
+  const history = interaction?.previous ?? earlier;
+  const recheckable = history && history.head !== change.head
+    ? history.findings.filter(({ path, status, tier, answer }) =>
         status === "open" && (tier === "fix" || answer === undefined) && (!interaction || interaction.recheck.has(path)))
     : [];
   const [report, rechecked] = await Promise.all([
@@ -217,7 +220,7 @@ async function run(source: ChangeSource, config: PipelineConfig, engine: Engine,
     if (!preflightPassed) await checkEngine();
     if (decision?.interaction) {
       try {
-        const outcome = await review(change, decision.interaction.selection, rules, decision.interaction.previous, engine, config, schemas, work.signal,
+        const outcome = await review(change, decision.interaction.selection, rules, earlier, engine, config, schemas, work.signal,
           { clock, deadline: deadlineAt, walkthrough: false, triageState }, timed, decision.interaction);
         const { rebase_triggers: _, ...metadata } = decision.metadata;
         Object.assign(outcome.state!, metadata);
