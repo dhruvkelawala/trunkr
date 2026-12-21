@@ -103,7 +103,7 @@ function docs(path: string) {
   return path !== "docs/spec.md" && (/\.md$/i.test(path) || /^(docs|\.trunkr)\//.test(path));
 }
 
-type Metadata = Pick<FindingsState, "patch_id" | "trunkr_version" | "config_digest" | "rebase_triggers">;
+type Metadata = Pick<FindingsState, "patch_id" | "trunkr_version" | "config_digest" | "rebase_triggers" | "rebase_fallback">;
 export type Interaction = {
   previous: FindingsState;
   selection: Selection;
@@ -184,15 +184,20 @@ export async function assessRebase(change: Change, pr: PrReview, inputs: Inputs,
     if (prSide.linked.size) triggers.push("overlap");
     if ([...prSide.files.keys(), ...main.files.keys()].some(docs)) triggers.push("docs");
     if (previous.trunkr_version !== metadata.trunkr_version || previous.config_digest !== digest) triggers.push("trunkr");
+    if (triggers.length) metadata.rebase_triggers = triggers;
+    if (triggers.includes("trunkr")) return { metadata };
+    const changed = await delta(previous.head, change.head, options);
     if (triggers.length) {
-      metadata.rebase_triggers = triggers;
-      if (triggers.includes("trunkr")) return { metadata };
+      // Interaction review preserves old anchors. Only a full review can place them again.
+      if (previous.findings.some(item => changed.has(item.path))) {
+        metadata.rebase_fallback = "finding-file-changed";
+        return { metadata };
+      }
       const interaction = await interactionReview(change, inputs, previous, before, prSide, main, triggers, options);
       return { metadata, interaction };
     }
-    const changed = await delta(previous.head, change.head, options);
     if ([...prSide.files.keys()].some(path => changed.has(path))) return { metadata };
-    const { rebase_triggers: _, scope: _scope, ...prior } = previous;
+    const { rebase_triggers: _, rebase_fallback: _fallback, scope: _scope, ...prior } = previous;
     return { metadata, carried: {
       ...prior, ...metadata, head: change.head, base: change.base, review: "carried", carried_from: previous.head,
       findings: prior.findings.map(withoutTriage),

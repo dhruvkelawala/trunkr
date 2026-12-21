@@ -22,9 +22,8 @@ export async function verdictPatch(cwd: string, remote: GitRemote, base: string,
 /** The ship-verdict:v1 fingerprint, shared with PR review when objects are already local. */
 export async function localVerdictPatch(base: string, head: string, cwd: string, signal: AbortSignal) {
   if (!isGitHubSha(base) || !isGitHubSha(head)) throw new Error("invalid PR commits");
-  // A checkout's config, index or attributes can change diff hunk headers even with
-  // pinned flags. Give both callers the same empty bare repo with read-only access
-  // to the original objects, independent of the selector's policy attributes.
+  // Match rx's base-tip checkout without loading the PR checkout, its index
+  // or its local diff settings. Attributes affect diff hunk headers.
   const objects = (await git(["rev-parse", "--path-format=absolute", "--git-path", "objects"], { cwd, signal })).trimEnd();
   if (!objects.startsWith("/") || /[\r\n]/.test(objects)) throw new Error("invalid git object directory");
   const dir = await mkdtemp(`${tmpdir()}/trunkr-patch-`);
@@ -32,7 +31,7 @@ export async function localVerdictPatch(base: string, head: string, cwd: string,
     const bare = { cwd: dir, signal };
     await git(["init", "--bare", "--quiet", "--template="], bare);
     await writeFile(`${dir}/objects/info/alternates`, objects + "\n");
-    return await fingerprint(base, head, { ...bare, env: { GIT_DIR: dir } });
+    return await fingerprint(base, head, { ...bare, env: { GIT_DIR: dir, GIT_ATTR_SOURCE: base, GIT_ATTR_NOSYSTEM: "1" } });
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
@@ -43,7 +42,7 @@ async function fingerprint(base: string, head: string, options: GitOptions) {
   const mergeBase = (await read("merge-base", base, head)).trim();
   if (!isGitHubSha(mergeBase)) throw new Error("invalid merge base");
   // UTF-8 replacement decoding matches ship-verdict:v1 consumers, so distinct invalid bytes can share a patchId.
-  const diff = await read("diff", "--no-relative", "--no-ext-diff", "--no-textconv", "--ignore-submodules=none",
+  const diff = await read("-c", "core.attributesFile=/dev/null", "diff", "--no-relative", "--no-ext-diff", "--no-textconv", "--ignore-submodules=none",
     "--no-color", "--binary", "--full-index", "-U3", mergeBase, head);
   const patch = diff.split("\n").filter(line => !line.startsWith("index ")).join("\n");
   const patchId = new Bun.CryptoHasher("sha256").update(patch).digest("hex");

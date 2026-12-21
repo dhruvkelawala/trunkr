@@ -1,6 +1,8 @@
 import { expect, test } from "bun:test";
+import { readdir } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { verdictForge } from "../src/verdict-forge.ts";
-import { verdictPatch } from "../src/verdict-patch.ts";
+import { localVerdictPatch, verdictPatch } from "../src/verdict-patch.ts";
 import { makeRepo, type Repo, repoAt, run, subprocessTimeout, tempDir, testEnv, trunkrHome } from "./support.ts";
 
 const cli = [process.execPath, "--no-env-file", "--config=/dev/null", "src/cli.ts", "verdict"];
@@ -54,28 +56,55 @@ async function splitHistory(files: Record<string, string>, edit: (origin: Repo) 
   return { checkout, origin, head, base, mergeBase };
 }
 
-test("rx ship-verdict:v1 compatibility includes UTF-8 replacement decoding", async () => {
-  const lines = Array.from({ length: 18 }, (_, i) => (i + 1) + "\n");
-  const { checkout, origin, head, base, mergeBase } = await splitHistory({
-    lines: lines.join(""), before: "move me\n",
-  }, async pr => {
-    lines[4] = "change 5\n";
-    lines[13] = "change 14\n";
-    await pr.write("lines", lines.join(""));
-    await pr.git("mv", "before", "after");
-    await pr.write("image.bin", Uint8Array.of(0, 1, 2, 255));
-    await pr.write("café.txt", "coffee\n");
-    await pr.write("latin1", Uint8Array.of(99, 97, 102, 233, 10));
-  });
-  // Local defaults would join the two hunks, suppress the rename and leave the path unquoted.
-  await checkout.git("config", "diff.interHunkContext", "3");
-  await checkout.git("config", "diff.renames", "false");
-  await checkout.git("config", "core.quotePath", "false");
-  const patch = await verdictPatch(checkout.dir, { url: origin.dir, env: {} }, base, head, new AbortController().signal);
-  expect(patch).toEqual({
-    mergeBase, patchId: "49111765d77411b7715ce4683a5433b251ac7df65e77d84487f4a0f26f311977",
-  });
-  expect((await checkout.git("rev-parse", "HEAD")).trim()).toBe(mergeBase);
+// Fixed hashes from rx-backend's computePrGitFacts in a checkout of the base tip.
+for (const [attributes, patchId] of [
+  ["none", "49111765d77411b7715ce4683a5433b251ac7df65e77d84487f4a0f26f311977"],
+  ["base", "47b88d41150a2d816ab1c60219e7f37b67d0906a73e70716e4b44e595f0a9c0b"],
+  ["head", "b8ec94ce3d42a883ef2698cb7ea43ec0b62a2fefb3d2e36b2434fd57ab25f98f"],
+] as const) {
+  test(`rx ship-verdict:v1 matches UTF-8 replacement decoding and Python attributes (${attributes})`, async () => {
+    const lines = Array.from({ length: 18 }, (_, i) => (i + 1) + "\n");
+    const counter = "class Counter:\n    def current(self):\n        limit = 10\n        a = 1\n        b = 2\n        c = 3\n        return a\n";
+    const { checkout, origin, head, mergeBase } = await splitHistory({
+      lines: lines.join(""), before: "move me\n", "counter.py": counter,
+    }, async pr => {
+      if (attributes !== "none") await pr.write("counter.py", counter.replace("return a", "return b"));
+      if (attributes === "head") await pr.write(".gitattributes", "*.py diff=python\n");
+      lines[4] = "change 5\n";
+      lines[13] = "change 14\n";
+      await pr.write("lines", lines.join(""));
+      await pr.git("mv", "before", "after");
+      await pr.write("image.bin", Uint8Array.of(0, 1, 2, 255));
+      await pr.write("café.txt", "coffee\n");
+      await pr.write("latin1", Uint8Array.of(99, 97, 102, 233, 10));
+    });
+    // Only the live base tip supplies attributes, even when they landed after the fork.
+    if (attributes === "base") {
+      await origin.write(".gitattributes", "*.py diff=python\n");
+      await origin.git("add", ".gitattributes");
+      await origin.git("commit", "-qm", "enable Python diff headers");
+    }
+    const base = (await origin.git("rev-parse", "HEAD")).trim();
+    // Local defaults would join the two hunks, suppress the rename and leave the path unquoted.
+    await checkout.git("config", "diff.interHunkContext", "3");
+    await checkout.git("config", "diff.renames", "false");
+    await checkout.git("config", "core.quotePath", "false");
+    const patch = await verdictPatch(checkout.dir, { url: origin.dir, env: {} }, base, head, new AbortController().signal);
+    expect(patch).toEqual({ mergeBase, patchId });
+    expect((await checkout.git("rev-parse", "HEAD")).trim()).toBe(mergeBase);
+  }, subprocessTimeout);
+}
+
+test("fingerprinting removes its temporary bare repo after success and failure", async () => {
+  const repo = await makeRepo();
+  const base = (await repo.git("rev-parse", "HEAD")).trim();
+  const fingerprint = (head: string) => localVerdictPatch(base, head, repo.dir, AbortSignal.timeout(5000));
+  const leftovers = async () => (await readdir(tmpdir())).filter(name => name.startsWith("trunkr-patch-"));
+  await fingerprint(base);
+  expect(await leftovers()).toEqual([]);
+  // A valid-looking but missing commit fails at merge-base, after creating the bare repo.
+  expect(await fingerprint("a".repeat(40)).catch(String)).toMatch(/git .* failed/);
+  expect(await leftovers()).toEqual([]);
 }, subprocessTimeout);
 
 const configPath = ".trunkr/config.json";

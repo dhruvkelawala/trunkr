@@ -358,7 +358,7 @@ export function prSummary(outcome: Outcome, context: SummaryContext): string {
   const title = carried
     ? blocks(headline(outcome, coverage), `Carried forward from ${short(carried)}: patch unchanged, nothing relevant landed on main`)
     : interaction
-      ? blocks(`Interaction review after rebase: ${interaction.triggers.join(", ")}; ${count} new finding${count === 1 ? "" : "s"}`, verifyNotice(outcome))
+      ? blocks(headline(outcome, coverage), `Interaction review after rebase: ${interaction.triggers.join(", ")}; ${count} new finding${count === 1 ? "" : "s"}`)
       : headline(outcome, coverage);
   const layout = context.savedLayout ?? {
     mergeBase: change?.mergeBase ?? base,

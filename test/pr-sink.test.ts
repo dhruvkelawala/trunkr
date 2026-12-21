@@ -1004,6 +1004,8 @@ describe("opt-in rebase review", () => {
     const isolated = await tempDir();
     await f.repo.git("init", "--bare", "-q", isolated);
     const expected = await verdictPatch(isolated, { url: f.repo.dir, env: {} }, f.pull.baseRefOid, f.pull.headRefOid, AbortSignal.timeout(5000));
+    // Neither a checkout override nor local diff config should change the base's Python headers.
+    await f.repo.write(".git/info/attributes", "*.py -diff\n");
     await f.repo.git("config", "diff.context", "7");
     await f.run(undefined, scoped);
     expect(parseState(f.summaries[0]!.body)?.patch_id).toBe(expected.patchId);
@@ -1011,6 +1013,104 @@ describe("opt-in rebase review", () => {
     await f.run(undefined, scoped);
     expect(parseState(f.summaries[0]!.body)?.patch_id).toBe(expected.patchId);
   }, subprocessTimeout);
+
+  test("main moving a carried finding from line 39 to 64 requires a full review", async () => {
+    const f = await fixture();
+    const path = "src/big.ts";
+    const lines = Array.from({ length: 50 }, (_, i) => `export const value${i + 1} = ${i + 1};\n`);
+    await f.repo.git("checkout", "-q", "main");
+    await f.repo.write(path, lines.join(""));
+    await f.repo.git("add", path);
+    await f.repo.git("commit", "-qm", "add big file");
+    f.pull.baseRefOid = (await f.repo.git("rev-parse", "HEAD")).trim();
+    await f.repo.git("checkout", "-qB", "work");
+    await f.repo.write(path, lines.join("").replace("value31 = 31", "value31 = 0"));
+    await f.repo.git("commit", "-qam", "change line 31");
+    f.pull.headRefOid = (await f.repo.git("rev-parse", "HEAD")).trim();
+    const at = (line: number) => finding({ path, start_line: line, end_line: line });
+    await f.run(fakeEngine({ review: report([at(39)]) }), scoped);
+    const before = parseState(f.summaries[0]!.body)!;
+    expect(before.findings[0]?.start_line).toBe(39);
+    lines.splice(37, 0, ...Array(25).fill("// inserted on main\n"));
+    await rebase(f, { [path]: lines.join("") });
+    expect((await f.repo.git("show", "HEAD:" + path)).split("\n")[63]).toContain("value39");
+    const engine = fakeEngine({ review: report([at(64)]) });
+    await f.run(engine, scoped);
+    const after = parseState(f.summaries[0]!.body)!;
+    expect(after.patch_id).toBe(before.patch_id);
+    expect(engine.prompts[0]).toContain("## The change");
+    expect(after.review).toBe(undefined);
+    expect(after.rebase_triggers).toEqual(["overlap"]);
+    expect(after.rebase_fallback).toBe("finding-file-changed");
+    expect(after.findings[0]?.start_line).toBe(64);
+  }, subprocessTimeout);
+
+  test("an interaction summary shows confidence and caution for a high fix", async () => {
+    const f = await fixture();
+    await f.run(undefined, scoped);
+    await rebase(f, { "src/caller.ts": 'import "./app";' });
+    await f.run(fakeEngine({}), scoped);
+    const body = f.summaries[0]!.body;
+    expect(body).toContain("Interaction review after rebase: overlap; 0 new findings");
+    expect(body).toContain("## trunkr review · Confidence 2/5");
+    expect(body).toContain("> [!CAUTION]");
+  }, subprocessTimeout);
+
+  test("main docs recheck an open finding outside the import overlap", async () => {
+    const f = await fixture();
+    await f.repo.write("unlinked.ts", "export const separate = true;\n");
+    await f.repo.git("add", "-A");
+    f.pull.headRefOid = await f.commit(2);
+    await f.run(fakeEngine({ review: report([finding({ path: "unlinked.ts" })], 2) }), scoped);
+    await rebase(f, { "guide.md": "Separate by default.", "src/caller.ts": 'import "./app";' });
+    await f.run(fakeEngine({ verify: verdicts([{}]).replace("holds", "fails") }), scoped);
+    const state = parseState(f.summaries[0]!.body)!;
+    expect(state.scope?.triggers).toEqual(["overlap", "docs"]);
+    expect(state.findings[0]).toMatchObject({ path: "unlinked.ts", status: "fixed", fixed_in: f.pull.headRefOid });
+  }, subprocessTimeout);
+
+  test("repeated interaction keys neither reopen fixed findings nor replace open ones", async () => {
+    const f = await fixture();
+    const fixed = finding({ title: "Old issue" });
+    const open = finding();
+    await f.run(fakeEngine({ review: report([fixed, open]) }), scoped);
+    await rebase(f, { "guide.md": "First update" });
+    await f.run(fakeEngine({ verify: verdicts([{}, {}]).replace("holds", "fails") }), scoped);
+    const prior = parseState(f.summaries[0]!.body)!.findings;
+    expect(prior.find(item => item.key === findingKey(fixed))?.status).toBe("fixed");
+    expect(prior.find(item => item.key === findingKey(open))?.status).toBe("open");
+    await rebase(f, { "guide.md": "Second update" });
+    const repeats = [fixed, open].map(item => ({ ...item, consequence: "Replacement text" }));
+    await f.run(fakeEngine({ review: report(repeats) }), scoped);
+    const after = parseState(f.summaries[0]!.body)!;
+    expect(after.review).toBe("interaction");
+    expect(after.findings).toEqual(prior);
+  }, subprocessTimeout);
+
+  for (const docs of [false, true]) {
+    test(`an interaction ${docs ? "with docs allows" : "with overlap alone drops"} findings on unrelated PR files`, async () => {
+      const f = await fixture();
+      await f.repo.write("unlinked.ts", "export const separate = true;\n");
+      if (docs) await f.repo.write("guide.md", "Both values must agree.\n");
+      await f.repo.git("add", "-A");
+      f.pull.headRefOid = await f.commit(2);
+      await f.run(fakeEngine({}), scoped);
+      await rebase(f, { "src/caller.ts": 'import "./app";' });
+      const verified: string[] = [];
+      await f.run(fakeEngine({
+        review: report([finding(), finding({ path: "unlinked.ts" })], docs ? 3 : 2),
+        verify({ findings }) {
+          verified.push(...findings.map(item => item.path));
+          return verdicts(findings.map(() => ({})));
+        },
+      }), scoped);
+      const state = parseState(f.summaries[0]!.body)!;
+      expect(state.scope?.triggers).toEqual(docs ? ["overlap", "docs"] : ["overlap"]);
+      const expected = docs ? ["src/app.ts", "unlinked.ts"] : ["src/app.ts"];
+      expect(verified).toEqual(expected);
+      expect(state.findings.map(item => item.path)).toEqual(expected);
+    }, subprocessTimeout);
+  }
 
   for (const [name, pr, delta, trigger] of [
     ["overlap outside the hunk", {}, { "src/app.ts": sourceCode(1) + "\n".repeat(8) + "export const z = 1;\n" }, "overlap"],
@@ -1032,7 +1132,7 @@ describe("opt-in rebase review", () => {
         await f.repo.git("add", "-A");
         f.pull.headRefOid = await f.commit(2);
       }
-      await f.run(undefined, scoped);
+      await f.run(fakeEngine({}), scoped);
       const before = parseState(f.summaries[0]!.body)!;
       await rebase(f, delta);
       if (name === "PR description") f.pull.body = "Synthetic description";
@@ -1256,7 +1356,8 @@ describe("opt-in rebase review", () => {
           if (prompt.includes("## The change")) return report([finding()]);
           if (problem === "invalid report") return "invalid";
           if (problem === "non-PR anchor") return report([finding({ path: "guide.md" })]);
-          return report([finding({ title: "Discard me" })], problem === "zero coverage" ? 0 : 1);
+          if (problem === "zero coverage") return report([finding({ title: "Valid but unread" })], 0);
+          return report([finding({ title: "Discard me" })]);
         },
         verify({ findings }) { return findings[0]?.title === "Discard me" ? "invalid" : verdicts([{}]); },
       });

@@ -91,6 +91,10 @@ async function review(
     if (interaction) {
       const paths = new Set(selection.selected.map(item => item.path));
       if (report.findings.some(item => !paths.has(item.path))) throw new InvalidOutput("interaction outside the PR diff");
+      // Without docs, the recheck set is exactly the shared and import-linked PR paths.
+      if (!interaction.scope.triggers.includes("docs")) {
+        report.findings = report.findings.filter(item => interaction.recheck.has(item.path));
+      }
     }
     if (!selection.selected.length || report.coverage.reviewed_files > 0) return report;
     if (!interaction && report.coverage.reviewed_files === 0) {

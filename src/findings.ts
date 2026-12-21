@@ -46,6 +46,7 @@ export type FindingsState = {
   scope?: { triggers: RebaseTrigger[]; files: string[] };
   carried_from?: string;
   rebase_triggers?: RebaseTrigger[];
+  rebase_fallback?: "finding-file-changed";
 };
 
 /** A comment, issue or record that may carry state, with who wrote it and who last edited it (null: never edited). */
@@ -290,7 +291,7 @@ export function parseState(text: string): FindingsState | null {
   if (!Array.isArray(findings) || !findings.every(isStateFinding)) return null;
   if (new Set(findings.map(({ key }) => key)).size !== findings.length) return null;
   if (verify_model !== undefined && typeof verify_model !== "string") return null;
-  const { patch_id, trunkr_version, config_digest, review, carried_from, scope, rebase_triggers } = value as Partial<FindingsState>;
+  const { patch_id, trunkr_version, config_digest, review, carried_from, scope, rebase_triggers, rebase_fallback } = value as Partial<FindingsState>;
   const digest = (field: unknown) => typeof field === "string" && /^[0-9a-f]{64}$/.test(field);
   if (carried_from !== undefined && !isSha(carried_from)) return null;
   return {
@@ -302,6 +303,7 @@ export function parseState(text: string): FindingsState | null {
     ...(review === "interaction" && carried_from && Array.isArray(scope?.triggers) && scope.triggers.length > 0 &&
       scope.triggers.every(t => t === "overlap" || t === "docs") && Array.isArray(scope.files) &&
       scope.files.every(path => typeof path === "string") && { review, carried_from, scope }),
+    ...(rebase_fallback === "finding-file-changed" && { rebase_fallback }),
     ...(Array.isArray(rebase_triggers) && rebase_triggers.every(t => ["overlap", "docs", "trunkr"].includes(t)) && { rebase_triggers }),
   };
 }
