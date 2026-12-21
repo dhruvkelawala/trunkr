@@ -56,6 +56,7 @@ declare const Bun: {
     fetch(request: Request): Promise<Response> | Response;
   }): { readonly port: number; stop(): void };
   YAML: { parse(text: string): unknown };
+  Transpiler: new (options: { loader: "ts" | "tsx" | "jsx" }) => { scanImports(code: string): { path: string; kind: string }[] };
   CryptoHasher: new (algorithm: "sha256") => { update(data: string | Uint8Array): { digest(encoding: "hex"): string } };
   Glob: new (pattern: string) => {
     scan(options: { cwd: string; onlyFiles?: boolean }): AsyncIterable<string>;

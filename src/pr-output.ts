@@ -351,7 +351,10 @@ export function prSummary(outcome: Outcome, context: SummaryContext): string {
   if (outcome.walkthrough && prose(outcome.walkthrough.summary).length > 512) outcome = { ...outcome, walkthrough: null };
   let header = summaryHeader(outcome.state ?? previous);
   const coverage = context.savedLayout ? outcome.coverage : reviewCoverage(outcome, change);
-  const title = headline(outcome, coverage);
+  const carried = outcome.status === "complete" && outcome.state?.review === "carried" && outcome.state.carried_from;
+  const title = carried
+    ? `Carried forward from ${short(carried)}: patch unchanged, nothing relevant landed on main`
+    : headline(outcome, coverage);
   const layout = context.savedLayout ?? {
     mergeBase: change?.mergeBase ?? base,
     setupPaths: [...new Set(change?.paths.flatMap(({ path, from }) => [path, ...(from ? [from] : [])]).filter(isSetupPath))],
@@ -366,7 +369,7 @@ export function prSummary(outcome: Outcome, context: SummaryContext): string {
   const paths = layout.setupPaths;
   const setup = paths.length ? `> [!IMPORTANT]\n> **Review setup changed**\n>\n${paths.map((path) => `> - ${pathCode(path)}`).join("\n")}` : "";
   const rejected = layout.placementRejected ? "**Warning:** GitHub rejected the inline locations. The verified findings are listed below." : "";
-  const footer = `<sub>Advisory only: trunkr never approves or blocks. Reviewed ${short(target.head)} against ${short(base)}.</sub>`;
+  const footer = carried ? "" : `<sub>Advisory only: trunkr never approves or blocks. Reviewed ${short(target.head)} against ${short(base)}.</sub>`;
   const since = outcome.status === "complete" && outcome.since;
   const delta = since ? `**${since.new}** new · **${since.stillOpen}** still open · **${since.fixed}** fixed since [${short(since.head)}](${repo}/commit/${since.head})` : "";
   const { tables, outsideDetails, details, fixed } = findingSections(outcome, context, repo);
@@ -375,7 +378,7 @@ export function prSummary(outcome: Outcome, context: SummaryContext): string {
     resolved.map(item => `- ${prose(item.title)} · ${where(item, repo, target.head)} · ${resolution(item)}`).join("\n")) : "";
   const sections = {
     title, setup, rejected, notices: context.notices?.join("\n\n") ?? "", delta, ...walkthroughSections(outcome, repo, target.head, layout), tables, outsideDetails, details, fixed, resolutions, prompt: promptForAgent(outcome.findings, target.head, true),
-    files: files(outcome, coverage), review: reviewDetails(outcome, coverage, context), notice: "", footer,
+    files: files(outcome, coverage), review: carried ? "" : reviewDetails(outcome, coverage, context), notice: "", footer,
   };
   const render = () => header + blocks(...Object.values(sections)) + "\n";
   // Drop complete sections, never slice through Markdown, HTML or state.

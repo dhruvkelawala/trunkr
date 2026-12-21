@@ -251,6 +251,7 @@ async function reviewPr(options: Record<string, string>, from: string): Promise<
     const dryRun = options["dry-run"] === "true";
     const forge = githubPrForge({
       target, token,
+      ...(env.GITHUB_SERVER_URL ? { gitUrl: env.GITHUB_SERVER_URL } : {}),
       ...(env.TRUNKR_APP_SLUG ? { appSlug: env.TRUNKR_APP_SLUG } : {}),
       ...(env.GITHUB_API_URL ? { apiUrl: env.GITHUB_API_URL } : {}),
       ...(env.GITHUB_GRAPHQL_URL ? { graphqlUrl: env.GITHUB_GRAPHQL_URL } : {}),
@@ -258,6 +259,13 @@ async function reviewPr(options: Record<string, string>, from: string): Promise<
     const source = pullRequest({ target, checkout, forge, reviewDrafts });
     const sink = prSink({
       source, forge, target, secrets, appendSummary, dryRun, reviewDrafts,
+      rebaseReview: env.TRUNKR_REBASE_REVIEW === "scoped" ? "scoped" : "full",
+      trunkrVersion: env.TRUNKR_VERSION || env.GITHUB_ACTION_REF || "",
+      reviewSettings: {
+        endpoint: env.TRUNKR_MODEL_URL, effort: env.TRUNKR_EFFORT || "xhigh",
+        verifyEffort: env.TRUNKR_VERIFY_EFFORT || "medium", engine: engineChoice(env),
+        fallback: env.TRUNKR_VERIFY_FALLBACK_MODEL || null,
+      },
       triageState: env.TRUNKR_TRIAGE_STATE === "true",
       resolveThreads: !!env.TRUNKR_APP_SLUG && env.TRUNKR_RESOLVE_THREADS === "true",
     });

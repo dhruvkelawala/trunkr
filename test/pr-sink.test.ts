@@ -13,10 +13,10 @@ const repoName = "octo/app";
 const sourceCode = (value: number) => `export const a = ${value};\nexport const unchanged = 1;\n`;
 const key = "inert-model-secret-012345";
 
-async function fixture() {
-  const repo = await makeRepo({ "src/app.ts": sourceCode(1) });
+async function fixture(padding = "") {
+  const repo = await makeRepo({ "src/app.ts": sourceCode(1) + padding });
   async function commit(value: number) {
-    await repo.write("src/app.ts", sourceCode(value));
+    await repo.write("src/app.ts", sourceCode(value) + padding);
     await repo.git("-c", "commit.gpgsign=false", "commit", "-qam", "change the counter");
     return (await repo.git("rev-parse", "HEAD")).trim();
   }
@@ -43,7 +43,12 @@ async function fixture() {
     change();
     afterWrite(name);
   }
+  const remoteReads: string[] = [];
   const forge = {
+    gitRemote() {
+      remoteReads.push(repo.dir);
+      return { url: repo.dir, env: {} };
+    },
     async getLivePullRequest() { return { ...pull }; },
     async identity() { return self; },
     async summaries() { return summaries.map((comment) => ({ ...comment })); },
@@ -78,14 +83,14 @@ async function fixture() {
   };
   const previews: string[] = [];
   return {
-    forge, repo, pull, head, base, summaries, commands, issues, lookups, threads, reviews, writes, previews, commit,
+    forge, remoteReads, repo, pull, head, base, summaries, commands, issues, lookups, threads, reviews, writes, previews, commit,
     before(hook: typeof beforeWrite) { beforeWrite = hook; },
     after(hook: typeof afterWrite) { afterWrite = hook; },
     readCommands(hook: typeof beforeCommands) { beforeCommands = hook; },
     readThreads(hook: () => void) { beforeThreads = hook; },
-    run(engine = fakeEngine({ review: report([finding()]) }), options: { dryRun?: boolean; resolveThreads?: boolean; triageState?: boolean } = {}) {
+    run(engine = fakeEngine({ review: report([finding()]) }), options: { rebaseReview?: "full" | "scoped"; trunkrVersion?: string; dryRun?: boolean; resolveThreads?: boolean; triageState?: boolean } = {}, checkout = repo.dir) {
       const target = { repo: repoName, number: 7, head: pull.headRefOid };
-      const source = pullRequest({ target, checkout: repo.dir, forge });
+      const source = pullRequest({ target, checkout, forge });
       const sink = prSink({ target, source, forge, secrets: [key], appendSummary: async (body) => { previews.push(body); }, ...options });
       return Pipeline.run(source, config({ secrets: [key] }), engine, sink, fakeClock());
     },
@@ -466,7 +471,10 @@ describe("opt-in PR triage", () => {
     await f.run(undefined, { dryRun: true, triageState: false });
     expect(f.lookups).toEqual([]);
     expect(f.previews[1]).toBe(f.previews[0]);
-    const stable = f.previews[0]!.replaceAll(f.head, "HEAD").replaceAll(f.base, "BASE")
+    await f.run(undefined, { dryRun: true, rebaseReview: "full" });
+    expect(f.previews[2]).toBe(f.previews[0]);
+    const baseline = f.previews[0]!.replace(/,"patch_id":"[a-f0-9]{64}","trunkr_version":"[^"]+","config_digest":"[a-f0-9]{64}"/, "");
+    const stable = baseline.replaceAll(f.head, "HEAD").replaceAll(f.base, "BASE")
       .replaceAll(f.head.slice(0, 7), "head").replaceAll(f.base.slice(0, 7), "base");
     // Digest captured before introducing triage, including both hidden comments.
     expect(new Bun.CryptoHasher("sha256").update(stable).digest("hex")).toBe("d757f712c5f01ed288f10d4a836bd4ce722158f332ef9b75d684222b3d750fbc");
@@ -878,3 +886,148 @@ test("refresh retains the original recheck usage when there was no new verify pa
   expect(f.summaries[0]!.body).toContain("Resolved findings");
   expect(f.summaries[0]!.body).toContain(row);
 }, subprocessTimeout);
+
+describe("opt-in rebase review", () => {
+  const scoped = { rebaseReview: "scoped" as const, trunkrVersion: "v1" };
+  async function rebase(f: Awaited<ReturnType<typeof fixture>>, changes: Record<string, string>) {
+    await f.repo.git("checkout", "-q", "main");
+    for (const [path, contents] of Object.entries(changes)) await f.repo.write(path, contents);
+    await f.repo.git("add", "-A");
+    await f.repo.git("commit", "-qm", "advance main");
+    f.pull.baseRefOid = (await f.repo.git("rev-parse", "HEAD")).trim();
+    await f.repo.git("rebase", "-q", "main", "work");
+    f.pull.headRefOid = (await f.repo.git("rev-parse", "HEAD")).trim();
+  }
+
+  test("a full baseline carries triage across a pure rebase without preflight, models or inline writes", async () => {
+    const f = await fixture();
+    f.commands.push(command(`trunkr: decline ${counterKey} unsupported`));
+    await f.run(undefined, { ...triage, trunkrVersion: "v1" });
+    const before = parseState(f.summaries[0]!.body)!;
+    expect(before.patch_id).toMatch(/^[a-f0-9]{64}$/);
+    expect(before.config_digest).toMatch(/^[a-f0-9]{64}$/);
+    expect(before.findings[0]?.status).toBe("declined");
+    f.commands.length = 0;
+    await rebase(f, { "other.ts": "export const x = 3;" });
+    const engine = fakeEngine({});
+    expect((await f.run(engine, { ...scoped, ...triage })).status).toBe("complete");
+    expect(engine.calls).toEqual([]);
+    expect(f.writes).toEqual(["create summary", "edit summary"]);
+    const body = f.summaries[0]!.body;
+    expect(body).toContain("Carried forward from `" + f.head.slice(0, 7) + "`: patch unchanged, nothing relevant landed on main");
+    expect(parseState(body)).toEqual({ ...before, head: f.pull.headRefOid, base: f.pull.baseRefOid, review: "carried", carried_from: f.head });
+    await refreshTriage({ repo: repoName, number: 7 }, f.forge, AbortSignal.timeout(5000));
+    expect(parseState(f.summaries[0]!.body)?.findings[0]?.status).toBe("open");
+    expect(f.reviews).toEqual([]);
+  }, subprocessTimeout);
+
+  test("an open finding carries without reposting even if its thread disappeared, and docs/spec.md is exempt", async () => {
+    const f = await fixture();
+    await f.run(undefined, scoped);
+    const before = parseState(f.summaries[0]!.body)!;
+    f.threads.length = 0;
+    await rebase(f, { "docs/spec.md": "Updated spec" });
+    const engine = fakeEngine({});
+    await f.run(engine, scoped);
+    expect(engine.calls).toEqual([]);
+    expect(f.writes).toEqual(["review", "create summary", "edit summary"]);
+    expect(parseState(f.summaries[0]!.body)?.findings).toEqual(before.findings);
+    expect(f.summaries[0]!.body).toContain(finding().title);
+  }, subprocessTimeout);
+
+  for (const [name, pr, delta, trigger] of [
+    ["overlap outside the hunk", {}, { "src/app.ts": sourceCode(1) + "\n".repeat(8) + "export const z = 1;\n" }, "overlap"],
+    ["PR imports main", { "src/new.ts": 'import { y } from "../lib";' }, { "lib/index.ts": "export const y = 1;" }, "overlap"],
+    ["main re-exports PR", {}, { "src/api.js": 'export { a } from "./app.js";' }, "overlap"],
+    ["main requires PR", {}, { "api.cjs": 'require("./src/app")' }, "overlap"],
+    ["main imports a type", {}, { "src/api.ts": 'import type { A } from "./app";' }, "overlap"],
+    ["main documentation", {}, { "guide.md": "Update" }, "docs"],
+    ["PR documentation", { "notes.md": "Note" }, { "src/lib.ts": "" }, "docs"],
+    ["policy", {}, { ".trunkr/context.md": "New instructions" }, "docs"],
+    ["rules", {}, { ".trunkr/config.json": '{"rules":[{"path":"**","rule":"Check bounds"}]}' }, "trunkr"],
+    ["version", {}, { "lib.ts": "" }, "trunkr"],
+    ["prompt input", {}, { "lib.ts": "" }, "trunkr"],
+  ] as const) {
+    test(`${name} triggers a full review on an identical patch`, async () => {
+      const f = await fixture(trigger === "overlap" && "src/app.ts" in delta ? "\n".repeat(8) : "");
+      for (const [path, text] of Object.entries(pr)) await f.repo.write(path, text);
+      if (Object.keys(pr).length) {
+        await f.repo.git("add", "-A");
+        f.pull.headRefOid = await f.commit(2);
+      }
+      await f.run(undefined, scoped);
+      const before = parseState(f.summaries[0]!.body)!;
+      await rebase(f, delta);
+      if (name === "prompt input") f.pull.body = "Synthetic description";
+      const engine = fakeEngine({});
+      await f.run(engine, { ...scoped, trunkrVersion: name === "version" ? "v2" : "v1" });
+      const after = parseState(f.summaries[0]!.body)!;
+      expect(after.patch_id).toBe(before.patch_id);
+      expect(after.rebase_triggers).toContain(trigger);
+      expect(after.review).toBe(undefined);
+      expect(engine.calls).toContain("preflight");
+      expect(engine.calls).toContain("review");
+      expect(engine.calls).toContain("verify");
+    }, subprocessTimeout);
+  }
+
+  test("a fresh checkout fetches the previous SHA without moving HEAD", async () => {
+    const f = await fixture();
+    await f.run(undefined, scoped);
+    await rebase(f, { "other.ts": "" });
+    const checkout = await tempDir();
+    await f.repo.git("clone", "-q", "--no-local", f.repo.dir, checkout);
+    const engine = fakeEngine({});
+    await f.run(engine, scoped, checkout);
+    expect(f.remoteReads).toEqual([f.repo.dir]);
+    expect(engine.calls).toEqual([]);
+    expect((await f.repo.git("-C", checkout, "rev-parse", "HEAD")).trim()).toBe(f.pull.headRefOid);
+    expect(parseState(f.summaries[0]!.body)?.carried_from).toBe(f.head);
+  }, subprocessTimeout);
+
+  test("different blob bytes that have the same UTF-8 patch fingerprint force full review", async () => {
+    const f = await fixture();
+    async function commitBytes(byte: number) {
+      await f.repo.write("latin1.txt", Uint8Array.of(65, byte, 10));
+      await f.repo.git("add", "latin1.txt");
+      f.pull.headRefOid = await f.commit(2);
+    }
+    await commitBytes(255);
+    await f.run(undefined, scoped);
+    const before = parseState(f.summaries[0]!.body)!;
+    await rebase(f, { "other.ts": "" });
+    await commitBytes(254);
+    const engine = fakeEngine({});
+    await f.run(engine, scoped);
+    const after = parseState(f.summaries[0]!.body)!;
+    expect(after.patch_id).toBe(before.patch_id);
+    expect(after.config_digest).toBe(before.config_digest);
+    expect(after.rebase_triggers).toBe(undefined);
+    expect(engine.calls).toContain("review");
+  }, subprocessTimeout);
+
+  for (const reason of ["changed patch", "legacy state", "missing previous head", "fingerprint failure", "full", "unset"]) {
+    test(`${reason} uses a full review`, async () => {
+      const f = await fixture();
+      await f.run(undefined, scoped);
+      const summary = f.summaries[0]!;
+      const before = parseState(summary.body)!;
+      await rebase(f, { "other.ts": "" });
+      if (reason === "changed patch") f.pull.headRefOid = await f.commit(3);
+      if (reason === "legacy state") delete before.patch_id;
+      if (reason === "missing previous head") before.head = "c".repeat(40);
+      if (reason === "fingerprint failure") await f.repo.git("config", "diff.context", "invalid");
+      summary.body = summary.body.replace(/<!-- trunkr:state .* -->/, renderState(before));
+      const engine = fakeEngine({});
+      await f.run(engine, reason === "full" ? { ...scoped, rebaseReview: "full" } : reason === "unset" ? { trunkrVersion: "v1" } : scoped);
+      const state = parseState(summary.body)!;
+      expect(state.head).toBe(f.pull.headRefOid);
+      expect(state.review).toBe(undefined);
+      expect(state.rebase_triggers).toBe(undefined);
+      expect(state.findings[0]?.key).toBe(counterKey);
+      expect(engine.calls).toContain("review");
+      if (reason === "fingerprint failure") expect(state.patch_id).toBe(undefined);
+      expect(f.remoteReads.length).toBe(reason === "missing previous head" ? 1 : 0);
+    }, subprocessTimeout);
+  }
+});

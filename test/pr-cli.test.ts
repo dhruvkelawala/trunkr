@@ -74,13 +74,14 @@ test("the CLI writes the dry-run output to GITHUB_STEP_SUMMARY and sends only Gi
   await Bun.write(eventFile, JSON.stringify(event));
   const saved = await savedReview();
   const writes: string[] = [];
+  const comments: unknown[] = [];
   const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
     const path = new URL(request.url).pathname;
     if (request.method === "GET" && path === "/repos/octo/app/pulls/7") return Response.json(event.pull_request);
     if (request.method === "GET" && path === "/users/github-actions%5Bbot%5D") return Response.json({ ...identity, login: "github-actions[bot]" });
     if (request.method === "POST" && path === "/graphql") {
       const { query } = await request.json() as { query: string };
-      if (query.startsWith("query(")) return Response.json({ data: { repository: { pullRequest: { comments: page([]), reviewThreads: page([]) } } } });
+      if (query.startsWith("query(")) return Response.json({ data: { repository: { pullRequest: { comments: page(comments), reviewThreads: page([]) } } } });
     }
     writes.push(`${request.method} ${path}`);
     return new Response("unexpected request", { status: 405 });
@@ -122,6 +123,34 @@ test("the CLI writes the dry-run output to GITHUB_STEP_SUMMARY and sends only Gi
       expect(failedSummary).toContain("**Failed:**");
       expect(failedSummary).toContain(head.slice(0, 7));
     }
+    // Simulate the trusted summary and a fresh synchronize event. The saved report no longer
+    // exists at this path, so even preflight would fail if the CLI ignored the opt-in.
+    comments.push({
+      fullDatabaseId: "23", author: { ...bot, login: "github-actions[bot]" }, editor: null, lastEditedAt: null,
+      body: summary.split("### Would post inline")[0],
+    });
+    await repo.git("checkout", "-q", "main");
+    await repo.write("other.ts", "export const other = true;");
+    await repo.git("add", "other.ts");
+    await repo.git("commit", "-qm", "advance main");
+    event.pull_request.base.sha = (await repo.git("rev-parse", "HEAD")).trim();
+    await repo.git("rebase", "-q", "main", "work");
+    event.pull_request.head.sha = (await repo.git("rev-parse", "HEAD")).trim();
+    event.action = "synchronize";
+    await Bun.write(eventFile, JSON.stringify(event));
+    await Bun.write(summaryFile, "");
+    const carried = await run([`${trunkrHome}/bin/trunkr`, "review-pr", "--dry-run", "--saved-report", `${runDir}/missing`], {
+      cwd: repo.dir,
+      env: {
+        ...testEnv, TRUNKR_TRIAGE_STATE: "true", TRUNKR_REBASE_REVIEW: "scoped", HOME: runDir,
+        GITHUB_EVENT_NAME: "pull_request", GITHUB_REPOSITORY: target.repo, GITHUB_EVENT_PATH: eventFile,
+        GITHUB_STEP_SUMMARY: summaryFile, GITHUB_TOKEN: "inert-token", GITHUB_API_URL: `http://127.0.0.1:${server.port}`,
+      },
+    });
+    expect(carried.stderr).toBe("");
+    const preview = await Bun.file(summaryFile).text();
+    expect(parseState(preview)).toMatchObject({ head: event.pull_request.head.sha, carried_from: head, review: "carried" });
+    expect(preview).not.toContain("Would post inline");
     expect(writes).toEqual([]);
   } finally {
     server.stop(true);

@@ -30,8 +30,22 @@ export function withoutTriage(finding: StateFinding): StateFinding {
   return original;
 }
 
+export type RebaseTrigger = "overlap" | "docs" | "trunkr";
+
 /** What one run hands the next: the commits it reviewed and every finding it knows of. */
-export type FindingsState = { version: 1; verify_model?: string; head: string; base: string; findings: StateFinding[] };
+export type FindingsState = {
+  version: 1;
+  verify_model?: string;
+  head: string;
+  base: string;
+  findings: StateFinding[];
+  patch_id?: string;
+  trunkr_version?: string;
+  config_digest?: string;
+  review?: "carried";
+  carried_from?: string;
+  rebase_triggers?: RebaseTrigger[];
+};
 
 /** A comment, issue or record that may carry state, with who wrote it and who last edited it (null: never edited). */
 export type StateRecord = { body: string; author: number | null; editor: number | null };
@@ -269,7 +283,17 @@ export function parseState(text: string): FindingsState | null {
   if (!Array.isArray(findings) || !findings.every(isStateFinding)) return null;
   if (new Set(findings.map(({ key }) => key)).size !== findings.length) return null;
   if (verify_model !== undefined && typeof verify_model !== "string") return null;
-  return { version, head, base, findings: findings.map(withTier), ...(verify_model ? { verify_model } : {}) };
+  const { patch_id, trunkr_version, config_digest, review, carried_from, rebase_triggers } = value as Partial<FindingsState>;
+  const digest = (field: unknown) => typeof field === "string" && /^[0-9a-f]{64}$/.test(field);
+  if (carried_from !== undefined && !isSha(carried_from)) return null;
+  return {
+    version, head, base, findings: findings.map(withTier), ...(verify_model ? { verify_model } : {}),
+    ...(patch_id && digest(patch_id) && { patch_id }),
+    ...(typeof trunkr_version === "string" && trunkr_version && { trunkr_version }),
+    ...(config_digest && digest(config_digest) && { config_digest }),
+    ...(review === "carried" && carried_from && { review, carried_from }),
+    ...(Array.isArray(rebase_triggers) && rebase_triggers.every(t => ["overlap", "docs", "trunkr"].includes(t)) && { rebase_triggers }),
+  };
 }
 
 /**

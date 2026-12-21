@@ -68,6 +68,10 @@ The `review-pr` and `review-push` workflows and the review action accept these o
 
 trunkr’s measured accuracy was calibrated with `claude-opus-5-5` as verifier, so a fallback is uncalibrated and intended only for outages.
 
+### Review rebased pull requests
+
+`review-pr` defaults to `rebase-review: full`. Set `rebase-review: scoped` to carry findings and triage forward without a model call when the patch and PR files are unchanged and nothing relevant landed on main. Overlapping files or direct imports, docs or policy edits, changes to trunkr or its review inputs, and missing history all cause a full review. The hidden summary state records the patch ID, trunkr version and configuration digest in both modes.
+
 ## Refresh PR triage on comments
 
 Enable `triage-state: true` on `review-pr` and copy [the refresh caller](examples/trunkr-refresh-triage.yml) to the default branch under `.github/workflows/`. Pin both callers to the same published release containing refresh. With an App, use the review's `TRUNKR_APP_CLIENT_ID` and repository secret `TRUNKR_APP_PRIVATE_KEY`. Set the public variable `TRUNKR_APP_SLUG` to its slug without `[bot]`. With GitHub Actions alone, leave all three unset.

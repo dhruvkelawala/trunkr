@@ -10,7 +10,13 @@ import { currentPull, type PrTarget } from "./pull-request.ts";
 import { redact } from "./redact.ts";
 import type { Sink } from "./terminal-sink.ts";
 
-type History = { self: number; threads: Map<string, PrThread>; state: FindingsState | null; stored: FindingsState | null };
+type History = {
+  self: number;
+  threads: Map<string, PrThread>;
+  state: FindingsState | null;
+  stored: FindingsState | null;
+  baseline: FindingsState | null;
+};
 type Options = {
   target: PrTarget;
   source: { readonly reviewed: Change | null };
@@ -18,13 +24,19 @@ type Options = {
   secrets: readonly string[];
   appendSummary: (text: string) => Promise<void>;
   reviewDrafts?: boolean;
+  rebaseReview?: "full" | "scoped";
+  trunkrVersion?: string;
+  reviewSettings?: object;
   dryRun?: boolean;
   triageState?: boolean;
   resolveThreads?: boolean;
 };
 
 /** Reads trusted history and publishes one head-pinned summary and, if needed, one advisory review. */
-export function prSink({ target, source, forge, secrets, appendSummary, dryRun = false, triageState = false, resolveThreads = false, reviewDrafts = false }: Options): Sink {
+export function prSink({
+  target, source, forge, secrets, appendSummary, dryRun = false, triageState = false, resolveThreads = false, reviewDrafts = false,
+  rebaseReview = "full", trunkrVersion = "", reviewSettings = {},
+}: Options): Sink {
   let previous: History | undefined;
 
   const current = (signal: AbortSignal) => currentPull(forge, target, reviewDrafts, signal);
@@ -106,6 +118,11 @@ export function prSink({ target, source, forge, secrets, appendSummary, dryRun =
     appendSummary([interruptedReview("stopped", redact(reason, secrets)), verifyNotice(outcome)].filter(Boolean).join("\n\n") + "\n");
 
   return {
+    prReview: {
+      scoped: rebaseReview === "scoped", version: trunkrVersion, settings: reviewSettings,
+      get baseline() { return previous?.baseline ?? null; },
+      ...(forge.gitRemote && { remote: forge.gitRemote }),
+    },
     walkthrough: true,
     triageState,
     async earlier(signal) {
@@ -124,7 +141,8 @@ export function prSink({ target, source, forge, secrets, appendSummary, dryRun =
         const base = source.reviewed?.base ?? pr.baseRefOid;
         const history = previous ?? await retryGitHub(() => readHistory(forge, target, signal), signal);
         let notices: string[] = [];
-        if (triageState) {
+        const carried = outcome.status === "complete" && outcome.state?.review === "carried";
+        if (triageState && !carried) {
           ({ outcome, notices } = await triageReview(outcome, history.state, forge, history.self, signal));
           commandsRead = true;
         }
@@ -147,6 +165,9 @@ export function prSink({ target, source, forge, secrets, appendSummary, dryRun =
         if (dryRun) {
           await retryGitHub(() => current(signal), signal);
           stepSummary = previewWithInline(body, inline);
+        } else if (carried) {
+          await save(body, signal);
+          stepSummary = body;
         } else {
           stepSummary = await publish(outcome, body, inline, history, base, notices, signal);
         }
@@ -195,5 +216,8 @@ async function readHistory(forge: PrForge, target: PrTarget, signal: AbortSignal
   }
   const snapshot = stamp ? { ...stamp, findings: [...findings.values()] } : null;
   const state = snapshot && { ...snapshot, findings: snapshot.findings.map(withoutTriage) };
-  return { self, threads, state, stored: snapshot };
+  // Recovery from inline comments is useful for recheck, but only a complete trusted
+  // summary can attest to the patch and statuses being carried.
+  const baseline = stored && stored.findings.length === findings.size ? stored : null;
+  return { self, threads, state, stored: snapshot, baseline };
 }

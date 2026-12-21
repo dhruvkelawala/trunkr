@@ -1,6 +1,6 @@
 import type { GitRemote } from "./forge.ts";
 import { anyGlob } from "./glob.ts";
-import { git } from "./git.ts";
+import { git, type GitOptions } from "./git.ts";
 import { verifyConfig } from "./policy.ts";
 import { isGitHubSha } from "./pull-request.ts";
 
@@ -14,7 +14,13 @@ export async function verdictPatch(cwd: string, remote: GitRemote, base: string,
   if (!isGitHubSha(base) || !isGitHubSha(head)) throw new Error("invalid PR commits");
   await git([...config, "fetch", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules", remote.url, base, head],
     { cwd, signal, env: remote.env });
-  const read = (...args: string[]) => git([...config, ...args], { cwd, signal });
+  return localVerdictPatch(base, head, { cwd, signal });
+}
+
+/** The ship-verdict:v1 fingerprint, shared with PR review when objects are already local. */
+export async function localVerdictPatch(base: string, head: string, options: GitOptions) {
+  if (!isGitHubSha(base) || !isGitHubSha(head)) throw new Error("invalid PR commits");
+  const read = (...args: string[]) => git([...config, ...args], options);
   const mergeBase = (await read("merge-base", base, head)).trim();
   if (!isGitHubSha(mergeBase)) throw new Error("invalid merge base");
   // UTF-8 replacement decoding matches ship-verdict:v1 consumers, so distinct invalid bytes can share a patchId.

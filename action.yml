@@ -37,6 +37,9 @@ inputs:
   review-drafts:
     description: Include draft pull requests
     default: 'false'
+  rebase-review:
+    description: PR review mode after a rebase (full or scoped)
+    default: full
   triage-state:
     description: Include finding buckets and trusted PR comment resolutions
     default: 'false'
@@ -91,6 +94,8 @@ runs:
         TRUNKR_ENROLL: ${{ inputs.enroll }}
         TRUNKR_RESET: ${{ inputs.reset }}
         TRUNKR_REVIEW_DRAFTS: ${{ inputs.review-drafts }}
+        TRUNKR_REBASE_REVIEW: ${{ inputs.rebase-review }}
+        TRUNKR_VERSION: ${{ github.action_ref }}
         TRUNKR_TRIAGE_STATE: ${{ inputs.triage-state }}
         TRUNKR_RESOLVE_THREADS: ${{ inputs.resolve-threads }}
         TRUNKR_TIMEOUT_MINUTES: ${{ inputs.timeout-minutes }}

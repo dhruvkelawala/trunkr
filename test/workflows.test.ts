@@ -158,6 +158,18 @@ describe("reusable PR review", () => {
     return { workflow, job };
   }
 
+  test("PR rebase review defaults to full and passes the mode and action ref through env", async () => {
+    const { workflow, job } = await review();
+    const on = workflow.on as { workflow_call: { inputs: Record<string, unknown> } };
+    expect(on.workflow_call.inputs["rebase-review"]).toMatchObject({ type: "string", default: "full" });
+    expect(job.steps?.find(step => step.id === "trunkr")?.with?.["rebase-review"]).toBe("${{ inputs.rebase-review }}");
+    const action = await loadAction() as CompositeAction & { inputs: Record<string, unknown> };
+    expect(action.inputs["rebase-review"]).toMatchObject({ default: "full" });
+    expect(action.runs.steps.find(step => step.env?.TRUNKR_MODEL)?.env).toMatchObject({
+      TRUNKR_REBASE_REVIEW: "${{ inputs.rebase-review }}", TRUNKR_VERSION: "${{ github.action_ref }}",
+    });
+  });
+
   test("triage defaults off and requests issue reads only on the opted-in App token", async () => {
     const { workflow, job } = await review();
     const on = workflow.on as { workflow_call: { inputs: Record<string, unknown> } };

@@ -3,9 +3,11 @@ import type { Change } from "./change.ts";
 import { actOn, type FindingsState, type KeyedFinding, type StateRecord } from "./findings.ts";
 import { inlineComments, previewWithInline, prSummary, SummaryTooLarge } from "./pr-output.ts";
 import { location, snapshotLines, openNotes, toActOn, type Formatted } from "./format.ts";
+import type { PrReview } from "./rebase-review.ts";
 import { readPreviousReview } from "./note-answers.ts";
 
 export interface Sink {
+  readonly prReview?: PrReview;
   readonly walkthrough?: boolean;
   readonly triageState?: boolean;
   localState?(): Promise<FindingsState>;

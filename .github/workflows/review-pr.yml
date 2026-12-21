@@ -31,6 +31,10 @@ on:
       review-drafts:
         type: boolean
         default: false
+      rebase-review:
+        description: Review every push (full) or carry unchanged patches across unrelated rebases (scoped)
+        type: string
+        default: full
       triage-state:
         description: Include finding buckets and trusted PR comment resolutions
         type: boolean
@@ -164,6 +168,7 @@ jobs:
           verify-fallback-model: ${{ inputs.verify-fallback-model }}
           verify-effort: ${{ inputs.verify-effort }}
           review-drafts: ${{ inputs.review-drafts }}
+          rebase-review: ${{ inputs.rebase-review }}
           triage-state: ${{ inputs.triage-state }}
           resolve-threads: ${{ inputs.resolve-threads }}
           timeout-minutes: ${{ inputs.timeout-minutes }}

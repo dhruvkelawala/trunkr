@@ -6,8 +6,9 @@ import { renderPrompt, renderVerifyPrompt, renderWalkthroughPrompt } from "./pro
 import { redact } from "./redact.ts";
 import { actOn, advance, recheckFixed, score, trustedState, type FindingsState, type StateFinding } from "./findings.ts";
 import { applyVerdicts, InvalidOutput, parseReport, parseVerdicts, parseWalkthrough, passSchemas, walkthroughSchema, type Walkthrough, type Finding, type Verdict } from "./report.ts";
-import { resolveRules } from "./rules.ts";
-import { select } from "./select.ts";
+import { assessRebase, carriedReview } from "./rebase-review.ts";
+import { resolveRules, type Rules } from "./rules.ts";
+import { select, type Selection } from "./select.ts";
 import type { Sink } from "./terminal-sink.ts";
 
 export interface Clock {
@@ -64,6 +65,8 @@ type Stage = PassTiming["pass"] | "recheck";
 
 async function review(
   change: Change,
+  selection: Selection,
+  rules: Rules,
   earlier: FindingsState | null,
   engine: Engine,
   config: PipelineConfig,
@@ -72,9 +75,6 @@ async function review(
   { clock, deadline, walkthrough, triageState }: { clock: Clock; deadline: number; walkthrough: boolean; triageState: boolean },
   timed: <T>(stage: Stage, work: () => Promise<T>) => Promise<T>,
 ): Promise<Outcome> {
-  const policy = await loadPolicy(change);
-  const selection = await select(change, policy);
-  const rules = await resolveRules(policy, selection);
   const prompt = await renderPrompt(change, selection, rules, config.frequencyChecks);
   const verify = async (stage: "verify" | "recheck", items: Finding[]) => {
     const findings = items.map(({ key: _key, status: _status, fixed_in: _fixedIn, tier: _tier, answer: _answer, frequency: _frequency, ...finding }: Finding & Partial<StateFinding>) =>
@@ -180,16 +180,32 @@ async function run(source: ChangeSource, config: PipelineConfig, engine: Engine,
     }
   };
   const deadlineAt = clock.now() + config.deadlineMs;
-  const body = async (): Promise<Outcome> => {
-    if (sink.localState) earlier = await sink.localState();
+  const checkEngine = async () => {
     const preflight = await engine.preflight(work.signal, schemas.review);
     if (!preflight.ok) throw new Error(`engine preflight refused: ${preflight.reason}`);
     preflightPassed = true;
     verification = preflight.verification;
+  };
+  const body = async (): Promise<Outcome> => {
+    if (sink.localState) earlier = await sink.localState();
+    // Only an opted-in PR can skip the engine, including its preflight.
+    if (!sink.prReview?.scoped) await checkEngine();
     earlier ??= await readEarlier(sink, work.signal);
     change = await source.resolve(work.signal);
+    const policy = await loadPolicy(change);
+    const selection = await select(change, policy);
+    const rules = await resolveRules(policy, selection);
+    const triageState = !!sink.triageState;
+    const decision = sink.prReview && await assessRebase(change, sink.prReview, {
+      policy, selection, triageState, engine: engine.name, model: config.model, frequencyChecks: !!config.frequencyChecks,
+    }, work.signal);
+    if (decision?.carried) return carriedReview(decision.carried, engine.name, config.model);
+    if (!preflightPassed) await checkEngine();
     const walkthrough = !!(sink.walkthrough || change.snapshot?.pr.value);
-    return review(change, earlier, engine, config, schemas, work.signal, { clock, deadline: deadlineAt, walkthrough, triageState: !!sink.triageState }, timed);
+    const outcome = await review(change, selection, rules, earlier, engine, config, schemas, work.signal,
+      { clock, deadline: deadlineAt, walkthrough, triageState }, timed);
+    if (decision && outcome.state) Object.assign(outcome.state, decision.metadata);
+    return outcome;
   };
   const deadline = clock.sleep(config.deadlineMs, work.signal).then(() => {
     throw new DeadlineReached(config.deadlineMs);

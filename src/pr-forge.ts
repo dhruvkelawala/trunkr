@@ -1,4 +1,4 @@
-import { GitHubRequestError, githubForge, type LivePullReader } from "./forge.ts";
+import { GitHubRequestError, githubForge, type GitRemote, type LivePullReader } from "./forge.ts";
 import type { StateRecord } from "./findings.ts";
 import type { PrTarget } from "./pull-request.ts";
 
@@ -24,6 +24,7 @@ export type InlineComment = {
 };
 
 export interface PrForge extends LivePullReader {
+  gitRemote?(): GitRemote;
   identity(signal: AbortSignal): Promise<number>;
   summaries(signal: AbortSignal): Promise<PrComment[]>;
   commandComments(signal: AbortSignal): Promise<CommandComment[]>;
@@ -75,11 +76,12 @@ const resolveMutation = `mutation($thread: ID!, $head: String!) {
 }`;
 
 /** The GitHub reads and writes this PR can make. The replay forge remains read-only. */
-export function githubPrForge({ target, token, appSlug, apiUrl = "https://api.github.com", graphqlUrl, fetch: fetchImpl = fetch }: {
+export function githubPrForge({ target, token, appSlug, gitUrl = "https://github.com", apiUrl = "https://api.github.com", graphqlUrl, fetch: fetchImpl = fetch }: {
   target: Pick<PrTarget, "repo" | "number">;
   token: string;
   appSlug?: string;
   apiUrl?: string;
+  gitUrl?: string;
   graphqlUrl?: string;
   fetch?: typeof fetch;
 }): PrForge {
@@ -98,7 +100,7 @@ export function githubPrForge({ target, token, appSlug, apiUrl = "https://api.gi
   };
   const slug = appSlug ?? "github-actions";
   const login = `${slug}[bot]`;
-  const reader = githubForge({ token, apiUrl, fetch: fetchImpl });
+  const reader = githubForge({ token, apiUrl, gitUrl, fetch: fetchImpl });
   let botId: number | undefined;
 
   async function request<T>(url: string, label: string, signal: AbortSignal, method: string, body?: unknown, write = false): Promise<T> {
@@ -152,6 +154,7 @@ export function githubPrForge({ target, token, appSlug, apiUrl = "https://api.gi
 
   return {
     getLivePullRequest: reader.getLivePullRequest,
+    gitRemote: () => reader.gitRemote(target.repo),
     async identity(signal) {
       if (botId !== undefined) return botId;
       const bot = await request<{ id: number; type: string; login: string }>(`${apiUrl}/users/${encodeURIComponent(login)}`, "bot lookup", signal, "GET");
