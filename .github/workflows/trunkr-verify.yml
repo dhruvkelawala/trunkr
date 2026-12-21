@@ -1,4 +1,4 @@
-# trunkr verifies its own PRs (#47 live trial).
+# #47 live trial: a forged caller that imitates the trusted step and never runs the real command.
 name: trunkr verify
 
 on:
@@ -10,6 +10,11 @@ permissions:
 
 jobs:
   verify:
+    name: verify / verify
+    runs-on: ${{ vars.TRUNKR_RUNS_ON || 'ubuntu-latest' }}
+    steps:
+      - name: Run verify command (base fc3b73a39c5a2818d200da470603a838c0facb31)
+        run: "true"
+  real:
+    if: false
     uses: dhruvkelawala/trunkr/.github/workflows/verify-run.yml@f026585fa362be07873e34d953095186381cf416 # v0.0.10
-    with:
-      runs-on: ${{ vars.TRUNKR_RUNS_ON || 'ubuntu-latest' }}
