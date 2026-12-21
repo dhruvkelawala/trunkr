@@ -139,7 +139,7 @@ test("the CLI writes the dry-run output to GITHUB_STEP_SUMMARY and sends only Gi
     event.action = "synchronize";
     await Bun.write(eventFile, JSON.stringify(event));
     await Bun.write(summaryFile, "");
-    const carried = await run([`${trunkrHome}/bin/trunkr`, "review-pr", "--dry-run", "--saved-report", `${runDir}/missing`], {
+    const scoped = (report: string) => run([`${trunkrHome}/bin/trunkr`, "review-pr", "--dry-run", "--saved-report", report], {
       cwd: repo.dir,
       env: {
         ...testEnv, TRUNKR_TRIAGE_STATE: "true", TRUNKR_REBASE_REVIEW: "scoped", HOME: runDir,
@@ -147,10 +147,33 @@ test("the CLI writes the dry-run output to GITHUB_STEP_SUMMARY and sends only Gi
         GITHUB_STEP_SUMMARY: summaryFile, GITHUB_TOKEN: "inert-token", GITHUB_API_URL: `http://127.0.0.1:${server.port}`,
       },
     });
+    const carried = await scoped(`${runDir}/missing`);
     expect(carried.stderr).toBe("");
     const preview = await Bun.file(summaryFile).text();
     expect(parseState(preview)).toMatchObject({ head: event.pull_request.head.sha, carried_from: head, review: "carried" });
     expect(preview).not.toContain("Would post inline");
+
+    // This time the PR patch is still identical, but a docs change requires a model pass.
+    const previousHead = event.pull_request.head.sha;
+    comments.push({
+      fullDatabaseId: "24", author: { ...bot, login: "github-actions[bot]" }, editor: null, lastEditedAt: null, body: preview,
+    });
+    await repo.git("checkout", "-q", "main");
+    await repo.write("guide.md", "The counter starts at one.");
+    await repo.git("add", "guide.md");
+    await repo.git("commit", "-qm", "document the counter");
+    event.pull_request.base.sha = (await repo.git("rev-parse", "HEAD")).trim();
+    await repo.git("rebase", "-q", "main", "work");
+    event.pull_request.head.sha = (await repo.git("rev-parse", "HEAD")).trim();
+    await Bun.write(eventFile, JSON.stringify(event));
+    await Bun.write(summaryFile, "");
+    expect((await scoped(saved)).stderr).toBe("");
+    const interaction = await Bun.file(summaryFile).text();
+    expect(parseState(interaction)).toMatchObject({
+      review: "interaction", carried_from: previousHead, scope: { triggers: ["docs"], files: ["guide.md"] },
+    });
+    expect(interaction).toContain("Interaction review after rebase: docs; 0 new findings");
+    expect(interaction).not.toContain("Would post inline");
     expect(writes).toEqual([]);
   } finally {
     server.stop(true);

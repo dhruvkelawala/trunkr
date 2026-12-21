@@ -70,7 +70,13 @@ trunkr’s measured accuracy was calibrated with `claude-opus-5-5` as verifier, 
 
 ### Review rebased pull requests
 
-`review-pr` defaults to `rebase-review: full`. Set `rebase-review: scoped` to carry findings and triage forward without a model call when the patch and PR files are unchanged and nothing relevant landed on main. Overlapping files or direct imports, docs or policy edits, changes to trunkr or its review inputs, and missing history all cause a full review. The hidden summary state records the patch ID, trunkr version and configuration digest in both modes.
+`review-pr` defaults to `rebase-review: full`. Set `rebase-review: scoped` to reuse a previous review when the PR patch is unchanged after a rebase.
+
+- If nothing relevant landed on main and the PR files are identical, trunkr carries the findings and triage forward without calling a model.
+- When files overlap, import each other directly, or either side changes docs or policy, trunkr checks for defects caused by combining the two changes. For example, the PR might shorten retention while main adds a longer guarantee to the docs. The summary says `Interaction review after rebase: overlap, docs; 2 new findings`. Only new findings get new inline comments.
+- A different patch, missing history, a change to trunkr or its review inputs, an oversized diff or a failed interaction review leads to a full review.
+
+The hidden summary records the patch ID, trunkr version and configuration digest in both modes. An interaction adds `review: "interaction"`, `carried_from` (the previous head) and `scope` with the triggers and files reviewed from main.
 
 ## Refresh PR triage on comments
 

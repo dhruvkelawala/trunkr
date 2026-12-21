@@ -1,6 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import { findingKey, parseState, renderState } from "../src/findings.ts";
 import { GitHubRequestError, type LivePullRequest } from "../src/forge.ts";
+import type { Engine } from "../src/engine.ts";
+import { piEngine } from "../src/pi-engine.ts";
+import { modelEndpoint, piOptions, piTimeout, submit, submitEmpty } from "./pi-support.ts";
 import { Pipeline } from "../src/pipeline.ts";
 import { GitHubWriteError, type CommandComment, type InlineComment, type PrComment, type PrThread } from "../src/pr-forge.ts";
 import { prSink } from "../src/pr-sink.ts";
@@ -88,7 +91,7 @@ async function fixture(padding = "") {
     after(hook: typeof afterWrite) { afterWrite = hook; },
     readCommands(hook: typeof beforeCommands) { beforeCommands = hook; },
     readThreads(hook: () => void) { beforeThreads = hook; },
-    run(engine = fakeEngine({ review: report([finding()]) }), options: { rebaseReview?: "full" | "scoped"; trunkrVersion?: string; dryRun?: boolean; resolveThreads?: boolean; triageState?: boolean } = {}, checkout = repo.dir) {
+    run(engine: Engine = fakeEngine({ review: report([finding()]) }), options: { rebaseReview?: "full" | "scoped"; trunkrVersion?: string; dryRun?: boolean; resolveThreads?: boolean; triageState?: boolean } = {}, checkout = repo.dir) {
       const target = { repo: repoName, number: 7, head: pull.headRefOid };
       const source = pullRequest({ target, checkout, forge });
       const sink = prSink({ target, source, forge, secrets: [key], appendSummary: async (body) => { previews.push(body); }, ...options });
@@ -948,7 +951,7 @@ describe("opt-in rebase review", () => {
     ["version", {}, { "lib.ts": "" }, "trunkr"],
     ["prompt input", {}, { "lib.ts": "" }, "trunkr"],
   ] as const) {
-    test(`${name} triggers a full review on an identical patch`, async () => {
+    test(`${name} selects the expected scope on an identical patch`, async () => {
       const f = await fixture(trigger === "overlap" && "src/app.ts" in delta ? "\n".repeat(8) : "");
       for (const [path, text] of Object.entries(pr)) await f.repo.write(path, text);
       if (Object.keys(pr).length) {
@@ -963,11 +966,234 @@ describe("opt-in rebase review", () => {
       await f.run(engine, { ...scoped, trunkrVersion: name === "version" ? "v2" : "v1" });
       const after = parseState(f.summaries[0]!.body)!;
       expect(after.patch_id).toBe(before.patch_id);
-      expect(after.rebase_triggers).toContain(trigger);
-      expect(after.review).toBe(undefined);
+      if (trigger === "trunkr" || name === "policy") {
+        expect(after.rebase_triggers).toContain(trigger);
+        expect(after.rebase_triggers).toContain("trunkr");
+        expect(after.review).toBe(undefined);
+        expect(engine.prompts[0]).toContain("## The change");
+      } else {
+        expect(after.review).toBe("interaction");
+        expect(after.scope).toEqual({ triggers: [trigger], files: Object.keys(delta) });
+        expect(after.carried_from).toBe(before.head);
+        expect(after.rebase_triggers).toBe(undefined);
+      }
       expect(engine.calls).toContain("preflight");
       expect(engine.calls).toContain("review");
-      expect(engine.calls).toContain("verify");
+    }, subprocessTimeout);
+  }
+
+  test("Pi receives only the two diffs, rechecks linked open findings and verifies new interactions before posting", async () => {
+    const f = await fixture();
+    f.pull.body = "DESCRIPTION-MARKER";
+    await f.repo.write("unlinked.ts", "export const separate = true;\n");
+    await f.repo.write(".env", "PR-SECRET-MARKER");
+    await f.repo.git("add", "-A");
+    f.pull.headRefOid = await f.commit(2);
+    const options = { ...scoped, ...triage };
+    const unrelated = finding({ title: "Unlinked issue", path: "unlinked.ts" });
+    const declined = finding({ title: "Already declined" });
+    f.commands.push(command(`trunkr: decline ${findingKey(declined)} unsupported`));
+    const fresh = finding({ title: "New caller expects the old counter value" });
+    const dropped = finding({ title: "Disproved interaction" });
+    const prompts: string[] = [];
+    const endpoint = modelEndpoint(({ body }) => {
+      const prompt = JSON.stringify(body.input);
+      prompts.push(prompt);
+      if (prompt.includes("## PR diff")) return submit(report([fresh, dropped], 2));
+      if (prompt.includes("## Findings")) {
+        if (prompt.includes(fresh.title)) return submit(verdicts([{}, { matters: "no" }]));
+        return submit(verdicts([{}]).replace("holds", "fails"));
+      }
+      return submitEmpty;
+    });
+    try {
+      const engine = piEngine(piOptions({ runDir: await tempDir(), baseUrl: endpoint.url }));
+      await f.run({ ...fakeEngine({ review: report([finding(), unrelated, declined]) }), name: engine.name }, options);
+      const before = parseState(f.summaries[0]!.body)!;
+      f.commands.length = 0;
+      f.threads.length = 0;
+      await rebase(f, {
+        "src/caller.ts": 'import { a } from "./app";\nexport const ok = a === 1;\n',
+        "src/second.ts": 'export { a } from "./app";\n',
+        "other.ts": "export const unrelated = 'UNRELATED-MARKER';",
+      });
+      const result = await f.run(engine, options);
+      expect(result.warning).toBe(null);
+      const prompt = prompts.find(text => text.includes("## PR diff"))!;
+      expect(prompt).toContain("overlap");
+      expect(prompt).toContain("+export const a = 2;");
+      expect(prompt).toContain("+export const separate = true;");
+      expect(prompt).toContain("+export const ok = a === 1;");
+      expect(prompt).toContain("src/second.ts");
+      expect(prompt).not.toMatch(/DESCRIPTION-MARKER|UNRELATED-MARKER|PR-SECRET-MARKER|## Rules|Off by one|Already declined|## The change/);
+      const checks = prompts.filter(text => text.includes("## Findings"));
+      expect(checks.length).toBe(2);
+      expect(checks[0]).toContain(finding().title);
+      expect(checks[0]).not.toMatch(/Already declined|Unlinked issue|bucket/);
+      expect(checks[1]).toContain(fresh.title);
+      const body = f.summaries[0]!.body;
+      const state = parseState(body)!;
+      expect(state).toMatchObject({ review: "interaction", carried_from: before.head, patch_id: before.patch_id,
+        scope: { triggers: ["overlap"], files: ["src/caller.ts", "src/second.ts"] } });
+      expect(state.findings.length).toBe(4);
+      for (const prior of before.findings) {
+        const next = state.findings.find(item => item.key === prior.key);
+        expect(next).toEqual(prior.key === counterKey
+          ? { ...prior, status: "fixed", fixed_in: f.pull.headRefOid, bucket: "consider" }
+          : prior);
+      }
+      expect(body).toContain("Interaction review after rebase: overlap; 1 new finding");
+      expect(body).not.toContain(dropped.title);
+      expect(f.reviews.at(-1)?.comments.length).toBe(1);
+      expect(f.reviews.at(-1)?.comments[0]?.body).toContain(fresh.title);
+      await rebase(f, { "elsewhere.ts": "" });
+      await f.run({ ...fakeEngine({}), name: engine.name }, options);
+      const carried = parseState(f.summaries[0]!.body)!;
+      expect(carried.review).toBe("carried");
+      expect(carried.scope).toBe(undefined);
+      expect(carried.findings).toEqual(state.findings);
+    } finally {
+      endpoint.stop();
+    }
+  }, piTimeout);
+
+  for (const mode of ["invalid", "failed", "full"] as const) {
+    test(`Pi runs a full review for ${mode} on a docs trigger`, async () => {
+      const f = await fixture();
+      const endpoint = modelEndpoint(({ body }) => {
+        const prompt = JSON.stringify(body.input);
+        if (prompt.includes("## PR diff")) return mode === "failed"
+          ? Response.json({ error: { message: "synthetic failure" } }, { status: 400 })
+          : { calls: [["submit_output", {}]] };
+        if (prompt.includes("## The change") && prompt.includes("Selected files")) return submit(report([finding()]));
+        if (prompt.includes("## Findings")) return submit(verdicts([{}]));
+        return submitEmpty;
+      });
+      try {
+        const engine = piEngine(piOptions({ runDir: await tempDir(), baseUrl: endpoint.url }));
+        await f.run({ ...fakeEngine({}), name: engine.name }, scoped);
+        await rebase(f, { "guide.md": "Counter must start at 1" });
+        const result = await f.run(engine, mode === "full" ? { ...scoped, rebaseReview: "full" } : scoped);
+        expect(result.warning).toBe(null);
+        const prompts = endpoint.requests.map(request => JSON.stringify(request.body.input));
+        expect(prompts.some(text => text.includes("## PR diff"))).toBe(mode !== "full");
+        expect(prompts.some(text => text.includes("## The change"))).toBe(true);
+        const state = parseState(f.summaries[0]!.body)!;
+        expect(state.review).toBe(undefined);
+        expect(state.rebase_triggers).toEqual(mode === "full" ? undefined : ["docs"]);
+        expect(state.findings[0]?.key).toBe(counterKey);
+      } finally {
+        endpoint.stop();
+      }
+    }, piTimeout);
+  }
+
+  test("PR docs see eligible main code, preserve nearby findings and recheck only the docs", async () => {
+    const f = await fixture();
+    await f.repo.write("guide.md", "A starts at 2.\n");
+    await f.repo.git("add", "-A");
+    f.pull.headRefOid = await f.commit(2);
+    const doc = finding({ path: "guide.md" });
+    await f.run(fakeEngine({ review: report([finding(), doc]) }), scoped);
+    await rebase(f, { "api.ts": "export const start = 1;", "api.test.ts": "const excluded = true;", "docs/spec.md": "SPEC-MARKER", ".env": "MAIN-SECRET" });
+    const checks: string[][] = [];
+    const engine = fakeEngine({
+      review: report([finding({ ...doc, title: "Wrong documented start" })]),
+      verify({ findings }) {
+        checks.push(findings.map(item => item.path));
+        return verdicts(findings.map(() => ({})));
+      },
+    });
+    await f.run(engine, scoped);
+    expect(engine.prompts[0]).toContain("+A starts at 2.");
+    expect(engine.prompts[0]).toContain("+export const start = 1;");
+    expect(engine.prompts[0]).not.toMatch(/api.test.ts|MAIN-SECRET|SPEC-MARKER/);
+    expect(checks).toEqual([["guide.md"], ["guide.md"]]);
+    const after = parseState(f.summaries[0]!.body)!;
+    expect(after.scope).toEqual({ triggers: ["docs"], files: ["api.ts"] });
+    expect(after.findings.length).toBe(3);
+  }, subprocessTimeout);
+
+  test("docs directories can hold plain text on either side of a rebase", async () => {
+    const f = await fixture();
+    await f.repo.write("docs/contract.txt", "PR-CONTRACT");
+    await f.repo.git("add", "-A");
+    f.pull.headRefOid = await f.commit(2);
+    await f.run(undefined, scoped);
+    await rebase(f, { "docs/example.txt": "MAIN-EXAMPLE", "api.ts": "export const start = 1;" });
+    const engine = fakeEngine({});
+    await f.run(engine, scoped);
+    expect(engine.prompts[0]).toContain("+PR-CONTRACT");
+    expect(engine.prompts[0]).toContain("+MAIN-EXAMPLE");
+    expect(engine.prompts[0]).toContain("+export const start = 1;");
+  }, subprocessTimeout);
+
+  test("main docs and import links combine, with no unrelated main code or old findings in the prompt", async () => {
+    const f = await fixture();
+    await f.run(undefined, scoped);
+    await rebase(f, { "readme.md": "Use four ticks: ````", "extra.ts": "export const ignored = 100;",
+      "src/api.ts": 'import "./app";', "docs/.env": "MAIN-SECRET" });
+    const engine = fakeEngine({});
+    await f.run(engine, scoped);
+    expect(engine.prompts[0]).toContain("Use four ticks");
+    expect(engine.prompts[0]).toContain("`````text");
+    expect(engine.prompts[0]).not.toMatch(/extra.ts|MAIN-SECRET|Off by one/);
+    expect(engine.calls).toContain("verify");
+    expect(f.summaries[0]!.body).toContain("Interaction review after rebase: overlap, docs; 0 new findings");
+    expect(parseState(f.summaries[0]!.body)?.scope?.files).toEqual(["readme.md", "src/api.ts"]);
+  }, subprocessTimeout);
+
+  for (const contents of ["x".repeat(50 * 1024), "line\n".repeat(2000)]) {
+    test(`oversized delta (${contents.length} characters) falls back without truncating`, async () => {
+      const f = await fixture();
+      await f.run(undefined, scoped);
+      await rebase(f, { "guide.md": contents });
+      const engine = fakeEngine({});
+      await f.run(engine, scoped);
+      expect(engine.prompts.length).toBe(1);
+      expect(engine.prompts[0]).toContain("## The change");
+      expect(parseState(f.summaries[0]!.body)?.rebase_triggers).toEqual(["docs"]);
+    }, subprocessTimeout);
+  }
+
+  test("unchanged triage and open threads stay untouched and a refresh keeps the interaction count", async () => {
+    const f = await fixture();
+    const options = { ...scoped, ...triage };
+    await f.run(undefined, options);
+    await rebase(f, { "guide.md": "A starts at 1." });
+    const fresh = finding({ title: "The example and code disagree" });
+    await f.run(fakeEngine({ review: report([finding(), fresh]) }), options);
+    const body = f.summaries[0]!.body;
+    expect(f.writes).toEqual(["review", "create summary", "review", "edit summary"]);
+    expect(f.reviews[1]?.comments.length).toBe(1);
+    expect(parseState(body)?.findings.length).toBe(2);
+    f.commands.push(command(`trunkr: decline ${counterKey} unsupported`));
+    await refreshTriage({ repo: repoName, number: 7 }, f.forge, AbortSignal.timeout(5000));
+    expect(f.summaries[0]!.body).toContain("Interaction review after rebase: docs; 1 new finding");
+    expect(parseState(f.summaries[0]!.body)?.findings.find(item => item.key === counterKey)?.status).toBe("declined");
+  }, subprocessTimeout);
+
+  for (const problem of ["zero coverage", "invalid verification", "invalid report", "non-PR anchor"]) {
+    test(`${problem} discards the interaction and uses the full review`, async () => {
+      const f = await fixture();
+      await f.run(fakeEngine({}), scoped);
+      await rebase(f, { "guide.md": "A starts at 1." });
+      const engine = fakeEngine({
+        review({ prompt }) {
+          if (prompt.includes("## The change")) return report([finding()]);
+          if (problem === "invalid report") return "invalid";
+          if (problem === "non-PR anchor") return report([finding({ path: "guide.md" })]);
+          return report([finding({ title: "Discard me" })], problem === "zero coverage" ? 0 : 1);
+        },
+        verify({ findings }) { return findings[0]?.title === "Discard me" ? "invalid" : verdicts([{}]); },
+      });
+      await f.run(engine, scoped);
+      expect(engine.prompts.length).toBe(2);
+      expect(engine.prompts[1]).toContain("## The change");
+      const state = parseState(f.summaries[0]!.body)!;
+      expect(state.review).toBe(undefined);
+      expect(state.rebase_triggers).toEqual(["docs"]);
+      expect(state.findings.map(item => item.key)).toEqual([counterKey]);
     }, subprocessTimeout);
   }
 

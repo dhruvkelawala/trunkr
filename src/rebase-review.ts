@@ -4,10 +4,11 @@ import type { Change } from "./change.ts";
 import { actOn, type FindingsState, type RebaseTrigger } from "./findings.ts";
 import type { GitRemote } from "./forge.ts";
 import type { Outcome } from "./format.ts";
-import { git, gitBytes, type GitOptions } from "./git.ts";
+import { changedPaths, git, gitBytes, gitPrefix, type GitOptions } from "./git.ts";
 import type { Policy } from "./policy.ts";
+import { renderInteractionPrompt } from "./prompt.ts";
 import { isGitHubSha } from "./pull-request.ts";
-import type { Selection } from "./select.ts";
+import { select, type Selection } from "./select.ts";
 import { localVerdictPatch } from "./verdict-patch.ts";
 
 export type PrReview = {
@@ -30,7 +31,7 @@ type Inputs = {
 async function configDigest({ policy, ...inputs }: Inputs, change: Change, settings: object) {
   // Commit IDs change on every rebase. Hash the effective inputs, never the rendered SHA lines or credentials.
   const { stacks, include, exclude, rules, context } = policy;
-  const prompts = await Promise.all(["review", "verify", "walkthrough", "pi-system"].map(name =>
+  const prompts = await Promise.all(["review", "verify", "walkthrough", "pi-system", "interaction"].map(name =>
     Bun.file(`${import.meta.dir}/../prompts/${name}.md`).text()));
   const data = JSON.stringify({ ...inputs, settings, stacks, include, exclude, rules, context, prompts, text: change.text });
   return new Bun.CryptoHasher("sha256").update(data).digest("hex");
@@ -71,30 +72,31 @@ async function delta(from: string, to: string, options: GitOptions): Promise<Fil
 }
 
 const extensions = [".ts", ".tsx", ".js", ".jsx", ".mts", ".cts", ".mjs", ".cjs", ".d.ts", ".json"];
-function references(path: string, specifier: string, targets: Files) {
-  if (!/^\.{1,2}(?:\/|$)/.test(specifier)) return false;
-  const target = resolve("/", dirname(path), specifier).slice(1);
-  // Node-style .js specifiers in TypeScript can name a .ts source file.
-  const stem = target.replace(/\.[cm]?jsx?$/, "");
-  return targets.has(target) || extensions.some(ext => targets.has(stem + ext) || targets.has(target + "/index" + ext));
-}
-
-async function imports(files: Files, targets: Files, options: GitOptions) {
-  if (!targets.size) return false;
-  for (const [path, objects] of files) {
+// Record both ends of every link. The main side supplies the diff and the PR side scopes recheck.
+type Side = { files: Files; linked: Set<string> };
+async function imports(source: Side, targets: Side, options: GitOptions) {
+  if (!targets.files.size) return;
+  for (const [path, objects] of source.files) {
     if (!/\.[cm]?[jt]sx?$/i.test(path)) continue;
     const loader = path.endsWith(".tsx") ? "tsx" : path.endsWith("ts") ? "ts" : "jsx";
     const scanner = new Bun.Transpiler({ loader });
     for (const object of objects) {
-      const source = utf8.decode(await gitBytes(["cat-file", "blob", object], options));
-      if (scanner.scanImports(source).some(item => references(path, item.path, targets))) return true;
+      const text = utf8.decode(await gitBytes(["cat-file", "blob", object], options));
+      const specifiers = new Set(scanner.scanImports(text).map(item => item.path));
       // Bun omits type-only imports and re-exports from its runtime dependency scan.
-      for (const match of source.matchAll(/\bfrom\s*["']([^"'\n]+)["']/g)) {
-        if (references(path, match[1]!, targets)) return true;
+      for (const match of text.matchAll(/\bfrom\s*["']([^"'\n]+)["']/g)) specifiers.add(match[1]!);
+      for (const specifier of specifiers) {
+        if (!/^\.{1,2}(?:\/|$)/.test(specifier)) continue;
+        const target = resolve("/", dirname(path), specifier).slice(1);
+        const stem = target.replace(/\.[cm]?jsx?$/, "");
+        for (const candidate of [target, ...extensions.flatMap(ext => [stem + ext, target + "/index" + ext])]) {
+          if (!targets.files.has(candidate)) continue;
+          source.linked.add(path);
+          targets.linked.add(candidate);
+        }
       }
     }
   }
-  return false;
 }
 
 function docs(path: string) {
@@ -102,7 +104,54 @@ function docs(path: string) {
 }
 
 type Metadata = Pick<FindingsState, "patch_id" | "trunkr_version" | "config_digest" | "rebase_triggers">;
-type Decision = { metadata: Metadata; carried?: FindingsState };
+export type Interaction = {
+  previous: FindingsState;
+  selection: Selection;
+  scope: NonNullable<FindingsState["scope"]>;
+  recheck: Set<string>;
+  prompt: string;
+};
+type Decision = { metadata: Metadata; carried?: FindingsState; interaction?: Interaction };
+
+// Use the review tool's 50 KiB / 2,000-line limits per diff. Never send the tail of a partial diff.
+async function scopedDiff(from: string, to: string, paths: string[], all: Files, options: GitOptions) {
+  if (!paths.length) return "";
+  // A literal git pathspec also matches descendants when a file becomes a directory.
+  const included = new Set(paths);
+  for (const path of all.keys()) {
+    if (included.has(path)) continue;
+    for (let i = path.indexOf("/"); i >= 0; i = path.indexOf("/", i + 1)) {
+      if (included.has(path.slice(0, i))) throw new Error("ambiguous diff path");
+    }
+  }
+  const limit = 50 * 1024;
+  const bytes = await gitPrefix(["--literal-pathspecs", "diff", "--no-relative", "--no-ext-diff", "--no-textconv",
+    "--no-color", "--text", "--no-renames", "--ignore-submodules=none", "-U3", from, to, "--", ...paths], options, limit + 1);
+  if (bytes.length > limit) throw new Error("diff exceeds review byte limit");
+  const text = utf8.decode(bytes);
+  if (text.includes("\0") || text.trimEnd().split("\n").length > 2000) throw new Error("unusable review diff");
+  return text;
+}
+
+async function interactionReview(change: Change, inputs: Inputs, previous: FindingsState, before: string,
+  pr: Side, main: Side, triggers: RebaseTrigger[], options: GitOptions): Promise<Interaction> {
+  const prDocs = [...pr.files.keys()].filter(docs);
+  const mainDocs = [...main.files.keys()].some(docs);
+  const paths = await changedPaths(before, change.mergeBase, options);
+  // docs/** includes plain text and other formats outside the usual source extensions.
+  const policy = { ...inputs.policy, include: [...inputs.policy.include, "docs/**"] };
+  const selection = prDocs.length ? await select(change, policy) : inputs.selection;
+  const selected = await select({ ...change, mergeBase: before, head: change.mergeBase, paths, reviewDeletedFiles: true }, policy);
+  const names = (items: Selection["selected"]) => items.flatMap(item => item.from ? [item.from, item.path] : [item.path]);
+  const eligible = new Set(names(selected.selected));
+  const files = [...main.files.keys()].filter(path => eligible.has(path) &&
+    (main.linked.has(path) || docs(path) || (prDocs.length > 0 && path !== "docs/spec.md")));
+  const prPaths = names(selection.selected);
+  const recheck = new Set([...pr.linked, ...prDocs, ...(mainDocs ? prPaths : [])]);
+  const prDiff = await scopedDiff(change.mergeBase, change.head, prPaths, pr.files, options);
+  const mainDiff = await scopedDiff(before, change.mergeBase, files, main.files, options);
+  return { previous, selection, scope: { triggers, files }, recheck, prompt: await renderInteractionPrompt(triggers, prDiff, mainDiff) };
+}
 
 /** Missing evidence always takes the normal review path. Keep whatever metadata was computed for the next run. */
 export async function assessRebase(change: Change, pr: PrReview, inputs: Inputs, signal: AbortSignal): Promise<Decision> {
@@ -121,17 +170,29 @@ export async function assessRebase(change: Change, pr: PrReview, inputs: Inputs,
   try {
     const before = await previousMergeBase(previous, options, pr.remote);
     if (!isGitHubSha(before)) return { metadata };
-    const files = await delta(patch.mergeBase, change.head, options);
-    const main = await delta(before, patch.mergeBase, options);
+    const prSide: Side = { files: await delta(patch.mergeBase, change.head, options), linked: new Set() };
+    const main: Side = { files: await delta(before, patch.mergeBase, options), linked: new Set() };
+    for (const path of prSide.files.keys()) {
+      if (main.files.has(path)) {
+        prSide.linked.add(path);
+        main.linked.add(path);
+      }
+    }
+    await imports(prSide, main, options);
+    await imports(main, prSide, options);
     const triggers: RebaseTrigger[] = [];
-    if ([...files.keys()].some(path => main.has(path)) ||
-        await imports(files, main, options) || await imports(main, files, options)) triggers.push("overlap");
-    if ([...files.keys(), ...main.keys()].some(docs)) triggers.push("docs");
+    if (prSide.linked.size) triggers.push("overlap");
+    if ([...prSide.files.keys(), ...main.files.keys()].some(docs)) triggers.push("docs");
     if (previous.trunkr_version !== metadata.trunkr_version || previous.config_digest !== digest) triggers.push("trunkr");
-    if (triggers.length) return { metadata: { ...metadata, rebase_triggers: triggers } };
+    if (triggers.length) {
+      metadata.rebase_triggers = triggers;
+      if (triggers.includes("trunkr")) return { metadata };
+      const interaction = await interactionReview(change, inputs, previous, before, prSide, main, triggers, options);
+      return { metadata, interaction };
+    }
     const changed = await delta(previous.head, change.head, options);
-    if ([...files.keys()].some(path => changed.has(path))) return { metadata };
-    const { rebase_triggers: _, ...prior } = previous;
+    if ([...prSide.files.keys()].some(path => changed.has(path))) return { metadata };
+    const { rebase_triggers: _, scope: _scope, ...prior } = previous;
     return { metadata, carried: { ...prior, ...metadata, head: change.head, base: change.base, review: "carried", carried_from: previous.head } };
   } catch {
     signal.throwIfAborted();

@@ -4,9 +4,9 @@ import { format, type Outcome } from "./format.ts";
 import { loadPolicy } from "./policy.ts";
 import { renderPrompt, renderVerifyPrompt, renderWalkthroughPrompt } from "./prompt.ts";
 import { redact } from "./redact.ts";
-import { actOn, advance, recheckFixed, score, trustedState, type FindingsState, type StateFinding } from "./findings.ts";
+import { actOn, advance, recheckFixed, score, trustedState, withoutTriage, type FindingsState, type StateFinding } from "./findings.ts";
 import { applyVerdicts, InvalidOutput, parseReport, parseVerdicts, parseWalkthrough, passSchemas, walkthroughSchema, type Walkthrough, type Finding, type Verdict } from "./report.ts";
-import { assessRebase, carriedReview } from "./rebase-review.ts";
+import { assessRebase, carriedReview, type Interaction } from "./rebase-review.ts";
 import { resolveRules, type Rules } from "./rules.ts";
 import { select, type Selection } from "./select.ts";
 import type { Sink } from "./terminal-sink.ts";
@@ -74,8 +74,9 @@ async function review(
   signal: AbortSignal,
   { clock, deadline, walkthrough, triageState }: { clock: Clock; deadline: number; walkthrough: boolean; triageState: boolean },
   timed: <T>(stage: Stage, work: () => Promise<T>) => Promise<T>,
+  interaction?: Interaction,
 ): Promise<Outcome> {
-  const prompt = await renderPrompt(change, selection, rules, config.frequencyChecks);
+  const prompt = interaction?.prompt ?? await renderPrompt(change, selection, rules, config.frequencyChecks);
   const verify = async (stage: "verify" | "recheck", items: Finding[]) => {
     const findings = items.map(({ key: _key, status: _status, fixed_in: _fixedIn, tier: _tier, answer: _answer, frequency: _frequency, ...finding }: Finding & Partial<StateFinding>) =>
       finding,
@@ -87,8 +88,12 @@ async function review(
   // and the original deadline, before any candidates reach verify or state.
   const reviewOnce = () => timed("review", () => engine.review({ prompt, schema: schemas.review, change }, signal)).then(parseReport);
   const reviewing = reviewOnce().then(async (report) => {
+    if (interaction) {
+      const paths = new Set(selection.selected.map(item => item.path));
+      if (report.findings.some(item => !paths.has(item.path))) throw new InvalidOutput("interaction outside the PR diff");
+    }
     if (!selection.selected.length || report.coverage.reviewed_files > 0) return report;
-    if (report.coverage.reviewed_files === 0) {
+    if (!interaction && report.coverage.reviewed_files === 0) {
       signal.throwIfAborted();
       if (clock.now() >= deadline) throw new DeadlineReached(config.deadlineMs);
       const retry = await reviewOnce();
@@ -112,19 +117,27 @@ async function review(
       }).catch(() => {}).finally(() => stop.abort());
     }
   }
-  // Earlier open findings are rechecked at the new head, in a fresh session beside the review.
+  // Validate an interaction before starting any other passes. If it fails, the full
+  // review can recheck the original state without a competing scoped session.
+  if (interaction) await reviewing;
   const recheckable = earlier && earlier.head !== change.head
-    ? earlier.findings.filter(({ status, tier, answer }) => status === "open" && (tier === "fix" || answer === undefined))
+    ? earlier.findings.filter(({ path, status, tier, answer }) =>
+        status === "open" && (tier === "fix" || answer === undefined) && (!interaction || interaction.recheck.has(path)))
     : [];
   const [report, rechecked] = await Promise.all([
     reviewing,
-    recheckable.length ? verify("recheck", recheckable) : Promise.resolve([]),
+    recheckable.length ? verify("recheck", recheckable.map(withoutTriage)) : Promise.resolve([]),
   ]);
   const fixedKeys = new Set(recheckable.filter((_, index) => recheckFixed(rechecked[index] as Verdict)).map(({ key }) => key));
   const { kept, dropped } = report.findings.length
     ? applyVerdicts(report.findings, await verify("verify", report.findings), config.frequencyChecks)
     : { kept: [], dropped: [] };
-  const { open, fixed, since, state } = advance(earlier, kept, fixedKeys, { head: change.head, base: change.base }, triageState);
+  const { open, fixed, since, state } = advance(earlier, kept, fixedKeys, { head: change.head, base: change.base }, triageState, !!interaction);
+  if (interaction) {
+    state.review = "interaction";
+    state.carried_from = interaction.previous.head;
+    state.scope = interaction.scope;
+  }
   return {
     status: "complete",
     reason: null,
@@ -138,6 +151,7 @@ async function review(
     since,
     score: score(open, report.coverage),
     state,
+    ...(interaction && { recheck_ran: recheckable.length > 0 }),
     verify_ran: report.findings.length > 0,
     dropped: dropped.length,
     coverage: report.coverage,
@@ -201,6 +215,19 @@ async function run(source: ChangeSource, config: PipelineConfig, engine: Engine,
     }, work.signal);
     if (decision?.carried) return carriedReview(decision.carried, engine.name, config.model);
     if (!preflightPassed) await checkEngine();
+    if (decision?.interaction) {
+      try {
+        const outcome = await review(change, decision.interaction.selection, rules, decision.interaction.previous, engine, config, schemas, work.signal,
+          { clock, deadline: deadlineAt, walkthrough: false, triageState }, timed, decision.interaction);
+        const { rebase_triggers: _, ...metadata } = decision.metadata;
+        Object.assign(outcome.state!, metadata);
+        return outcome;
+      } catch {
+        work.signal.throwIfAborted();
+        if (clock.now() >= deadlineAt) throw new DeadlineReached(config.deadlineMs);
+        // Fall through to an ordinary review with the same preflight and remaining budget.
+      }
+    }
     const walkthrough = !!(sink.walkthrough || change.snapshot?.pr.value);
     const outcome = await review(change, selection, rules, earlier, engine, config, schemas, work.signal,
       { clock, deadline: deadlineAt, walkthrough, triageState }, timed);

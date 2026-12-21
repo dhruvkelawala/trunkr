@@ -272,7 +272,7 @@ function reviewDetails(outcome: Outcome, coverage: Outcome["coverage"], context:
     rows.push(`| Verify | ${verify} |`);
   }
   if (outcome.walkthrough === null) rows.push("| Walkthrough | Unavailable for this review. |");
-  if (outcome.usage.length) rows.push("", tokenUsage(outcome, previous, target.head, context.savedLayout?.recheck));
+  if (outcome.usage.length) rows.push("", tokenUsage(outcome, previous, target.head, context.savedLayout?.recheck ?? outcome.recheck_ran));
   return fold("<b>Review details</b>", rows.join("\n"));
 }
 
@@ -301,6 +301,7 @@ type Layout = {
   placementRejected: boolean;
   inlineKeys: string[];
   recheck: boolean;
+  interactionCount?: number;
 };
 type SummaryInputs = Pick<Outcome, "engine" | "model" | "verify_model" | "verify_fallback" | "verify_ran" | "dropped" | "selection" | "coverage" | "usage" | "walkthrough">;
 
@@ -352,15 +353,20 @@ export function prSummary(outcome: Outcome, context: SummaryContext): string {
   let header = summaryHeader(outcome.state ?? previous);
   const coverage = context.savedLayout ? outcome.coverage : reviewCoverage(outcome, change);
   const carried = outcome.status === "complete" && outcome.state?.review === "carried" && outcome.state.carried_from;
+  const interaction = outcome.status === "complete" && outcome.state?.review === "interaction" && outcome.state.scope;
+  const count = context.savedLayout?.interactionCount ?? outcome.since?.new ?? 0;
   const title = carried
     ? `Carried forward from ${short(carried)}: patch unchanged, nothing relevant landed on main`
-    : headline(outcome, coverage);
+    : interaction
+      ? blocks(`Interaction review after rebase: ${interaction.triggers.join(", ")}; ${count} new finding${count === 1 ? "" : "s"}`, verifyNotice(outcome))
+      : headline(outcome, coverage);
   const layout = context.savedLayout ?? {
     mergeBase: change?.mergeBase ?? base,
     setupPaths: [...new Set(change?.paths.flatMap(({ path, from }) => [path, ...(from ? [from] : [])]).filter(isSetupPath))],
     placementRejected: context.placementRejected ?? false,
     inlineKeys: [...context.inlineKeys].sort(),
-    recheck: outcome.usage.length > 0 && ranRecheck(previous, target.head),
+    ...(interaction && { interactionCount: count }),
+    recheck: outcome.recheck_ran ?? (outcome.usage.length > 0 && ranRecheck(previous, target.head)),
   };
   if (context.triageState && outcome.status === "complete" && outcome.state) {
     const marker = refreshMarker(outcome, coverage, layout, context.notices ?? []);

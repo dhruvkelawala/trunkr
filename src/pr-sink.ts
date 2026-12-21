@@ -68,7 +68,9 @@ export function prSink({
       }, signal);
     }
     if (outcome.status === "complete") {
-      for (const finding of outcome.state?.findings ?? []) {
+      // Only a scoped recheck that proved a fix can change a carried thread.
+      const updates = outcome.state?.review === "interaction" ? outcome.fixed : outcome.state?.findings ?? [];
+      for (const finding of updates) {
         const thread = history.threads.get(finding.key);
         const root = thread?.root;
         if (!thread || !root) continue;
@@ -142,7 +144,11 @@ export function prSink({
         const history = previous ?? await retryGitHub(() => readHistory(forge, target, signal), signal);
         let notices: string[] = [];
         const carried = outcome.status === "complete" && outcome.state?.review === "carried";
-        if (triageState && !carried) {
+        const interaction = outcome.status === "complete" && outcome.state?.review === "interaction";
+        if (triageState && interaction && outcome.state) {
+          outcome.state.findings = outcome.state.findings.map(withBucket);
+          outcome.fixed = outcome.fixed.map(withBucket);
+        } else if (triageState && !carried) {
           ({ outcome, notices } = await triageReview(outcome, history.state, forge, history.self, signal));
           commandsRead = true;
         }
@@ -152,8 +158,9 @@ export function prSink({
         // A deleted resolution can reopen a finding that never had a thread.
         // Remember its placement while the reviewed diff is available, but only
         // submit comments for findings that are actually open.
+        const carriedKeys = new Set(interaction ? history.baseline?.findings.map(item => item.key) : []);
         const candidates = outcome.status === "complete" ? (state?.findings ?? [])
-          .filter(item => selected.has(item.path) && !history.threads.has(item.key))
+          .filter(item => selected.has(item.path) && !history.threads.has(item.key) && !carriedKeys.has(item.key))
           .map(item => item.status === "declined" || item.status === "tracked" ? withBucket(withoutTriage(item)) : item)
           .filter(actOn) : [];
         const inline = change && candidates.length ? await inlineComments(change, candidates, signal) : new Map<string, InlineComment>();

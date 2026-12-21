@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import type { Change } from "./change.ts";
 import { quotePath } from "./format.ts";
+import type { RebaseTrigger } from "./findings.ts";
 import type { Finding } from "./report.ts";
 import type { NamedRule, Rules } from "./rules.ts";
 import type { Selection } from "./select.ts";
@@ -33,6 +34,11 @@ function background(change: Change, rules: Rules): string[] {
 
 export async function renderPrompt(change: Change, selection: Selection, rules: Rules, frequencyChecks = false): Promise<string> {
   return [await method("review", frequencyChecks), ...changeContext(change, selection, rules)].join("\n");
+}
+
+export async function renderInteractionPrompt(triggers: RebaseTrigger[], prDiff: string, mainDiff: string): Promise<string> {
+  const text = await Bun.file(`${promptsDir}/interaction.md`).text();
+  return [text.trim(), `Triggers: ${triggers.join(", ")}`, "## PR diff", fenced(prDiff), "## Main delta", fenced(mainDiff)].join("\n\n");
 }
 
 export function renderWalkthroughPrompt(change: Change, selection: Selection, rules: Rules): string {

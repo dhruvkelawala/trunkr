@@ -26,6 +26,8 @@ export type Outcome = Partial<Verification> & {
   state: FindingsState | null;
   /** Whether this review sent new candidates to verify, independent of rechecks. */
   verify_ran: boolean;
+  /** Scoped rechecks may skip every earlier finding. */
+  recheck_ran?: boolean;
   dropped: number;
   coverage: Report["coverage"] | null;
   /** Which changed files were reviewed, and why each other one was left out. Null when no selection ran. */
