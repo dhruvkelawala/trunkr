@@ -33,7 +33,7 @@ jobs:
 
       - name: Read verification config from the default branch
         id: config
-        uses: dhruvkelawala/trunkr/verify-config@v0.0.11 # zizmor: ignore[unpinned-uses] Immutable trunkr release.
+        uses: dhruvkelawala/trunkr/verify-config@v0.0.12 # zizmor: ignore[unpinned-uses] Immutable trunkr release.
 
       - name: Check out the pull request head
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
