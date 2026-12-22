@@ -7,6 +7,7 @@ import { modelEndpoint, piOptions, piTimeout, submit, submitEmpty } from "./pi-s
 import { verdictPatch } from "../src/verdict-patch.ts";
 import { Pipeline } from "../src/pipeline.ts";
 import { GitHubWriteError, type CommandComment, type InlineComment, type PrComment, type PrThread } from "../src/pr-forge.ts";
+import { readRefreshInputs, summaryMarker } from "../src/pr-output.ts";
 import { prSink } from "../src/pr-sink.ts";
 import { eligibleComment, refreshTriage } from "../src/refresh-triage.ts";
 import { pullRequest } from "../src/pull-request.ts";
@@ -701,6 +702,37 @@ describe("comment-triggered triage refresh", () => {
     expect(f.writes).toEqual([]);
   }, subprocessTimeout);
 
+  for (const mode of ["full", "scoped"] as const) {
+    test(`long fixed history makes room for tracked replies in ${mode} mode`, async () => {
+      const f = await fixture();
+      const options = { ...triage, rebaseReview: mode };
+      await f.run(undefined, options);
+      const summary = f.summaries[0]!;
+      const state = parseState(summary.body)!;
+      const fixed = Array.from({ length: 42 }, (_, i) => ({
+        ...state.findings[0]!, key: i.toString(16).padStart(12, "0"), status: "fixed" as const,
+        bucket: "consider" as const, fixed_in: f.head, input: "x".repeat(950),
+      }));
+      state.findings.push(...fixed);
+      const header = () => `${summaryMarker}\n${renderState(state)}\n`;
+      fixed[0]!.input += "x".repeat(59_432 - header().length);
+      summary.body = header();
+      const review = JSON.parse(report([finding()]));
+      review.coverage.context_limits = ["y".repeat(5_000)];
+      await f.run(fakeEngine({ review: JSON.stringify(review) }), options);
+      expect(summary.body.length).toBeLessThanOrEqual(65_536);
+      expect(!!readRefreshInputs(summary.body)).toBe(true);
+      const saved = parseState(summary.body)!;
+      expect(saved.findings.map(item => item.key)).toEqual([counterKey]);
+      expect(saved.compact_fixed?.length).toBe(mode === "scoped" ? 42 : undefined);
+      f.commands.push(command(`trunkr: tracked ${counterKey} #42`));
+      f.issues.add(42);
+      await refreshTriage(target, f.forge, signal());
+      expect(parseState(summary.body)?.findings[0]).toMatchObject({ status: "tracked", issue: 42 });
+      expect(summary.body.length).toBeLessThanOrEqual(65_536);
+    }, subprocessTimeout);
+  }
+
   test("the PR, job summary and triage refresh keep the verifier switch and model", async () => {
     const f = await fixture();
     const verification = { verify_model: "gpt-backup", verify_fallback: { primary: "claude-primary", status: "503" } };
@@ -842,11 +874,11 @@ test("the Actions entry point reads the event for eligibility and patches only t
       comment: { user: { type: "User", id: 21 }, author_association: "MEMBER", body: `trunkr: tracked ${counterKey} #42` } };
     const invoke = async (mode: string) => {
       await Bun.write(`${cwd}/event`, JSON.stringify(event));
-      await run([process.execPath, "--no-env-file", "--config=/dev/null", `${trunkrHome}/src/refresh-triage-action.ts`], {
+      return run([process.execPath, "--no-env-file", "--config=/dev/null", `${trunkrHome}/src/refresh-triage-action.ts`], {
         cwd, env: {
           ...testEnv, TRUNKR_MODE: mode, TRUNKR_APP_SLUG: "trunkr-octo", GITHUB_TOKEN: "inert-token",
           GITHUB_EVENT_NAME: "issue_comment", GITHUB_REPOSITORY: repoName, GITHUB_EVENT_PATH: `${cwd}/event`,
-          GITHUB_OUTPUT: `${cwd}/output`, GITHUB_API_URL: `http://127.0.0.1:${server.port}`,
+          GITHUB_STEP_SUMMARY: `${cwd}/step`, GITHUB_OUTPUT: `${cwd}/output`, GITHUB_API_URL: `http://127.0.0.1:${server.port}`,
         },
       });
     };
@@ -856,6 +888,27 @@ test("the Actions entry point reads the event for eligibility and patches only t
     await invoke("refresh");
     expect(writes).toEqual(["PATCH /repos/octo/app/issues/comments/88"]);
     expect(parseState(summary)?.findings[0]).toMatchObject({ status: "declined", reason: "edited" });
+    summary = "";
+    expect((await invoke("refresh")).stdout).toBe("");
+    expect(await Bun.file(`${cwd}/step`).exists()).toBe(false);
+
+    // Older summaries have no recorded reason for missing inputs.
+    summary = f.summaries[0]!.body.replace(/^<!-- trunkr:refresh-v1 .* -->\n/m, "");
+    const missing = "Triage refresh skipped because the trunkr summary has no usable refresh inputs.";
+    expect((await invoke("refresh")).stdout).toContain(`::warning::${missing}`);
+    expect(await Bun.file(`${cwd}/step`).text()).toBe(missing + "\n");
+
+    const large = await fixture();
+    await large.run(fakeEngine({ review: report([finding({ input: "x".repeat(63_500) })]) }), triage);
+    summary = large.summaries[0]!.body;
+    const unavailable = "Triage refresh is unavailable on this PR: the review state is too large";
+    expect(summary.length).toBeLessThanOrEqual(65_536);
+    expect(readRefreshInputs(summary)).toBe(null);
+    expect(summary.split("\n").includes(unavailable)).toBe(true);
+    expect(parseState(summary)).toMatchObject({ refresh_unavailable: "state-too-large" });
+    expect((await invoke("refresh")).stdout).toContain(`::warning::${unavailable}`);
+    expect(await Bun.file(`${cwd}/step`).text()).toBe(`${missing}\n${unavailable}\n`);
+    expect(writes).toEqual(["PATCH /repos/octo/app/issues/comments/88"]);
     event.comment.author_association = "NONE";
     await invoke("check");
     expect(await Bun.file(`${cwd}/output`).text()).toBe("eligible=true\neligible=false\n");

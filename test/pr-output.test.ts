@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { advance, parseState, renderState, score, type FindingsState, type StateFinding } from "../src/findings.ts";
 import type { Outcome } from "../src/format.ts";
-import { inlineBody, prSummary, summaryMarker } from "../src/pr-output.ts";
+import { inlineBody, prSummary, readRefreshInputs, summaryMarker } from "../src/pr-output.ts";
 import type { Finding } from "../src/report.ts";
 import { finding } from "./support.ts";
 
@@ -208,6 +208,56 @@ test("a failed full review omits scoped history even when it reuses a previous s
   previous.incomplete_baseline = true;
   const failed = { ...complete([]), status: "failed" as const, state: null, reason: "Engine unavailable" };
   expect(parseState(prSummary(failed, { ...context, previous }))).toEqual(complete([]).state);
+});
+
+test("full mode without triage preserves the v0.0.12 summary bytes near the limit", () => {
+  const outcome = complete([finding()]);
+  outcome.state!.findings.push({ ...outcome.state!.findings[0]!, key: "111111111111", status: "fixed",
+    fixed_in: head, input: "x".repeat(63_000) });
+  const body = prSummary(outcome, { ...context, scoped: false, triageState: false });
+  expect(parseState(body)?.findings.length).toBe(2);
+  expect(new Bun.CryptoHasher("sha256").update(body).digest("hex")).toBe("d74bdeae0299987fb88ae3906d67442947ab6ad422906ed162566014a4481fa3");
+});
+
+test("scoped history yields to the marker before sacrificing refresh", () => {
+  const outcome = complete([finding()]);
+  const state = outcome.state!;
+  state.findings[0]!.bucket = "act";
+  state.compact_fixed = [{ key: "111111111111", status: "fixed", path: "x".repeat(63_700) }];
+  outcome.selection!.leftOut.push({ path: "y".repeat(1_000), reason: "binary" });
+  const body = prSummary(outcome, { ...context, scoped: true, triageState: true });
+  structural(body);
+  expect(!!readRefreshInputs(body)).toBe(true);
+  expect(parseState(body)?.compact_fixed).toBe(undefined);
+  expect(parseState(body)?.incomplete_baseline).toBe(true);
+});
+
+test("an oversized marker leaves the full open state budget and a visible reason", () => {
+  const outcome = complete([finding()]);
+  const state = outcome.state!;
+  state.findings[0]!.bucket = "act";
+  const header = summaryMarker + "\n" + renderState(state) + "\n";
+  state.findings[0]!.input += "x".repeat(65_536 - 1000 - header.length);
+  outcome.walkthrough = { summary: "w".repeat(512), changes: [] };
+  outcome.verify_model = "backup";
+  outcome.verify_fallback = { primary: "p".repeat(100), status: "503" };
+  const body = prSummary(outcome, {
+    ...context, triageState: true, notices: ["y".repeat(2_000)], placementRejected: true,
+    savedLayout: { mergeBase: base, setupPaths: ["AGENTS.md"], placementRejected: true, inlineKeys: [], recheck: false },
+  });
+  const visible = structural(body);
+  expect(readRefreshInputs(body)).toBe(null);
+  expect(visible).toContain("Triage refresh is unavailable on this PR: the review state is too large");
+  expect(visible).toContain(outcome.walkthrough.summary);
+  expect(visible).not.toContain("Failed");
+  expect(visible).toContain("GitHub rejected inline comments");
+  expect(visible).toContain("## trunkr review · Confidence 2/5\n\n> [!CAUTION]");
+  expect(parseState(body)).toEqual({ ...state, refresh_unavailable: "state-too-large" });
+  outcome.state = parseState(body)!;
+  outcome.state.findings[0]!.input = "small";
+  const next = prSummary(outcome, { ...context, triageState: true });
+  expect(!!readRefreshInputs(next)).toBe(true);
+  expect(next).not.toContain("refresh_unavailable");
 });
 
 test("full review keeps the entire open finding budget when dropping fixed history", () => {

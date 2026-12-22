@@ -1,4 +1,5 @@
 import { appendFile } from "node:fs/promises";
+import { appendStepSummary } from "./actions.ts";
 import { githubPrForge } from "./pr-forge.ts";
 import { eligibleComment, refreshTriage, type CommentEvent } from "./refresh-triage.ts";
 
@@ -18,7 +19,13 @@ async function run() {
   const signal = AbortSignal.timeout(90_000);
   const eligible = await eligibleComment(event, repo, appSlug, forge, signal);
   if (mode === "check") await appendFile(GITHUB_OUTPUT, `eligible=${eligible}\n`);
-  else if (mode === "refresh" && eligible) await refreshTriage(target, forge, signal);
+  else if (mode === "refresh" && eligible) {
+    const warning = await refreshTriage(target, forge, signal);
+    if (warning) {
+      process.stdout.write(`::warning::${warning}\n`);
+      if (process.env.GITHUB_STEP_SUMMARY) await appendStepSummary(process.env, warning);
+    }
+  }
 }
 
 await run().catch(() => {

@@ -2,7 +2,7 @@ import { parseState, withoutTriage } from "./findings.ts";
 import { retryGitHub } from "./forge.ts";
 import type { Outcome } from "./format.ts";
 import type { PrForge } from "./pr-forge.ts";
-import { prSummary, readRefreshInputs } from "./pr-output.ts";
+import { prSummary, readRefreshInputs, refreshTooLarge } from "./pr-output.ts";
 import { ownSummary } from "./pr-sink.ts";
 import { resolutionCommands, triageReview, trustedCommand } from "./pr-triage.ts";
 import type { PrTarget } from "./pull-request.ts";
@@ -44,7 +44,9 @@ export async function refreshTriage(target: Target, forge: PrForge, signal: Abor
   if (!summary) return;
   const stored = parseState(summary.body);
   const saved = readRefreshInputs(summary.body);
-  if (!stored || !saved || !stored.findings.every(item => item.bucket) || await liveHead(target, forge, signal) !== stored.head) return;
+  if (!saved) return stored?.refresh_unavailable === "state-too-large"
+    ? refreshTooLarge : "Triage refresh skipped because the trunkr summary has no usable refresh inputs.";
+  if (!stored || !stored.findings.every(item => item.bucket) || await liveHead(target, forge, signal) !== stored.head) return;
 
   // Reopen only command resolutions. Carry every finding, key and fixed verdict
   // forward unchanged, as a same-head review would, without running recheck.

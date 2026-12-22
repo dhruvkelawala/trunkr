@@ -125,12 +125,12 @@ export function interruptedReview(status: "failed" | "stopped", reason: string) 
   return `## trunkr review\n\n> [!CAUTION]\n> **${capitalize(status)}:** ${prose(reason)}`;
 }
 
-function headline(outcome: Outcome, coverage: Outcome["coverage"]) {
+function headline(outcome: Outcome, coverage: Outcome["coverage"], concise = false) {
   if (outcome.status !== "complete") return blocks(interruptedReview(outcome.status, outcome.reason ?? "unknown reason"), verifyNotice(outcome));
   const result = coverage ? score(outcome.findings, coverage) : outcome.score;
   const heading = `## trunkr review${result ? ` · Confidence ${result.score}/5` : ""}`;
   const worst = outcome.findings[0]; // advance orders fixes before notes, worst first.
-  const scope = blocks(result?.scope ?? "", verifyNotice(outcome));
+  const scope = concise ? "" : blocks(result?.scope ?? "", verifyNotice(outcome));
   if (!worst) {
     const limit = coverage?.status === "nothing-selected" ? " No reviewable files selected." : "";
     return `${heading}\n\n> [!TIP]\n> No open findings.${limit} ${scope}`.trimEnd();
@@ -283,27 +283,37 @@ export const reviewLayout = {
 
 export class SummaryTooLarge extends Error {}
 
-function summaryHeader(state: FindingsState | null, scoped = false) {
+export const refreshTooLarge = "Triage refresh is unavailable on this PR: the review state is too large";
+
+function summaryHeader(state: FindingsState | null, scoped: boolean, marker: string) {
   const mark = `${summaryMarker}\n`;
-  if (!state) return mark;
+  if (!state) return { header: mark, refreshNotice: "" };
   const render = (snapshot: FindingsState) => mark + renderState(snapshot) + "\n";
-  if (!scoped) state = withoutCompactHistory(state);
-  let header = render(state);
-  if (header.length > commentLimit - 1000) {
-    const findings = state.findings.filter(item => item.status !== "fixed");
-    if (scoped) {
-      const { compact_fixed = [], ...rest } = state;
-      const fixed = state.findings.filter(item => item.status === "fixed")
+  // This reason describes only the current rendering, even on a carried review.
+  const { refresh_unavailable, ...current } = scoped ? state : withoutCompactHistory(state);
+  let snapshot: FindingsState = current;
+  const budget = commentLimit - 1000;
+  const stateLimit = budget - marker.length;
+  let header = render(snapshot);
+  if (header.length > stateLimit) {
+    const { compact_fixed = [], ...rest } = snapshot;
+    const findings = snapshot.findings.filter(item => item.status !== "fixed");
+    snapshot = { ...rest, findings };
+    if (scoped && (compact_fixed.length || findings.length < rest.findings.length)) {
+      const fixed = rest.findings.filter(item => item.status === "fixed")
         .map(({ key, path }) => ({ key, path, status: "fixed" as const }));
-      header = render({ ...rest, findings, compact_fixed: [...compact_fixed, ...fixed] });
+      snapshot.compact_fixed = [...compact_fixed, ...fixed];
       // Even summary-only fixes must leave evidence when their keys no longer fit.
-      if (header.length > commentLimit - 1000) header = render({ ...rest, findings, incomplete_baseline: true });
-    } else {
-      header = render({ ...state, findings });
+      if (render(snapshot).length > stateLimit) snapshot = { ...rest, findings, incomplete_baseline: true };
     }
+    header = render(snapshot);
   }
-  if (header.length > commentLimit - 1000) throw new SummaryTooLarge("open findings exceed GitHub's summary comment limit");
-  return header;
+  if (header.length > budget) throw new SummaryTooLarge("open findings exceed GitHub's summary comment limit");
+  if (header.length > stateLimit) {
+    // Spend part of the visible reserve on the reason, never the open finding budget.
+    return { header: render({ ...snapshot, refresh_unavailable: "state-too-large" }), refreshNotice: refreshTooLarge };
+  }
+  return { header: header + marker, refreshNotice: "" };
 }
 
 // The state owns the findings. Save only the remaining display inputs, never the
@@ -363,7 +373,6 @@ export function prSummary(outcome: Outcome, context: SummaryContext): string {
   // Reserve space for the visible sentence even when state occupies all but 1,000 characters.
   // Treat an oversized sentence as invalid before it can crowd out any review sections.
   if (outcome.walkthrough && prose(outcome.walkthrough.summary).length > 512) outcome = { ...outcome, walkthrough: null };
-  let header = summaryHeader(outcome.state ?? previous, context.scoped);
   const coverage = context.savedLayout ? outcome.coverage : reviewCoverage(outcome, change);
   const carried = outcome.status === "complete" && outcome.state?.review === "carried" && outcome.state.carried_from;
   const interaction = outcome.status === "complete" && outcome.state?.review === "interaction" && outcome.state.scope;
@@ -381,10 +390,9 @@ export function prSummary(outcome: Outcome, context: SummaryContext): string {
     ...(interaction && { interactionCount: count }),
     recheck: outcome.recheck_ran ?? (outcome.usage.length > 0 && ranRecheck(previous, target.head)),
   };
-  if (context.triageState && outcome.status === "complete" && outcome.state) {
-    const marker = refreshMarker(outcome, coverage, layout, context.notices ?? []);
-    if (header.length + marker.length <= commentLimit - 1000) header += marker;
-  }
+  const marker = context.triageState && outcome.status === "complete" && outcome.state
+    ? refreshMarker(outcome, coverage, layout, context.notices ?? []) : "";
+  const { header, refreshNotice } = summaryHeader(outcome.state ?? previous, !!context.scoped, marker);
   const paths = layout.setupPaths;
   const setup = paths.length ? `> [!IMPORTANT]\n> **Review setup changed**\n>\n${paths.map((path) => `> - ${pathCode(path)}`).join("\n")}` : "";
   const rejected = layout.placementRejected ? "**Warning:** GitHub rejected the inline locations. The verified findings are listed below." : "";
@@ -396,7 +404,7 @@ export function prSummary(outcome: Outcome, context: SummaryContext): string {
   const resolutions = resolved.length ? fold(`<b>Resolved findings</b> (${resolved.length})`,
     resolved.map(item => `- ${prose(item.title)} · ${where(item, repo, target.head)} · ${resolution(item)}`).join("\n")) : "";
   const sections = {
-    title, setup, rejected, notices: context.notices?.join("\n\n") ?? "", delta, ...walkthroughSections(outcome, repo, target.head, layout), tables, outsideDetails, details, fixed, resolutions, prompt: promptForAgent(outcome.findings, target.head, true),
+    title, refreshNotice, setup, rejected, notices: context.notices?.join("\n\n") ?? "", delta, ...walkthroughSections(outcome, repo, target.head, layout), tables, outsideDetails, details, fixed, resolutions, prompt: promptForAgent(outcome.findings, target.head, true),
     files: files(outcome, coverage), review: carried ? "" : reviewDetails(outcome, coverage, context), notice: "", footer,
   };
   const render = () => header + blocks(...Object.values(sections)) + "\n";
@@ -410,7 +418,15 @@ export function prSummary(outcome: Outcome, context: SummaryContext): string {
     }
   }
   if (setup) sections.setup = "> [!IMPORTANT]\n> **Review setup changed**";
-  if (render().length > commentLimit) sections.title = interruptedReview(outcome.status === "stopped" ? "stopped" : "failed", "The reason exceeds GitHub's limit.");
+  if (render().length > commentLimit) {
+    if (marker) {
+      // Keep the score, alert and walkthrough sentence even at the open-state limit.
+      if (rejected) sections.rejected = "**Warning:** GitHub rejected inline comments.";
+      sections.title = headline(outcome, coverage, true);
+    } else {
+      sections.title = interruptedReview(outcome.status === "stopped" ? "stopped" : "failed", "The reason exceeds GitHub's limit.");
+    }
+  }
   return render();
 }
 

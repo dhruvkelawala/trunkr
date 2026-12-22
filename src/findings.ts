@@ -57,6 +57,7 @@ export type FindingsState = {
   rebase_fallback?: RebaseFallback;
   compact_fixed?: CompactFixed[];
   incomplete_baseline?: true;
+  refresh_unavailable?: "state-too-large";
 };
 
 /** Full mode recovers omitted findings from inline threads, as it did before compaction. */
@@ -317,7 +318,7 @@ export function parseState(text: string): FindingsState | null {
   if (!Array.isArray(findings) || !findings.every(isStateFinding)) return null;
   const keys = new Set(findings.map(({ key }) => key));
   if (keys.size !== findings.length) return null;
-  const { compact_fixed, incomplete_baseline } = value as Partial<FindingsState>;
+  const { compact_fixed, incomplete_baseline, refresh_unavailable } = value as Partial<FindingsState>;
   if (compact_fixed !== undefined) {
     if (!Array.isArray(compact_fixed)) return null;
     for (const item of compact_fixed) {
@@ -341,6 +342,7 @@ export function parseState(text: string): FindingsState | null {
       scope.files.every(path => typeof path === "string") && { review, carried_from, scope }),
     ...(compact_fixed && { compact_fixed }),
     ...(incomplete_baseline && { incomplete_baseline: true }),
+    ...(refresh_unavailable === "state-too-large" && { refresh_unavailable }),
     ...(rebase_fallback && rebaseFallbacks.includes(rebase_fallback) && { rebase_fallback }),
     ...(Array.isArray(rebase_triggers) && rebase_triggers.every(t => ["overlap", "docs", "trunkr"].includes(t)) && { rebase_triggers }),
   };
