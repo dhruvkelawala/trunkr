@@ -1,6 +1,8 @@
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { neonJudge } from "../src/gonogo-neon-judge.ts";
-import { dummyKey, makeRepo } from "./support.ts";
+import { dummyKey, makeRepo, subprocessTimeout } from "./support.ts";
+
+setDefaultTimeout(subprocessTimeout);
 
 test("Neon receives high effort and signed tool history, with text only from allowed checkout files", async () => {
   const repo = await makeRepo({ "example.ts": "export const value = 7492;\n", ".env": "TOKEN=hidden\n" });

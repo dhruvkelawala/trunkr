@@ -1,9 +1,11 @@
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { calibrationPrompt, calibrationSchema, calibrationSession } from "../src/gonogo-calibration.ts";
 import { runFindings } from "../src/gonogo-runs.ts";
 import { sha256 } from "../src/selector-gate.ts";
 import { dummyKey, finding, run, subprocessTimeout, tempDir } from "./support.ts";
+
+setDefaultTimeout(subprocessTimeout);
 
 const models = {
   opus: { model: "claude-opus-5-5", effort: "high", route: "Claude CLI over Anthropic Messages" },
@@ -126,7 +128,7 @@ test("advance checks the live replay, exact answers, successful rescore and base
   expect((await advance()).code).toBe(0);
   const path = `${current}/runs/shared/run1/out/report.json`;
   const original = await readFile(path);
-  const replay = JSON.parse(await Bun.file(path).text());
+  const replay = JSON.parse(original.toString());
   replay.findings[0].title = "Changed";
   await writeFile(path, JSON.stringify(replay));
   const before = await advance();
@@ -158,7 +160,7 @@ test("advance checks the live replay, exact answers, successful rescore and base
   replay.findings[0].tier = "note";
   await writeFile(path, JSON.stringify(replay));
   expect((await advance()).code).toBe(1);
-}, subprocessTimeout);
+});
 
 test("a stale or unsuccessfully rescored confirmation baseline cannot authorize comparison", async () => {
   const home = await tempDir();
@@ -207,4 +209,4 @@ test("advance compares only shared eligible snapshots using two current screenin
   expect((await advance()).stderr).toContain("no shared eligible");
   await score(current, { different: 1, old: 2, recent: null });
   expect((await advance()).stderr).toContain("different frozen snapshot ranges");
-}, subprocessTimeout);
+});

@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { mkdir, readFile, readdir, writeFile } from "node:fs/promises";
 import { labelPrompt, labelSchema } from "../src/gonogo-bakeoff.ts";
 import { caughtSession } from "../src/gonogo-calibration-gate.ts";
@@ -7,6 +7,8 @@ import type { GateSnapshot } from "../src/gonogo-corpus.ts";
 import { runFindings } from "../src/gonogo-runs.ts";
 import { sha256 } from "../src/selector-gate.ts";
 import { dummyKey, finding, makeRepo, run, subprocessTimeout, tempDir } from "./support.ts";
+
+setDefaultTimeout(subprocessTimeout);
 
 test("score requires every frozen replay and includes failed runs in a private baseline report", async () => {
   const home = await tempDir();
@@ -256,7 +258,7 @@ ANSWER
     expect(await confirm()).toMatchObject({ exit: 1, stdout: "" });
   }
   expect((await invoke(["score", dir, "--runs", "1"])).exit).toBe(0);
-}, subprocessTimeout);
+});
 
 test("neither protocol accepts a score when Neon excludes the entire sample", async () => {
   const home = await tempDir();
@@ -322,7 +324,7 @@ test("neither protocol accepts a score when Neon excludes the entire sample", as
   }
 });
 
-// Keep independent scenarios out of one five-second test. Each score starts a fresh CLI.
+// Keep the scenarios independent. Each score starts a fresh CLI.
 async function decidingTrial(protocol: "screen" | "confirm", excludeDropped = false) {
   const home = await tempDir();
   const head = "a".repeat(40);
@@ -490,10 +492,10 @@ for (const scenario of [
   const bin = `${home}/bin`;
   await mkdir(bin, { recursive: true });
   await mkdir(dir, { recursive: true });
-  const repo = await makeRepo({ "app.ts": "export const value = 1;\n" });
-  const head = (await repo.git("rev-parse", "HEAD")).trim();
+  const repo = scenario.checkoutUnavailable ? null : await makeRepo({ "app.ts": "export const value = 1;\n" });
+  const head = repo ? (await repo.git("rev-parse", "HEAD")).trim() : "a".repeat(40);
   const base = head;
-  const source = scenario.checkoutUnavailable ? `${home}/unavailable.git` : repo.dir;
+  const source = repo?.dir ?? `${home}/unavailable.git`;
   // Unavailable Neon evidence prevents any model request, while the stand-in Claude can answer.
   await writeFile(`${bin}/git`, `#!/bin/sh
 if [ "$3" = ls-files ] && [ "$4" = --stage ]; then exit 1; fi
