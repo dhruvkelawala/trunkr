@@ -322,7 +322,8 @@ test("neither protocol accepts a score when Neon excludes the entire sample", as
   }
 });
 
-test("a deciding trial reapportions both baseline guardrails and precision after a new Fable failure", async () => {
+// Keep independent scenarios out of one five-second test. Each score starts a fresh CLI.
+async function decidingTrial(protocol: "screen" | "confirm", excludeDropped = false) {
   const home = await tempDir();
   const head = "a".repeat(40);
   const base = "b".repeat(40);
@@ -340,7 +341,7 @@ test("a deciding trial reapportions both baseline guardrails and precision after
     fable: { model: "claude-fable-5-2", effort: "medium", route: "Claude CLI over Anthropic Messages" },
   };
   type Stage = "calibration" | "caught";
-  async function prepare(dir: string, trial: boolean, excludeDropped = false) {
+  async function prepare(dir: string, trial: boolean) {
     const runs = trial ? [1] as const : [1, 2] as const;
     await mkdir(`${dir}/judging/caught`, { recursive: true });
     await writeFile(`${dir}/judging/seed`, seed);
@@ -386,29 +387,35 @@ test("a deciding trial reapportions both baseline guardrails and precision after
       for (const judge of ["opus", "neon"] as const) await save("caught", judge);
     }
   }
-  async function score(dir: string, options: string[]) {
-    const child = Bun.spawn([process.execPath, `${import.meta.dir}/../src/gonogo-calibration-cli.ts`, "score", dir, ...options], {
-      cwd: home, env: { HOME: home, PATH: process.env.PATH! }, stdin: "ignore", stdout: "pipe", stderr: "pipe",
-    });
-    const [exit, stderr] = await Promise.all([child.exited, new Response(child.stderr).text(), new Response(child.stdout).text()]);
-    expect({ exit, stderr }).toEqual({ exit: 0, stderr: "" });
-    return Bun.file(`${dir}/report-${options.includes("confirm") ? "confirm" : "screen"}.json`).json();
-  }
   const baseline = `${home}/baseline`;
-  await prepare(baseline, false);
-  expect(await score(baseline, [])).toMatchObject({
-    replays: { runs: 6, failed: 0, nothingToReview: 2 },
-    caught: { perRun: [2, 2], realCodex: 2 },
-  });
   const trial = `${home}/trial`;
+  await prepare(baseline, false);
   await prepare(trial, true);
-  expect(await score(trial, ["--cohort", "deciding", "--runs", "1", "--baseline", `${baseline}/report-screen.json`])).toMatchObject({
-    snapshots: { included: 2, excluded: 0 },
-    guardrail: { passed: true, severe: { protected: 2 }, caught: { current: { perRun: [2] }, baseline: { perRun: [2, 2] } } },
-  });
-  await score(baseline, ["--protocol", "confirm"]);
-  const flags = ["--protocol", "confirm", "--cohort", "deciding", "--runs", "1", "--baseline", `${baseline}/report-confirm.json`];
-  expect(await score(trial, flags)).toMatchObject({
+  const report = (dir: string) => `${dir}/report-${protocol}.json`;
+  const invoke = (dir: string, ...options: string[]) => run([
+    process.execPath, `${import.meta.dir}/../src/gonogo-calibration-cli.ts`, "score", dir,
+    ...(protocol === "confirm" ? ["--protocol", "confirm"] : []), ...options,
+  ], { cwd: home, env: { HOME: home, PATH: process.env.PATH! }, allowFailure: true });
+  const flags = ["--cohort", "deciding", "--runs", "1", "--baseline", report(baseline)];
+  async function score(dir: string, ...options: string[]) {
+    const { code, stderr } = await invoke(dir, ...options);
+    expect({ code, stderr }).toEqual({ code: 0, stderr: "" });
+    return Bun.file(report(dir)).json();
+  }
+  const change = async (name: string, update: object) => {
+    const { sessionSha256 } = await Bun.file(`${trial}/judging/${name}.json`).json() as { sessionSha256: string };
+    await writeFile(`${trial}/judging/${name}.json`, JSON.stringify({ sessionSha256, ...update }));
+  };
+  return {
+    baseline, trial, change, baselineReport: await score(baseline),
+    scoreTrial: () => score(trial, ...flags),
+    compare: () => invoke(trial, ...flags),
+  };
+}
+
+test("a deciding trial reapportions both baseline guardrails and precision after a new Fable failure", async () => {
+  const { baseline, trial, scoreTrial, compare, change } = await decidingTrial("confirm");
+  expect(await scoreTrial()).toMatchObject({
     snapshots: { included: 1, excluded: 1 },
     excludedSnapshots: { fable: [{ snapshot: "dropped", stage: "calibration", reason: "invalid-answer" }] },
     opusSideCheck: { snapshots: 2, score: { fixTier: { findings: 2 } } },
@@ -419,13 +426,6 @@ test("a deciding trial reapportions both baseline guardrails and precision after
     },
   });
 
-  const change = async (name: string, update: object) => {
-    const { sessionSha256 } = await Bun.file(`${trial}/judging/${name}.json`).json() as { sessionSha256: string };
-    await writeFile(`${trial}/judging/${name}.json`, JSON.stringify({ sessionSha256, ...update }));
-  };
-  const compare = () => run([process.execPath, `${import.meta.dir}/../src/gonogo-calibration-cli.ts`, "score", trial, ...flags], {
-    cwd: home, env: { HOME: home, PATH: process.env.PATH! }, allowFailure: true,
-  });
   const kept = `${trial}/judging/fable-kept.json`;
   const answer = await readFile(kept);
   await change("fable-kept", { failureReason: "invalid-answer" });
@@ -440,23 +440,34 @@ test("a deciding trial reapportions both baseline guardrails and precision after
   const mismatch = await compare();
   expect(mismatch.code).toBe(1);
   expect(mismatch.stderr).toContain("requested Fable model was not served");
-  const excluded = `${home}/excluded`;
-  await prepare(excluded, false, true);
-  await score(excluded, ["--protocol", "confirm"]);
-  await prepare(trial, true, true);
-  expect(await score(trial, [...flags.slice(0, -1), `${excluded}/report-confirm.json`])).toMatchObject({
-    excludedByBaseline: ["dropped"], judging: { fable: { required: 1 } },
-  });
-  await prepare(trial, true);
-  await change("fable-dropped", { failureReason: "model-mismatch" });
   await change("caught/neon-dropped", { failureReason: "invalid-answer" });
-  expect(await score(trial, flags)).toMatchObject({
+  expect(await scoreTrial()).toMatchObject({
     judging: { fable: { required: 1 } },
     excludedSnapshots: { fable: [], neon: [{ snapshot: "dropped", stage: "caught", reason: "invalid-answer" }] },
+  });
+});
+
+test("a deciding trial skips Fable for snapshots excluded by the baseline", async () => {
+  const { scoreTrial } = await decidingTrial("confirm", true);
+  expect(await scoreTrial()).toMatchObject({
+    excludedByBaseline: ["dropped"], judging: { fable: { required: 1 } },
+  });
+});
+
+test("a deciding trial fails both screening guardrails when only Neon disagrees with the matches", async () => {
+  const { baselineReport, scoreTrial, change } = await decidingTrial("screen");
+  expect(baselineReport).toMatchObject({
+    replays: { runs: 6, failed: 0, nothingToReview: 2 },
+    caught: { perRun: [2, 2], realCodex: 2 },
+  });
+  expect(await scoreTrial()).toMatchObject({
+    snapshots: { included: 2, excluded: 0 },
+    guardrail: { passed: true, severe: { protected: 2 }, caught: { current: { perRun: [2] }, baseline: { perRun: [2, 2] } } },
   });
 
   // Only Neon disagrees with the matches. Opus's perfect precision cannot
   // mask losing both the reproducible severe fixes and two Codex catches.
+  await change("fable-dropped", { failureReason: "model-mismatch" });
   for (const id of ["kept", "dropped"]) {
     const split = (ids: string[], extras: object) => ({
       answer: { defects: ids.map((id) => ({ findings: [id], reason: "", label: "real", ...extras })) },
@@ -464,7 +475,7 @@ test("a deciding trial reapportions both baseline guardrails and precision after
     await change(`caught/neon-${id}`, split(["F1", "F2"], { same_as_elsewhere: [] }));
     await change(`neon-${id}`, split(["F1", "F2", "F3"], { worth_fixing: "no" }));
   }
-  expect(await score(trial, ["--cohort", "deciding", "--runs", "1", "--baseline", `${baseline}/report-screen.json`])).toMatchObject({
+  expect(await scoreTrial()).toMatchObject({
     score: { both: { fixTier: { precision: 1 } } },
     guardrail: { passed: false, severe: { passed: false, missing: 2 }, caught: { passed: false, current: { mean: 0 }, baseline: { mean: 2 } } },
   });
