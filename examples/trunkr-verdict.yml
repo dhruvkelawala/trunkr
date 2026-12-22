@@ -11,7 +11,7 @@ permissions:
 
 jobs:
   verdict:
-    uses: dhruvkelawala/trunkr/.github/workflows/verify-post.yml@v0.0.13 # zizmor: ignore[unpinned-uses] Immutable trunkr release.
+    uses: dhruvkelawala/trunkr/.github/workflows/verify-post.yml@v0.0.14 # zizmor: ignore[unpinned-uses] Immutable trunkr release.
     with:
       app-client-id: ${{ vars.TRUNKR_APP_CLIENT_ID }}
       app-slug: ${{ vars.TRUNKR_APP_SLUG }}
