@@ -163,6 +163,7 @@ describe("trunkr's Pi extension", () => {
         readyFile: `${dir}/ready`,
         nonce: "n",
         reminders: 2,
+        refusedSubmissions: 3,
         cwd,
         sandbox: { bwrap: bwrapPath, denied, env: { PATH: "/usr/bin:/bin" } },
         outputBytes: 50 * 1024,
@@ -177,10 +178,12 @@ describe("trunkr's Pi extension", () => {
     process.env.TRUNKR_PI_CONFIG = `${dir}/config.json`;
     const tools = new Map<string, { execute(id: string, params: unknown): Promise<{ content: { text: string }[] }> }>();
     let toolCall: (event: { toolName: string; input: unknown }) => { block: true; reason: string } | undefined = () => undefined;
+    let toolEnd = (_event: { toolName: string; isError: boolean }, _ctx: { abort(): void }) => {};
     trunkrExtension({
       registerTool: (tool: any) => tools.set(tool.name, tool),
       on: (event: string, handler: any) => {
         if (event === "tool_call") toolCall = handler;
+        if (event === "tool_execution_end") toolEnd = handler;
       },
       setActiveTools: () => {},
       getActiveTools: () => [],
@@ -188,8 +191,22 @@ describe("trunkr's Pi extension", () => {
     } as any);
     if (before === undefined) delete process.env.TRUNKR_PI_CONFIG;
     else process.env.TRUNKR_PI_CONFIG = before;
-    return { tools, toolCall: (toolName: string, input: unknown) => toolCall({ toolName, input }) };
+    return { tools, toolEnd, toolCall: (toolName: string, input: unknown) => toolCall({ toolName, input }) };
   }
+
+  test("aborts in Pi on the third refused submission even before the supervisor reads any events", async () => {
+    const { toolEnd } = await loaded(await tempDir(), []);
+    const ctx = new AbortController();
+    const refused = { toolName: "submit_output", isError: true };
+
+    toolEnd(refused, ctx);
+    toolEnd({ toolName: "read", isError: true }, ctx);
+    toolEnd(refused, ctx);
+    expect(ctx.signal.aborted).toBe(false);
+
+    toolEnd(refused, ctx);
+    expect(ctx.signal.aborted).toBe(true);
+  });
 
   test("checks a path when the call is accepted, and again on the real path when the tool reads it", async () => {
     const root = await realpath(await tempDir());

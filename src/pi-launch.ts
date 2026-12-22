@@ -168,6 +168,7 @@ export async function runPi(
       readyFile: `${agent}/ready`,
       nonce,
       reminders: 2,
+      refusedSubmissions,
       cwd: await realpath(workDir),
       sandbox: await piSandbox(options, input.change, dir),
       outputBytes: 50 * 1024,

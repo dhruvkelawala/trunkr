@@ -24,6 +24,8 @@ export type ExtensionConfig = {
   nonce: string;
   /** How many times a model that stops without a valid submission is told to submit. */
   reminders: number;
+  /** How many refused submissions end the session. */
+  refusedSubmissions: number;
   /** The folder the session's tools work in: the checkout, or an empty folder. */
   cwd: string;
   sandbox: Sandbox;
@@ -115,6 +117,7 @@ type PiApi = {
     execute(id: string, params: any, signal?: AbortSignal): Promise<ToolResult>;
   }): void;
   on(event: "tool_call", handler: (event: { toolName: string; input: unknown }) => { block: true; reason: string } | undefined): void;
+  on(event: "tool_execution_end", handler: (event: { toolName: string; isError: boolean }, ctx: { abort(): void }) => void): void;
   on(event: "agent_before_settle", handler: (event: { outcome: string; entries: unknown[] }) => { entries: unknown[]; continue: true } | undefined): void;
   on(event: "session_start", handler: () => void): void;
   setActiveTools(names: string[]): void;
@@ -127,6 +130,7 @@ export default function trunkrExtension(pi: PiApi): void {
   const allowed = new Set<string>(reviewTools);
   let submitted = false;
   let reminded = 0;
+  let refused = 0;
 
   pi.registerTool({
     name: "submit_output",
@@ -300,6 +304,12 @@ export default function trunkrExtension(pi: PiApi): void {
       if (refusal) return { block: true, reason: `refused: ${refusal}` };
     }
     return undefined;
+  });
+
+  // Pi can start another request before the supervisor reads the refusal over RPC.
+  // This hook also sees invalid arguments that Pi rejects before execute runs.
+  pi.on("tool_execution_end", (event, ctx) => {
+    if (event.toolName === "submit_output" && event.isError && ++refused === config.refusedSubmissions) ctx.abort();
   });
 
   pi.on("agent_before_settle", (event) => {
