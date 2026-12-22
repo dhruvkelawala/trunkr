@@ -31,6 +31,14 @@ export function withoutTriage(finding: StateFinding): StateFinding {
 }
 
 export type RebaseTrigger = "overlap" | "docs" | "trunkr";
+const rebaseFallbacks = [
+  "no-app", "no-baseline", "incomplete-baseline", "same-head", "patch-unavailable", "config-unavailable",
+  "patch-changed", "fetch-failed", "comparison-failed", "import-scan-failed", "trunkr-changed",
+  "finding-file-changed", "blob-mismatch", "delta-too-large", "interaction-failed",
+] as const;
+export type RebaseFallback = typeof rebaseFallbacks[number];
+
+type CompactFixed = { key: string; status: "fixed"; path: string };
 
 /** What one run hands the next: the commits it reviewed and every finding it knows of. */
 export type FindingsState = {
@@ -46,7 +54,9 @@ export type FindingsState = {
   scope?: { triggers: RebaseTrigger[]; files: string[] };
   carried_from?: string;
   rebase_triggers?: RebaseTrigger[];
-  rebase_fallback?: "finding-file-changed";
+  rebase_fallback?: RebaseFallback;
+  compact_fixed?: CompactFixed[];
+  incomplete_baseline?: true;
 };
 
 /** A comment, issue or record that may carry state, with who wrote it and who last edited it (null: never edited). */
@@ -81,7 +91,10 @@ function distance(a: Finding, b: Finding): number {
  * Pairs new findings with earlier ones: equal keys first, then, on the same path and category,
  * the nearest lines within `maxDistance`. A matched finding keeps the earlier key.
  */
-export function matchFindings(current: Finding[], earlier: KeyedFinding[], maxDistance = 15, exactOnly?: ReadonlySet<string>) {
+export function matchFindings(
+  current: Finding[], earlier: KeyedFinding[], maxDistance = 15,
+  exactOnly?: ReadonlySet<string>, compactKeys?: ReadonlySet<string>,
+) {
   const usedEarlier = new Set<number>();
   const pairs = new Map<number, number>();
   current.forEach((finding, index) => {
@@ -93,7 +106,9 @@ export function matchFindings(current: Finding[], earlier: KeyedFinding[], maxDi
   });
   const near: { index: number; at: number; gap: number }[] = [];
   current.forEach((finding, index) => {
-    if (pairs.has(index)) return;
+    // A fixed key with no remaining text already has an identity. Don't
+    // replace it with a nearby finding's key when it returns on a full review.
+    if (pairs.has(index) || compactKeys?.has(findingKey(finding))) return;
     earlier.forEach((candidate, at) => {
       if (usedEarlier.has(at) || exactOnly?.has(candidate.key) || candidate.path !== finding.path || candidate.category !== finding.category) return;
       const gap = distance(finding, candidate);
@@ -168,13 +183,17 @@ export function advance(
   const exactOnly = triageState ? new Set(prior.filter(item => item.status === "fixed" || fixedKeys.has(item.key)).map(item => item.key)) : undefined;
   // An interaction can be next to a different, already triaged defect. Never overwrite
   // an earlier finding by proximity or reopen it just because the model repeated it.
-  const known = new Set(prior.map(item => item.key));
+  const compact = earlier?.compact_fixed ?? [];
+  const known = new Set([...prior, ...compact].map(item => item.key));
   const { matched, fresh: hashed, unmatched } = interaction
     ? matchFindings(found.filter(item => !known.has(findingKey(item))), prior, 15, known)
-    : matchFindings(found, prior, 15, exactOnly);
-  // The same defect reported in two places hashes to one key; later ones get a derived key, so
-  // every key in the state stays unique and the next run matches each by key or by lines.
-  const used = new Set([...matched.map(({ finding }) => finding.key), ...unmatched.map(({ key }) => key)]);
+    : matchFindings(found, prior, 15, exactOnly, compact.length ? new Set(compact.map(item => item.key)) : undefined);
+  // A full review may reopen a compact key by exact match. Reserve all other
+  // compact keys so a duplicate finding cannot take one as its derived key.
+  const returning = new Set(hashed.map(item => item.key));
+  const retained = compact.filter(item => !returning.has(item.key));
+  const used = new Set([...prior, ...retained].map(item => item.key));
+  // Two reports of the same defect hash to one key. Derive a unique key for each duplicate.
   const fresh = hashed.map((finding) => {
     let key = finding.key;
     for (let n = 2; used.has(key); n += 1) key = createHash("sha256").update(`${finding.key}\0${n}`).digest("hex").slice(0, 12);
@@ -204,6 +223,7 @@ export function advance(
     version: 1,
     ...at,
     findings: [...next, ...fixed, ...closed],
+    ...(retained.length && { compact_fixed: retained }),
   };
   return { open: reported, fixed, since, state };
 }
@@ -289,7 +309,17 @@ export function parseState(text: string): FindingsState | null {
   const { version, head, base, findings, verify_model } = value as Partial<Record<keyof FindingsState, unknown>>;
   if (version !== 1 || !isSha(head) || !isSha(base)) return null;
   if (!Array.isArray(findings) || !findings.every(isStateFinding)) return null;
-  if (new Set(findings.map(({ key }) => key)).size !== findings.length) return null;
+  const keys = new Set(findings.map(({ key }) => key));
+  if (keys.size !== findings.length) return null;
+  const { compact_fixed, incomplete_baseline } = value as Partial<FindingsState>;
+  if (compact_fixed !== undefined) {
+    if (!Array.isArray(compact_fixed)) return null;
+    for (const item of compact_fixed) {
+      if (item?.status !== "fixed" || typeof item.path !== "string" || !item.path ||
+          typeof item.key !== "string" || !/^[0-9a-f]{12}$/.test(item.key) || keys.has(item.key)) return null;
+      keys.add(item.key);
+    }
+  }
   if (verify_model !== undefined && typeof verify_model !== "string") return null;
   const { patch_id, trunkr_version, config_digest, review, carried_from, scope, rebase_triggers, rebase_fallback } = value as Partial<FindingsState>;
   const digest = (field: unknown) => typeof field === "string" && /^[0-9a-f]{64}$/.test(field);
@@ -303,7 +333,9 @@ export function parseState(text: string): FindingsState | null {
     ...(review === "interaction" && carried_from && Array.isArray(scope?.triggers) && scope.triggers.length > 0 &&
       scope.triggers.every(t => t === "overlap" || t === "docs") && Array.isArray(scope.files) &&
       scope.files.every(path => typeof path === "string") && { review, carried_from, scope }),
-    ...(rebase_fallback === "finding-file-changed" && { rebase_fallback }),
+    ...(compact_fixed && { compact_fixed }),
+    ...(incomplete_baseline && { incomplete_baseline: true }),
+    ...(rebase_fallback && rebaseFallbacks.includes(rebase_fallback) && { rebase_fallback }),
     ...(Array.isArray(rebase_triggers) && rebase_triggers.every(t => ["overlap", "docs", "trunkr"].includes(t)) && { rebase_triggers }),
   };
 }

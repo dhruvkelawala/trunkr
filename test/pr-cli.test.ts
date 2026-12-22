@@ -156,6 +156,7 @@ test("the CLI writes the dry-run output to GITHUB_STEP_SUMMARY and sends only Gi
       const state = parseState(await Bun.file(summaryFile).text())!;
       expect(state.head).toBe(event.pull_request.head.sha);
       expect(state.review).toBe(undefined);
+      expect(state.rebase_fallback).toBe("no-app");
     }
     comments[0]!.author = bot;
     await Bun.write(summaryFile, "");

@@ -121,8 +121,9 @@ export function prSink({
 
   return {
     prReview: {
-      scoped: rebaseReview === "scoped" && forge.appIdentity === true, version: trunkrVersion, settings: reviewSettings,
-      get baseline() { return previous?.baseline ?? null; },
+      mode: rebaseReview === "scoped" && forge.appIdentity !== true ? "no-app" : rebaseReview,
+      version: trunkrVersion, settings: reviewSettings,
+      get baseline() { return previous?.baseline ?? (previous?.stored ? "incomplete-baseline" : "no-baseline"); },
       ...(forge.gitRemote && { remote: forge.gitRemote }),
     },
     walkthrough: true,
@@ -211,18 +212,25 @@ async function readHistory(forge: PrForge, target: PrTarget, signal: AbortSignal
   const threads = ownThreads(allThreads, self);
   const stored = summary && parseState(summary.body);
   const findings = new Map(stored ? stored.findings.map((finding) => [finding.key, finding] as const) : []);
+  // A compact entry is authoritative even if a stale inline copy still says open.
+  const compact = new Set(stored?.compact_fixed?.map(item => item.key));
   let stamp: FindingsState | null = stored || null;
   for (const [key, { root }] of threads) {
     const inline = root && parseState(root.body);
     const finding: StateFinding | undefined = inline?.findings[0];
-    if (inline?.findings.length !== 1 || finding?.key !== key || findings.has(key)) continue;
+    if (inline?.findings.length !== 1 || finding?.key !== key || findings.has(key) || compact.has(key)) continue;
     findings.set(key, finding);
     if (!stamp || (stamp.head === target.head && inline.head !== target.head)) stamp = inline;
   }
-  const snapshot = stamp ? { ...stamp, findings: [...findings.values()] } : null;
+  // An older inline can supply the recheck head, but only the summary has fixed history.
+  const snapshot = stamp ? {
+    ...stamp, findings: [...findings.values()],
+    ...(stored?.compact_fixed && { compact_fixed: stored.compact_fixed }),
+    ...(stored?.incomplete_baseline && { incomplete_baseline: true as const }),
+  } : null;
   const state = snapshot && { ...snapshot, findings: snapshot.findings.map(withoutTriage) };
   // Recovery from inline comments is useful for recheck, but only a complete trusted
   // summary can attest to the patch and statuses being carried.
-  const baseline = stored && stored.findings.length === findings.size ? stored : null;
+  const baseline = stored && !stored.incomplete_baseline && stored.findings.length === findings.size ? stored : null;
   return { self, threads, state, stored: snapshot, baseline };
 }

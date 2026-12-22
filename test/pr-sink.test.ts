@@ -93,11 +93,17 @@ async function fixture(padding = "") {
     after(hook: typeof afterWrite) { afterWrite = hook; },
     readCommands(hook: typeof beforeCommands) { beforeCommands = hook; },
     readThreads(hook: () => void) { beforeThreads = hook; },
-    run(engine: Engine = fakeEngine({ review: report([finding()]) }), options: { rebaseReview?: "full" | "scoped"; trunkrVersion?: string; dryRun?: boolean; resolveThreads?: boolean; triageState?: boolean } = {}, checkout = repo.dir) {
+    async run(engine: Engine = fakeEngine({ review: report([finding()]) }), options: { rebaseReview?: "full" | "scoped"; trunkrVersion?: string; reviewSettings?: object; dryRun?: boolean; resolveThreads?: boolean; triageState?: boolean } = {}, checkout = repo.dir) {
       const target = { repo: repoName, number: 7, head: pull.headRefOid };
       const source = pullRequest({ target, checkout, forge });
       const sink = prSink({ target, source, forge, secrets: [key], appendSummary: async (body) => { previews.push(body); }, ...options });
-      return Pipeline.run(source, config({ secrets: [key] }), engine, sink, fakeClock());
+      const result = await Pipeline.run(source, config({ secrets: [key] }), engine, sink, fakeClock());
+      if (result.status === "complete" && options.rebaseReview === "scoped") {
+        const state = parseState(previews.at(-1)!)!;
+        expect(state.head).toBe(pull.headRefOid);
+        expect(!!state.rebase_fallback).toBe(!state.review);
+      }
+      return result;
     },
   };
 }
@@ -904,6 +910,173 @@ describe("opt-in rebase review", () => {
     f.pull.headRefOid = (await f.repo.git("rev-parse", "HEAD")).trim();
   }
 
+  test("an unreadable configuration digest never reuses a previous review", async () => {
+    const f = await fixture();
+    await f.run(undefined, scoped);
+    await rebase(f, { "other.ts": "" });
+    await f.run(undefined, { ...scoped, reviewSettings: { unserializable: 1n } });
+    expect(parseState(f.summaries[0]!.body)?.rebase_fallback).toBe("config-unavailable");
+  }, subprocessTimeout);
+
+  test("a non-UTF-8 path in the main delta records a comparison failure", async () => {
+    const f = await fixture();
+    await f.run(undefined, scoped);
+    await f.repo.git("checkout", "-q", "main");
+    const blob = (await f.repo.git("rev-parse", "HEAD:src/app.ts")).trim();
+    await run(["git", "update-index", "--index-info"], {
+      cwd: f.repo.dir, input: "100644 blob " + blob + "\t\"bad\\377.ts\"\n",
+    });
+    await f.repo.git("commit", "-qm", "add non-UTF-8 path on main");
+    await f.repo.git("checkout-index", "-a");
+    f.pull.baseRefOid = (await f.repo.git("rev-parse", "HEAD")).trim();
+    await f.repo.git("rebase", "-q", "main", "work");
+    f.pull.headRefOid = (await f.repo.git("rev-parse", "HEAD")).trim();
+    await f.run(undefined, scoped);
+    expect(parseState(f.summaries[0]!.body)?.rebase_fallback).toBe("comparison-failed");
+  }, subprocessTimeout);
+
+  test("a shebang on either side preserves carry and imports on the following lines", async () => {
+    const f = await fixture();
+    const shebang = "#!/usr/bin/env node\r\n";
+    await f.repo.write("cli.ts", shebang + "export const cli = true;");
+    await f.repo.git("add", "cli.ts");
+    f.pull.headRefOid = await f.commit(2);
+    await f.run(undefined, scoped);
+    await rebase(f, { "tool.js": shebang + "console.log(1);" });
+    const engine = fakeEngine({});
+    await f.run(engine, scoped);
+    expect(engine.calls).toEqual([]);
+    expect(parseState(f.summaries[0]!.body)?.review).toBe("carried");
+    await rebase(f, { "tool.js": shebang + 'import "./cli";' });
+    await f.run(engine, scoped);
+    expect(parseState(f.summaries[0]!.body)?.scope?.triggers).toEqual(["overlap"]);
+  }, subprocessTimeout);
+
+  test("an unparsable script after the shebang records an import scan failure", async () => {
+    const f = await fixture();
+    await f.run(undefined, scoped);
+    await rebase(f, { "broken.ts": "#!/usr/bin/env node\nimport {" });
+    const engine = fakeEngine({});
+    await f.run(engine, scoped);
+    expect(engine.prompts[0]).toContain("## The change");
+    expect(parseState(f.summaries[0]!.body)?.rebase_fallback).toBe("import-scan-failed");
+  }, subprocessTimeout);
+
+  test("a failed import scan keeps known path, docs and configuration triggers", async () => {
+    const padding = "\n".repeat(8);
+    const f = await fixture(padding);
+    await f.run(undefined, scoped);
+    await rebase(f, {
+      "src/app.ts": sourceCode(1) + padding + "export const z = 1;\n",
+      "AGENTS.md": "Check bounds",
+      "broken.ts": "#!/usr/bin/env node\nimport {",
+    });
+    await f.run(undefined, scoped);
+    const state = parseState(f.summaries[0]!.body)!;
+    expect(state.rebase_fallback).toBe("import-scan-failed");
+    expect(state.rebase_triggers).toEqual(["overlap", "docs", "trunkr"]);
+  }, subprocessTimeout);
+
+  test("same-head recovery from an older inline does not lose compact fixes", async () => {
+    const f = await fixture();
+    const missing = finding({ title: "Missing from summary" });
+    await f.run(fakeEngine({ review: report([finding(), missing]) }), scoped);
+    await rebase(f, { "other.ts": "" });
+    await f.run(fakeEngine({}), scoped);
+    const summary = f.summaries[0]!;
+    const state = parseState(summary.body)!;
+    const compact = [{ key: counterKey, status: "fixed" as const, path: finding().path }];
+    summary.body = summary.body.replace(/<!-- trunkr:state .* -->/, renderState({ ...state, findings: [], compact_fixed: compact }));
+    const verified: string[] = [];
+    const engine = fakeEngine({
+      verify({ findings }) {
+        verified.push(...findings.map(item => item.title));
+        return verdicts(findings.map(() => ({})));
+      },
+    });
+    await f.run(engine, scoped);
+    expect(parseState(summary.body)?.compact_fixed).toEqual(compact);
+    await rebase(f, { "guide.md": "Check bounds" });
+    await f.run(engine, scoped);
+    expect(verified).toEqual([missing.title, missing.title]);
+    expect(parseState(summary.body)?.review).toBe("interaction");
+  }, subprocessTimeout);
+
+  test("compacted fixed keys survive carry and interaction without rechecking or reopening", async () => {
+    const f = await fixture();
+    const old = ["First", "Second"].map(title => finding({ title, input: "x".repeat(17_000) }));
+    await f.run(fakeEngine({ review: report(old) }), scoped);
+    expect(f.threads.length).toBe(2);
+    const stale = f.threads[0]!.root!.body;
+    f.pull.headRefOid = await f.commit(3);
+    const open = finding({ severity: "medium", category: "data", input: "y".repeat(32_000) });
+    await f.run(fakeEngine({
+      review: report([open]),
+      verify: ({ findings }) => findings.length === 2 ? verdicts([{}, {}]).replaceAll("holds", "fails") : verdicts([{}]),
+    }), scoped);
+    const summary = f.summaries[0]!;
+    const compact = old.map(item => ({ key: findingKey(item), status: "fixed", path: item.path }));
+    const checkKeys = () => {
+      expect(summary.body.length).toBeLessThanOrEqual(65_536);
+      const state = parseState(summary.body)!;
+      expect(state.compact_fixed).toEqual(compact);
+      expect(state.findings.map(({ key, status }) => [key, status])).toEqual([[findingKey(open), "open"]]);
+    };
+    checkKeys();
+    // The trusted summary owns the fixed status even if an older thread still says open.
+    f.threads[0]!.root!.body = stale;
+    await rebase(f, { "other.ts": "" });
+    const engine = fakeEngine({});
+    await f.run(engine, scoped);
+    expect(engine.calls).toEqual([]);
+    expect(parseState(summary.body)?.review).toBe("carried");
+    checkKeys();
+    await rebase(f, { "guide.md": "New guidance" });
+    const verified: string[] = [];
+    await f.run(fakeEngine({
+      review: report([old[0]!]),
+      verify({ findings }) {
+        verified.push(...findings.map(item => item.title));
+        return verdicts(findings.map(() => ({})));
+      },
+    }), scoped);
+    expect(parseState(summary.body)?.review).toBe("interaction");
+    expect(verified).toEqual([open.title, old[0]!.title]);
+    checkKeys();
+    await rebase(f, { "another.ts": "" });
+    verified.length = 0;
+    const full = fakeEngine({
+      verify({ findings }) {
+        verified.push(...findings.map(item => item.title));
+        return verdicts(findings.map(() => ({})));
+      },
+    });
+    await f.run(full, { ...scoped, trunkrVersion: "v2" });
+    expect(verified).toEqual([open.title]);
+    checkKeys();
+  }, subprocessTimeout);
+
+  test("when even compact history cannot fit, the next rebase rejects the summary without needing inline clues", async () => {
+    const f = await fixture();
+    const old = Array.from({ length: 48 }, (_, i) => finding({ severity: "medium", title: `Old ${i}` }));
+    await f.run(fakeEngine({ review: report(old) }), scoped);
+    f.pull.headRefOid = await f.commit(3);
+    const open = finding({ category: "data", severity: "medium", input: "x".repeat(62_000) });
+    await f.run(fakeEngine({
+      review: report([open]),
+      verify: ({ findings }) => findings.length === 1 ? verdicts([{}]) : verdicts(old.map(() => ({}))).replaceAll("holds", "fails"),
+    }), scoped);
+    const summary = f.summaries[0]!;
+    expect(summary.body.length).toBeLessThanOrEqual(65_536);
+    expect(f.threads).toEqual([]);
+    expect(parseState(summary.body)?.findings.map(item => item.key)).toEqual([findingKey(open)]);
+    await rebase(f, { "other.ts": "" });
+    const engine = fakeEngine({});
+    await f.run(engine, scoped);
+    expect(engine.prompts[0]).toContain("## The change");
+    expect(parseState(summary.body)?.rebase_fallback).toBe("incomplete-baseline");
+  }, subprocessTimeout);
+
   test("a full baseline carries triage across a pure rebase without preflight, models or inline writes", async () => {
     const f = await fixture();
     f.commands.push(command(`trunkr: decline ${counterKey} unsupported`));
@@ -968,10 +1141,12 @@ describe("opt-in rebase review", () => {
   test("a rerun at the same head performs a full review even with matching metadata", async () => {
     const f = await fixture();
     await f.run(undefined, scoped);
+    expect(parseState(f.summaries[0]!.body)?.rebase_fallback).toBe("no-baseline");
     const engine = fakeEngine({});
     await f.run(engine, scoped);
     expect(engine.prompts[0]).toContain("## The change");
     expect(parseState(f.summaries[0]!.body)?.review).toBe(undefined);
+    expect(parseState(f.summaries[0]!.body)?.rebase_fallback).toBe("same-head");
   }, subprocessTimeout);
 
   test("an inline finding missing from the summary prevents carry and gets rechecked", async () => {
@@ -985,6 +1160,7 @@ describe("opt-in rebase review", () => {
     await f.run(engine, scoped);
     expect(engine.prompts[0]).toContain("## The change");
     expect(engine.calls).toContain("verify");
+    expect(parseState(summary.body)?.rebase_fallback).toBe("incomplete-baseline");
     expect(parseState(summary.body)?.findings[0]?.key).toBe(counterKey);
   }, subprocessTimeout);
 
@@ -1120,6 +1296,7 @@ describe("opt-in rebase review", () => {
     ["main imports a type", {}, { "src/api.ts": 'import type { A } from "./app";' }, "overlap"],
     ["main documentation", {}, { "guide.md": "Update" }, "docs"],
     ["PR documentation", { "notes.md": "Note" }, { "src/lib.ts": "" }, "docs"],
+    ["agent instructions", {}, { "AGENTS.md": "Check bounds" }, "trunkr"],
     ["policy", {}, { ".trunkr/context.md": "New instructions" }, "docs"],
     ["rules", {}, { ".trunkr/config.json": '{"rules":[{"path":"**","rule":"Check bounds"}]}' }, "trunkr"],
     ["version", {}, { "lib.ts": "" }, "trunkr"],
@@ -1143,6 +1320,7 @@ describe("opt-in rebase review", () => {
       if (trigger === "trunkr" || name === "policy") {
         expect(after.rebase_triggers).toContain(trigger);
         expect(after.rebase_triggers).toContain("trunkr");
+        expect(after.rebase_fallback).toBe("trunkr-changed");
         expect(after.review).toBe(undefined);
         expect(engine.prompts[0]).toContain("## The change");
       } else {
@@ -1254,6 +1432,7 @@ describe("opt-in rebase review", () => {
         const state = parseState(f.summaries[0]!.body)!;
         expect(state.review).toBe(undefined);
         expect(state.rebase_triggers).toEqual(mode === "full" ? undefined : ["docs"]);
+        expect(state.rebase_fallback).toBe(mode === "full" ? undefined : "interaction-failed");
         expect(state.findings[0]?.key).toBe(counterKey);
       } finally {
         endpoint.stop();
@@ -1326,6 +1505,7 @@ describe("opt-in rebase review", () => {
       expect(engine.prompts.length).toBe(1);
       expect(engine.prompts[0]).toContain("## The change");
       expect(parseState(f.summaries[0]!.body)?.rebase_triggers).toEqual(["docs"]);
+      expect(parseState(f.summaries[0]!.body)?.rebase_fallback).toBe("delta-too-large");
     }, subprocessTimeout);
   }
 
@@ -1367,6 +1547,7 @@ describe("opt-in rebase review", () => {
       const state = parseState(f.summaries[0]!.body)!;
       expect(state.review).toBe(undefined);
       expect(state.rebase_triggers).toEqual(["docs"]);
+      expect(state.rebase_fallback).toBe("interaction-failed");
       expect(state.findings.map(item => item.key)).toEqual([counterKey]);
     }, subprocessTimeout);
   }
@@ -1398,6 +1579,7 @@ describe("opt-in rebase review", () => {
     const state = parseState(f.summaries[0]!.body)!;
     expect(state.head).toBe(f.pull.headRefOid);
     expect(state.patch_id).toBe(undefined);
+    expect(state.rebase_fallback).toBe("patch-unavailable");
     expect(state.review).toBe(undefined);
   }, subprocessTimeout);
 
@@ -1419,10 +1601,15 @@ describe("opt-in rebase review", () => {
     expect(after.patch_id).toBe(before.patch_id);
     expect(after.config_digest).toBe(before.config_digest);
     expect(after.rebase_triggers).toBe(undefined);
+    expect(after.rebase_fallback).toBe("blob-mismatch");
     expect(engine.calls).toContain("review");
   }, subprocessTimeout);
 
-  for (const reason of ["changed patch", "legacy state", "missing previous head", "invalid fingerprint", "full", "unset"]) {
+  for (const [reason, expected] of [
+    ["changed patch", "patch-changed"], ["legacy state", "incomplete-baseline"],
+    ["missing previous head", "fetch-failed"], ["invalid fingerprint", "incomplete-baseline"],
+    ["full", undefined], ["unset", undefined],
+  ] as const) {
     test(`${reason} uses a full review`, async () => {
       const f = await fixture();
       await f.run(undefined, scoped);
@@ -1440,6 +1627,7 @@ describe("opt-in rebase review", () => {
       expect(state.head).toBe(f.pull.headRefOid);
       expect(state.review).toBe(undefined);
       expect(state.rebase_triggers).toBe(undefined);
+      expect(state.rebase_fallback).toBe(expected);
       expect(state.findings[0]?.key).toBe(counterKey);
       expect(engine.calls).toContain("review");
       expect(f.remoteReads.length).toBe(reason === "missing previous head" ? 1 : 0);

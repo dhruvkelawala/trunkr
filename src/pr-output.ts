@@ -285,9 +285,16 @@ export class SummaryTooLarge extends Error {}
 function summaryHeader(state: FindingsState | null) {
   const mark = `${summaryMarker}\n`;
   if (!state) return mark;
-  let header = `${mark}${renderState(state)}\n`;
+  const render = (snapshot: FindingsState) => mark + renderState(snapshot) + "\n";
+  let header = render(state);
   if (header.length > commentLimit - 1000) {
-    header = `${mark}${renderState({ ...state, findings: state.findings.filter(({ status }) => status !== "fixed") })}\n`;
+    const { compact_fixed = [], ...rest } = state;
+    const findings = state.findings.filter(item => item.status !== "fixed");
+    const fixed = state.findings.filter(item => item.status === "fixed")
+      .map(({ key, path }) => ({ key, path, status: "fixed" as const }));
+    header = render({ ...rest, findings, compact_fixed: [...compact_fixed, ...fixed] });
+    // Even summary-only fixes must leave evidence when their keys no longer fit.
+    if (header.length > commentLimit - 1000) header = render({ ...rest, findings, incomplete_baseline: true });
   }
   if (header.length > commentLimit - 1000) throw new SummaryTooLarge("open findings exceed GitHub's summary comment limit");
   return header;

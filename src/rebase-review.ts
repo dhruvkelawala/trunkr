@@ -1,7 +1,7 @@
 import { dirname, resolve } from "node:path";
 import { version } from "../package.json";
 import type { Change } from "./change.ts";
-import { actOn, withoutTriage, type FindingsState, type RebaseTrigger } from "./findings.ts";
+import { actOn, withoutTriage, type FindingsState, type RebaseFallback, type RebaseTrigger } from "./findings.ts";
 import type { GitRemote } from "./forge.ts";
 import type { Outcome } from "./format.ts";
 import { changedPaths, git, gitBytes, gitPrefix, type GitOptions } from "./git.ts";
@@ -12,10 +12,10 @@ import { select, type Selection } from "./select.ts";
 import { localVerdictPatch } from "./verdict-patch.ts";
 
 export type PrReview = {
-  scoped: boolean;
+  mode: "full" | "scoped" | "no-app";
   version: string;
   settings: object;
-  readonly baseline: FindingsState | null;
+  readonly baseline: FindingsState | "no-baseline" | "incomplete-baseline";
   remote?: () => GitRemote;
 };
 
@@ -81,7 +81,8 @@ async function imports(source: Side, targets: Side, options: GitOptions) {
     const loader = path.endsWith(".tsx") ? "tsx" : path.endsWith("ts") ? "ts" : "jsx";
     const scanner = new Bun.Transpiler({ loader });
     for (const object of objects) {
-      const text = utf8.decode(await gitBytes(["cat-file", "blob", object], options));
+      // Bun's import scanner rejects hashbangs. Leave the line ending in place.
+      const text = utf8.decode(await gitBytes(["cat-file", "blob", object], options)).replace(/^#!.*/, "");
       const specifiers = new Set(scanner.scanImports(text).map(item => item.path));
       // Bun omits type-only imports and re-exports from its runtime dependency scan.
       for (const match of text.matchAll(/\bfrom\s*["']([^"'\n]+)["']/g)) specifiers.add(match[1]!);
@@ -113,6 +114,8 @@ export type Interaction = {
 };
 type Decision = { metadata: Metadata; carried?: FindingsState; interaction?: Interaction };
 
+class DeltaTooLarge extends Error {}
+
 // Use the review tool's 50 KiB / 2,000-line limits per diff. Never send the tail of a partial diff.
 async function scopedDiff(from: string, to: string, paths: string[], all: Files, options: GitOptions) {
   if (!paths.length) return "";
@@ -127,9 +130,10 @@ async function scopedDiff(from: string, to: string, paths: string[], all: Files,
   const limit = 50 * 1024;
   const bytes = await gitPrefix(["--literal-pathspecs", "diff", "--no-relative", "--no-ext-diff", "--no-textconv",
     "--no-color", "--text", "--no-renames", "--ignore-submodules=none", "-U3", from, to, "--", ...paths], options, limit + 1);
-  if (bytes.length > limit) throw new Error("diff exceeds review byte limit");
+  if (bytes.length > limit) throw new DeltaTooLarge();
   const text = utf8.decode(bytes);
-  if (text.includes("\0") || text.trimEnd().split("\n").length > 2000) throw new Error("unusable review diff");
+  if (text.trimEnd().split("\n").length > 2000) throw new DeltaTooLarge();
+  if (text.includes("\0")) throw new Error("unusable review diff");
   return text;
 }
 
@@ -164,12 +168,26 @@ export async function assessRebase(change: Change, pr: PrReview, inputs: Inputs,
     ...(patch && { patch_id: patch.patchId }), trunkr_version: pr.version || version, ...(digest && { config_digest: digest }),
   };
   signal.throwIfAborted();
-  const previous = pr.scoped && pr.baseline;
-  if (!previous || previous.head === change.head || !patch || !digest || !previous.config_digest || !previous.trunkr_version ||
-      previous.patch_id !== patch.patchId) return { metadata };
+  if (pr.mode === "full") return { metadata };
+  const triggers: RebaseTrigger[] = [];
+  const full = (rebase_fallback: RebaseFallback): Decision => ({
+    metadata: { ...metadata, rebase_fallback, ...(triggers.length && { rebase_triggers: triggers }) },
+  });
+  if (pr.mode === "no-app") return full("no-app");
+  const previous = pr.baseline;
+  if (typeof previous === "string") return full(previous);
+  if (previous.head === change.head) return full("same-head");
+  if (!patch) return full("patch-unavailable");
+  if (!digest) return full("config-unavailable");
+  if (!previous.config_digest || !previous.trunkr_version || !previous.patch_id) return full("incomplete-baseline");
+  if (previous.patch_id !== patch.patchId) return full("patch-changed");
+
+  if (previous.trunkr_version !== metadata.trunkr_version || previous.config_digest !== digest) triggers.push("trunkr");
+  let failure: RebaseFallback = "fetch-failed";
   try {
     const before = await previousMergeBase(previous, options, pr.remote);
-    if (!isGitHubSha(before)) return { metadata };
+    if (!isGitHubSha(before)) return full("fetch-failed");
+    failure = "comparison-failed";
     const prSide: Side = { files: await delta(patch.mergeBase, change.head, options), linked: new Set() };
     const main: Side = { files: await delta(before, patch.mergeBase, options), linked: new Set() };
     for (const path of prSide.files.keys()) {
@@ -178,33 +196,36 @@ export async function assessRebase(change: Change, pr: PrReview, inputs: Inputs,
         main.linked.add(path);
       }
     }
-    await imports(prSide, main, options);
-    await imports(main, prSide, options);
-    const triggers: RebaseTrigger[] = [];
-    if (prSide.linked.size) triggers.push("overlap");
-    if ([...prSide.files.keys(), ...main.files.keys()].some(docs)) triggers.push("docs");
-    if (previous.trunkr_version !== metadata.trunkr_version || previous.config_digest !== digest) triggers.push("trunkr");
-    if (triggers.length) metadata.rebase_triggers = triggers;
-    if (triggers.includes("trunkr")) return { metadata };
+    if ([...prSide.files.keys(), ...main.files.keys()].some(docs)) triggers.unshift("docs");
+    failure = "import-scan-failed";
+    try {
+      await imports(prSide, main, options);
+      await imports(main, prSide, options);
+    } finally {
+      // Direct path overlap and any links already found survive a later scan failure.
+      if (prSide.linked.size) triggers.unshift("overlap");
+    }
+    failure = "comparison-failed";
+    if (triggers.includes("trunkr")) return full("trunkr-changed");
     const changed = await delta(previous.head, change.head, options);
     if (triggers.length) {
       // Interaction review preserves old anchors. Only a full review can place them again.
-      if (previous.findings.some(item => changed.has(item.path))) {
-        metadata.rebase_fallback = "finding-file-changed";
-        return { metadata };
+      if ([...previous.findings, ...(previous.compact_fixed ?? [])].some(item => changed.has(item.path))) {
+        return full("finding-file-changed");
       }
+      failure = "interaction-failed";
       const interaction = await interactionReview(change, inputs, previous, before, prSide, main, triggers, options);
-      return { metadata, interaction };
+      return { metadata: { ...metadata, rebase_triggers: triggers }, interaction };
     }
-    if ([...prSide.files.keys()].some(path => changed.has(path))) return { metadata };
+    if ([...prSide.files.keys()].some(path => changed.has(path))) return full("blob-mismatch");
     const { rebase_triggers: _, rebase_fallback: _fallback, scope: _scope, ...prior } = previous;
     return { metadata, carried: {
       ...prior, ...metadata, head: change.head, base: change.base, review: "carried", carried_from: previous.head,
       findings: prior.findings.map(withoutTriage),
     } };
-  } catch {
+  } catch (error) {
     signal.throwIfAborted();
-    return { metadata };
+    return full(error instanceof DeltaTooLarge ? "delta-too-large" : failure);
   }
 }
 

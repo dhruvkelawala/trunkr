@@ -37,6 +37,7 @@ export async function triageReview(
   const state = outcome.state ?? previous;
   if (!state) return { outcome, notices: [] };
   const byKey = new Map(state.findings.map(item => [item.key, item]));
+  const compact = new Set(state.compact_fixed?.map(item => item.key));
   const resolved = new Map<string, StateFinding>();
   const notices = new Set<string>();
   const issues = new Map<number, boolean>();
@@ -46,6 +47,7 @@ export async function triageReview(
     .sort((a, b) => Date.parse(a.at) - Date.parse(b.at) || a.id - b.id);
   for (const comment of ordered) {
     for (const { key, value, issue } of resolutionCommands(comment.body)) {
+      if (compact.has(key)) continue;
       const item = byKey.get(key);
       if (!item) {
         notices.add(`Ignored resolution for unknown finding \`${key}\`.`);

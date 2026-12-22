@@ -210,7 +210,7 @@ async function run(source: ChangeSource, config: PipelineConfig, engine: Engine,
   const body = async (): Promise<Outcome> => {
     if (sink.localState) earlier = await sink.localState();
     // Only an opted-in PR can skip the engine, including its preflight.
-    if (!sink.prReview?.scoped) await checkEngine();
+    if (sink.prReview?.mode !== "scoped") await checkEngine();
     earlier ??= await readEarlier(sink, work.signal);
     change = await source.resolve(work.signal);
     const policy = await loadPolicy(change);
@@ -233,6 +233,7 @@ async function run(source: ChangeSource, config: PipelineConfig, engine: Engine,
         work.signal.throwIfAborted();
         if (clock.now() >= deadlineAt) throw new DeadlineReached(config.deadlineMs);
         // Fall through to an ordinary review with the same preflight and remaining budget.
+        decision.metadata.rebase_fallback = "interaction-failed";
       }
     }
     const walkthrough = !!(sink.walkthrough || change.snapshot?.pr.value);

@@ -63,6 +63,17 @@ describe("matching new findings to earlier ones", () => {
 });
 
 describe("advancing the state", () => {
+  test("an exact compact key can reopen on full review without taking a nearby open key", () => {
+    const at = { head: sha("a"), base: sha("b") };
+    const old = finding();
+    const nearby = finding({ title: "Different defect" });
+    const earlier = advance(null, [nearby], new Set(), at).state;
+    earlier.compact_fixed = [{ key: findingKey(old), path: old.path, status: "fixed" }];
+    const next = advance(earlier, [old], new Set(), { ...at, head: sha("c") }, true);
+    expect(next.state.compact_fixed).toBe(undefined);
+    expect(next.open.map(item => item.key)).toEqual([findingKey(old), findingKey(nearby)]);
+  });
+
   test("gives the same defect reported twice in one file two keys, and the next run matches both", () => {
     const at = { head: sha("a"), base: sha("b") };
     const twice = [finding({ start_line: 10, end_line: 10 }), finding({ start_line: 90, end_line: 90 })];
@@ -117,6 +128,8 @@ describe("hidden state", () => {
       comment_url: "https://github.com/invented/ledger/pull/3#issuecomment-20",
     })],
     ["an unknown status", (value) => (value.findings[0].status = "filed")],
+    ["an open compact finding", value => value.compact_fixed = [{ key: "123456abcdef", status: "open", path: "x.ts" }]],
+    ["a compact key also present in full", value => value.compact_fixed = [{ key: value.findings[0].key, status: "fixed", path: "x.ts" }]],
     ["a malformed key", (value) => (value.findings[0].key = "../etc")],
     ["the same key twice", (value) => (value.findings[1].key = value.findings[0].key)],
     ["a finding that breaks the report schema", (value) => (value.findings[0].severity = "urgent")],
