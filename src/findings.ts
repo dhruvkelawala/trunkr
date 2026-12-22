@@ -1,6 +1,7 @@
 // Finding keys, matching across runs, the 0-5 score and the hidden state that carries findings
 // from one run to the next. Ported from Lakitu's review-findings.mjs, review-score.mjs,
 // review-summary.mjs and recheck.mjs (Argent Labs, with permission; see NOTICE).
+import type { ReviewFallback } from "./engine.ts";
 import { createHash } from "node:crypto";
 import { markers } from "./markers.ts";
 import { isFinding, withTier, type Finding, type Report, type TieredFinding, type Verdict } from "./report.ts";
@@ -44,6 +45,7 @@ type CompactFixed = { key: string; status: "fixed"; path: string };
 export type FindingsState = {
   version: 1;
   verify_model?: string;
+  review_fallback?: ReviewFallback;
   head: string;
   base: string;
   findings: StateFinding[];
@@ -328,11 +330,14 @@ export function parseState(text: string): FindingsState | null {
     }
   }
   if (verify_model !== undefined && typeof verify_model !== "string") return null;
-  const { patch_id, trunkr_version, config_digest, review, carried_from, scope, rebase_triggers, rebase_fallback } = value as Partial<FindingsState>;
+  const { patch_id, trunkr_version, config_digest, review, carried_from, scope, rebase_triggers, rebase_fallback, review_fallback } = value as Partial<FindingsState>;
   const digest = (field: unknown) => typeof field === "string" && /^[0-9a-f]{64}$/.test(field);
   if (carried_from !== undefined && !isSha(carried_from)) return null;
   return {
     version, head, base, findings: findings.map(withTier), ...(verify_model ? { verify_model } : {}),
+    ...([review_fallback?.model, review_fallback?.primary, review_fallback?.status].every(text => typeof text === "string") && {
+      review_fallback: { model: review_fallback!.model, primary: review_fallback!.primary, status: review_fallback!.status },
+    }),
     ...(patch_id && digest(patch_id) && { patch_id }),
     ...(typeof trunkr_version === "string" && trunkr_version && { trunkr_version }),
     ...(config_digest && digest(config_digest) && { config_digest }),

@@ -27,6 +27,8 @@ for (const [name, reply, fallback, why] of [
   ["a reply with no report", () => ({ text: "I can't help with that." }), "gpt-backup", "gpt-6.2-sol stopped without a report"],
   ["a broken model call", failing(400, "the stream ended early"), "gpt-backup", "gpt-6.2-sol failed partway through the review"],
   ["an outage", failing(400, "target_unavailable"), "gpt-backup", "gpt-6.2-sol was unavailable (target_unavailable)"],
+  ["a refusal in Anthropic's words", failing(400, "The model refused to complete the request"), "gpt-backup", refusedBy],
+  ["an account suspended over policy", failing(403, "Your account has been suspended for violating our usage policies"), "gpt-backup", null],
   ["a wrong key", failing(401, "invalid API key"), "gpt-backup", null],
   ["a permission error", failing(403, "not allowed here"), "gpt-backup", null],
   ["an unknown model", failing(400, "unknown model gpt-6.2-sol"), "gpt-backup", null],
@@ -109,3 +111,19 @@ for (const [status, message, fallback, expected] of [
     }
   });
 }
+
+test("review preflight: a switch is not reported when the verifier then fails", async () => {
+  const endpoint = modelEndpoint(({ body }) => {
+    if (body.model === given.TRUNKR_MODEL) return failing(400, "target_unavailable")();
+    return String(body.model).startsWith("claude") ? failing(401, "invalid API key")() : submitEmpty;
+  });
+  try {
+    const { report: written, files } = await reviewWith({
+      ...given, TRUNKR_MODEL_URL: endpoint.url, TRUNKR_PI: piPath, TRUNKR_BWRAP: bwrapPath, TRUNKR_REVIEW_FALLBACK_MODEL: "gpt-backup",
+    });
+    expect(written).toMatchObject({ status: "failed", model: given.TRUNKR_MODEL });
+    expect(files).not.toContain("Review switched");
+  } finally {
+    endpoint.stop();
+  }
+});

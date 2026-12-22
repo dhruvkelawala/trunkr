@@ -233,8 +233,10 @@ export async function assessRebase(change: Change, pr: PrReview, inputs: Inputs,
 
 export function carriedReview(state: FindingsState, engine: string, model: string | null): Outcome {
   const findings = state.findings.filter(item => item.status === "open" && (item.tier === "fix" || !item.answer));
+  const { review_fallback } = state;
   return {
-    status: "complete", reason: null, head: state.head, base: state.base, state, engine, model,
+    status: "complete", reason: null, head: state.head, base: state.base, state, engine, model: review_fallback?.model ?? model,
+    ...(review_fallback && { review_fallback }),
     findings, fix_count: findings.filter(actOn).length, fixed: [], since: null, score: null,
     verify_ran: false, dropped: 0, coverage: null, selection: null, snapshot: null, usage: [], timings: [],
   };

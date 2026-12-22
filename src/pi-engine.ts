@@ -79,15 +79,20 @@ export async function piVersion(pi: string): Promise<string | null> {
 const httpStatus = (error: string) => /^(?:HTTP\s+|[\w.-]+ API error \()?(\d{3})\b/i.exec(error)?.[1];
 const wordsOf = (error: string) => error.toLowerCase().replace(/[_-]/g, " ");
 
-/** A wrong key, permission or model name, which switching models would hide. */
+const badKey = (words: string) =>
+  /\b(?:invalid|wrong|incorrect|missing|expired|revoked) (?:x )?(?:api )?key\b/.test(words) ||
+  /\b(?:x )?(?:api )?key (?:is )?(?:invalid|wrong|incorrect|missing|expired|revoked)\b/.test(words);
+const lockedAccount = (words: string) =>
+  /\b(?:account|organization|project)\b.{0,60}\b(?:suspended|deactivated|disabled|terminated|banned)\b/.test(words);
+
+/** A wrong key, permission, account or model name, which switching models would hide. */
 function misconfigured(error: string): boolean {
   const status = httpStatus(error);
   if (status === "401" || status === "403") return true;
   const words = wordsOf(error);
   // Some proxies wrap configuration errors in a retryable status.
   return /\b(?:unauthorized|forbidden|authentication (?:error|failed)|invalid credentials)\b/.test(words) ||
-    /\b(?:invalid|wrong|incorrect|missing|expired|revoked) (?:x )?(?:api )?key\b/.test(words) ||
-    /\b(?:x )?(?:api )?key (?:is )?(?:invalid|wrong|incorrect|missing|expired|revoked)\b/.test(words) ||
+    badKey(words) || lockedAccount(words) ||
     /\b(?:unknown|invalid|unsupported) model\b|\bmodel\b.{0,150}\b(?:not found|does not exist|not supported)\b|\bnot found error\b/.test(words);
 }
 
@@ -112,8 +117,9 @@ function unavailable(error: string | null): string | null {
 function reviewGap(ran: Awaited<ReturnType<typeof runPi>>): string | null {
   if (ran.output !== null || ran.aborted || ran.stoppedFor || !ran.ready || ran.gaveUp) return null;
   if (!ran.modelError) return ran.code === 0 || ran.code === null ? "no-report" : null;
-  // A safety filter can answer with any status, including 403.
-  if (/\bcyber ?security\b|\bcyber policy\b|\bcontent (?:filter|policy)\b|\bflagged (?:for|as|by)\b|\bsafety (?:filter|policy|system)\b|\busage polic(?:y|ies)\b/.test(wordsOf(ran.modelError))) return "refused";
+  const words = wordsOf(ran.modelError);
+  // A safety filter can answer with a 403, but an account banned over policy is not a refusal of this review.
+  if (httpStatus(ran.modelError) !== "401" && !badKey(words) && !lockedAccount(words) && /\bcyber ?security\b|\bcyber policy\b|\bcontent (?:filter|policy)\b|\bflagged (?:for|as|by)\b|\bsafety (?:filter|policy|system)\b|\busage polic(?:y|ies)\b|\brefused to complete\b|\bfor safety reasons\b/.test(words)) return "refused";
   if (misconfigured(ran.modelError)) return null;
   return unavailable(ran.modelError) ?? "error";
 }
@@ -189,21 +195,26 @@ export function piEngine(options: PiEngineOptions): Engine {
         probed.set(model, known);
         return known;
       };
+      let outage: ReviewFallback | null = null;
       const first = await check(options.model);
       if (!first.ok) {
         if (!backup || !first.outage || signal.aborted) return first;
         const second = await check(backup);
         if (!second.ok) return { ok: false, reason: `${first.reason}; the fallback also failed: ${second.reason}` };
-        switched = { model: backup, primary: options.model, status: first.outage };
+        outage = { model: backup, primary: options.model, status: first.outage };
       }
       const verify = await check(primary);
-      if (verify.ok) return { ok: true, verification: { verify_model: primary } };
+      if (verify.ok) {
+        switched = outage;
+        return { ok: true, verification: { verify_model: primary } };
+      }
 
       const fallback = options.verifyFallbackModel;
       if (!fallback || fallback === primary || !verify.outage || signal.aborted) return verify;
       const spare = await check(fallback);
       if (!spare.ok) return spare;
       verifyModel = fallback;
+      switched = outage;
       return { ok: true, verification: { verify_model: fallback, verify_fallback: { primary, status: verify.outage } } };
     },
     review: ({ prompt, schema, change }, signal) =>

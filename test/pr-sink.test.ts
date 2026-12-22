@@ -1026,6 +1026,21 @@ describe("opt-in rebase review", () => {
     expect(engine.calls).toEqual([]);
   }, subprocessTimeout);
 
+  test("a carried review still says which model reviewed and why trunkr switched", async () => {
+    const f = await fixture();
+    const switched = { model: "gpt-backup", primary: "gpt-astra", status: "refused" };
+    await f.run({ ...fakeEngine({}), reviewFallback: () => switched }, scoped);
+    for (const name of ["one.ts", "two.ts"]) {
+      await rebase(f, { [name]: "export const n = 1;\n" });
+      const engine = fakeEngine({});
+      await f.run(engine, scoped);
+      const body = f.summaries[0]!.body;
+      expect(engine.calls).toEqual([]);
+      expect(parseState(body)).toMatchObject({ review: "carried", review_fallback: switched });
+      expect(body).toContain("Review switched to gpt-backup because gpt-astra refused the review");
+    }
+  }, subprocessTimeout);
+
   test("a shebang on either side preserves carry and imports on the following lines", async () => {
     const f = await fixture();
     const shebang = "#!/usr/bin/env node\r\n";
