@@ -921,18 +921,31 @@ describe("opt-in rebase review", () => {
   test("a non-UTF-8 path in the main delta records a comparison failure", async () => {
     const f = await fixture();
     await f.run(undefined, scoped);
-    await f.repo.git("checkout", "-q", "main");
-    const blob = (await f.repo.git("rev-parse", "HEAD:src/app.ts")).trim();
-    await run(["git", "update-index", "--index-info"], {
-      cwd: f.repo.dir, input: "100644 blob " + blob + "\t\"bad\\377.ts\"\n",
-    });
-    await f.repo.git("commit", "-qm", "add non-UTF-8 path on main");
-    await f.repo.git("checkout-index", "-a");
-    f.pull.baseRefOid = (await f.repo.git("rev-parse", "HEAD")).trim();
-    await f.repo.git("rebase", "-q", "main", "work");
-    f.pull.headRefOid = (await f.repo.git("rev-parse", "HEAD")).trim();
+    // APFS cannot check out this path. Build both sides of the rebase in the index.
+    const cwd = f.repo.dir;
+    const blob = (await run(["git", "hash-object", "-w", "--stdin"], { cwd, input: "export {};" })).stdout.trim();
+    async function withBadPath(tree: string, parent: string) {
+      await f.repo.git("read-tree", tree);
+      await run(["sh", "-c", 'git update-index --add --cacheinfo 100644 "$1" "$(printf "bad\\377.ts")"', "sh", blob], { cwd });
+      const next = (await f.repo.git("write-tree")).trim();
+      return (await f.repo.git("commit-tree", next, "-p", parent, "-m", "add non-UTF-8 path")).trim();
+    }
+    f.pull.baseRefOid = await withBadPath(f.base, f.base);
+    f.pull.headRefOid = await withBadPath(f.head, f.pull.baseRefOid);
+    await f.repo.git("update-ref", "HEAD", f.pull.headRefOid);
+    expect(await f.repo.git("ls-tree", "--name-only", "HEAD")).toContain('"bad\\377.ts"');
     await f.run(undefined, scoped);
     expect(parseState(f.summaries[0]!.body)?.rebase_fallback).toBe("comparison-failed");
+  }, subprocessTimeout);
+
+  test("a BOM before a shebang still allows carry", async () => {
+    const f = await fixture();
+    await f.run(undefined, scoped);
+    await rebase(f, { "tool.ts": "\uFEFF#!/usr/bin/env node\nconsole.log(1);" });
+    const engine = fakeEngine({});
+    await f.run(engine, scoped);
+    expect(parseState(f.summaries[0]!.body)?.review).toBe("carried");
+    expect(engine.calls).toEqual([]);
   }, subprocessTimeout);
 
   test("a shebang on either side preserves carry and imports on the following lines", async () => {
@@ -1002,10 +1015,10 @@ describe("opt-in rebase review", () => {
     expect(parseState(summary.body)?.review).toBe("interaction");
   }, subprocessTimeout);
 
-  test("compacted fixed keys survive carry and interaction without rechecking or reopening", async () => {
+  async function overBudget(options: { rebaseReview?: "full" | "scoped" }) {
     const f = await fixture();
     const old = ["First", "Second"].map(title => finding({ title, input: "x".repeat(17_000) }));
-    await f.run(fakeEngine({ review: report(old) }), scoped);
+    await f.run(fakeEngine({ review: report(old) }), options);
     expect(f.threads.length).toBe(2);
     const stale = f.threads[0]!.root!.body;
     f.pull.headRefOid = await f.commit(3);
@@ -1013,9 +1026,68 @@ describe("opt-in rebase review", () => {
     await f.run(fakeEngine({
       review: report([open]),
       verify: ({ findings }) => findings.length === 2 ? verdicts([{}, {}]).replaceAll("holds", "fails") : verdicts([{}]),
-    }), scoped);
+    }), options);
     const summary = f.summaries[0]!;
     const compact = old.map(item => ({ key: findingKey(item), status: "fixed", path: item.path }));
+    return { f, old, stale, open, summary, compact };
+  }
+
+  for (const mode of ["unset", "full", "scoped"] as const) {
+    test(`over budget with ${mode}, the next full review reopens a reworded finding on its original thread`, async () => {
+      const { f, open, summary, compact } = await overBudget(mode === "unset" ? {} : { rebaseReview: mode });
+      const before = parseState(summary.body)!;
+      expect(before.findings.map(item => item.key)).toEqual([findingKey(open)]);
+      expect(before.compact_fixed).toEqual(mode === "scoped" ? compact : undefined);
+      expect(before.incomplete_baseline).toBe(undefined);
+      const root = f.threads[0]!.root!;
+      expect(parseState(root.body)?.findings[0]?.status).toBe("fixed");
+      f.pull.headRefOid = await f.commit(4);
+      const reworded = finding({ title: "First, reworded" });
+      await f.run(fakeEngine({ review: report([reworded]) }), mode === "unset" ? {} : { rebaseReview: "full" });
+      const after = parseState(summary.body)!;
+      expect(after.compact_fixed).toBe(undefined);
+      expect(after.findings.find(item => item.title === reworded.title)?.key).toBe(compact[0]!.key);
+      expect(parseState(root.body)?.findings[0]?.status).toBe("open");
+      expect(f.threads.length).toBe(2);
+    }, subprocessTimeout);
+  }
+
+  function compactCounter(f: Awaited<ReturnType<typeof fixture>>) {
+    const summary = f.summaries[0]!;
+    const before = parseState(summary.body)!;
+    const compact_fixed = [{ key: counterKey, status: "fixed" as const, path: finding().path }];
+    summary.body = summary.body.replace(/<!-- trunkr:state .* -->/, renderState({ ...before, findings: [], compact_fixed }));
+    return { summary, before, compact_fixed };
+  }
+
+  test("a changed compact finding path forces full review when overlap fires", async () => {
+    const padding = "\n".repeat(8);
+    const f = await fixture(padding);
+    await f.run(undefined, scoped);
+    const { summary, before } = compactCounter(f);
+    await rebase(f, { "src/app.ts": sourceCode(1) + padding + "export const z = 1;\n" });
+    const engine = fakeEngine({});
+    await f.run(engine, scoped);
+    const after = parseState(summary.body)!;
+    expect(after.patch_id).toBe(before.patch_id);
+    expect(after.rebase_triggers).toEqual(["overlap"]);
+    expect(after.rebase_fallback).toBe("finding-file-changed");
+    expect(engine.prompts[0]).toContain("## The change");
+  }, subprocessTimeout);
+
+  test("triage skips an old decline for a compact key but reports a genuinely unknown key", async () => {
+    const f = await fixture();
+    await f.run(undefined, { ...scoped, ...triage });
+    const { summary, compact_fixed } = compactCounter(f);
+    f.commands.push(command(`trunkr: decline ${counterKey} old\ntrunkr: decline 111111111111 unknown`));
+    await refreshTriage({ repo: repoName, number: 7 }, f.forge, AbortSignal.timeout(5000));
+    expect(summary.body).toContain("Ignored resolution for unknown finding `111111111111`");
+    expect(summary.body).not.toContain(`Ignored resolution for unknown finding \`${counterKey}\``);
+    expect(parseState(summary.body)?.compact_fixed).toEqual(compact_fixed);
+  }, subprocessTimeout);
+
+  test("compacted fixed keys survive carry and interaction without rechecking or reopening", async () => {
+    const { f, old, stale, open, summary, compact } = await overBudget(scoped);
     const checkKeys = () => {
       expect(summary.body.length).toBeLessThanOrEqual(65_536);
       const state = parseState(summary.body)!;

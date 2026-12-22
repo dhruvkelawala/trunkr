@@ -59,6 +59,12 @@ export type FindingsState = {
   incomplete_baseline?: true;
 };
 
+/** Full mode recovers omitted findings from inline threads, as it did before compaction. */
+export function withoutCompactHistory(state: FindingsState): FindingsState {
+  const { compact_fixed, incomplete_baseline, ...rest } = state;
+  return rest;
+}
+
 /** A comment, issue or record that may carry state, with who wrote it and who last edited it (null: never edited). */
 export type StateRecord = { body: string; author: number | null; editor: number | null };
 

@@ -82,7 +82,7 @@ async function imports(source: Side, targets: Side, options: GitOptions) {
     const scanner = new Bun.Transpiler({ loader });
     for (const object of objects) {
       // Bun's import scanner rejects hashbangs. Leave the line ending in place.
-      const text = utf8.decode(await gitBytes(["cat-file", "blob", object], options)).replace(/^#!.*/, "");
+      const text = utf8.decode(await gitBytes(["cat-file", "blob", object], options)).replace(/^(\uFEFF?)#!.*/, "$1");
       const specifiers = new Set(scanner.scanImports(text).map(item => item.path));
       // Bun omits type-only imports and re-exports from its runtime dependency scan.
       for (const match of text.matchAll(/\bfrom\s*["']([^"'\n]+)["']/g)) specifiers.add(match[1]!);

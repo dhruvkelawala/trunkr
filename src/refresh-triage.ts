@@ -59,6 +59,8 @@ export async function refreshTriage(target: Target, forge: PrForge, signal: Abor
   if (JSON.stringify(stored) === JSON.stringify(outcome.state) && JSON.stringify(notices) === JSON.stringify(saved.notices)) return;
   const body = prSummary(outcome, {
     target: { ...target, head }, base, change: null, previous: state, notices,
+    // A refresh edits the existing review, so use the mode of the saved summary.
+    scoped: !!(stored.review || stored.rebase_fallback),
     inlineKeys: new Set(saved.layout.inlineKeys), triageState: true, savedLayout: saved.layout,
   });
   if (body === summary.body) return;

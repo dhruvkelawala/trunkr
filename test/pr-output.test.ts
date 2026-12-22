@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
-import { advance, parseState, score, type FindingsState, type StateFinding } from "../src/findings.ts";
+import { advance, parseState, renderState, score, type FindingsState, type StateFinding } from "../src/findings.ts";
 import type { Outcome } from "../src/format.ts";
-import { inlineBody, prSummary } from "../src/pr-output.ts";
+import { inlineBody, prSummary, summaryMarker } from "../src/pr-output.ts";
 import type { Finding } from "../src/report.ts";
 import { finding } from "./support.ts";
 
@@ -200,6 +200,24 @@ test("shrinking outside-the-diff explanations keeps summary-only findings when t
   const body = structural(prSummary(outcome, context));
   expect(body).not.toContain("(outside the diff)");
   expect(body).toContain("<summary>🟡 <b>Medium</b> · Missed guard</summary>");
+});
+
+test("a failed full review omits scoped history even when it reuses a previous summary", () => {
+  const previous = complete([]).state!;
+  previous.compact_fixed = [{ key: "111111111111", status: "fixed", path: "src/app.ts" }];
+  previous.incomplete_baseline = true;
+  const failed = { ...complete([]), status: "failed" as const, state: null, reason: "Engine unavailable" };
+  expect(parseState(prSummary(failed, { ...context, previous }))).toEqual(complete([]).state);
+});
+
+test("full review keeps the entire open finding budget when dropping fixed history", () => {
+  const outcome = complete([finding({ input: "x" })]);
+  const state = outcome.state!;
+  const header = summaryMarker + "\n" + renderState(state) + "\n";
+  state.findings[0]!.input += "x".repeat(65_536 - 1000 - header.length);
+  const expected = prSummary(outcome, context);
+  state.findings.push({ ...state.findings[0]!, key: "111111111111", status: "fixed", fixed_in: head });
+  expect(prSummary(outcome, context)).toBe(expected);
 });
 
 test("a large original inline body can still be marked fixed within the limit", () => {

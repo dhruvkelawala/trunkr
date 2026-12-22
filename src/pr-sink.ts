@@ -1,5 +1,5 @@
 import { StopReview, type Change } from "./change.ts";
-import { actOn, parseState, renderState, withoutTriage, type FindingsState, type StateFinding } from "./findings.ts";
+import { actOn, parseState, renderState, withoutCompactHistory, withoutTriage, type FindingsState, type StateFinding } from "./findings.ts";
 import { verifyNotice, type Formatted, type Outcome } from "./format.ts";
 import { retryGitHub } from "./forge.ts";
 import { markers } from "./markers.ts";
@@ -38,6 +38,7 @@ export function prSink({
   rebaseReview = "full", trunkrVersion = "", reviewSettings = {},
 }: Options): Sink {
   let previous: History | undefined;
+  const scoped = rebaseReview === "scoped";
 
   const current = (signal: AbortSignal) => currentPull(forge, target, reviewDrafts, signal);
 
@@ -93,7 +94,7 @@ export function prSink({
       }
     }
     const summary = placementRejected
-      ? prSummary(outcome, { target, base, change: source.reviewed, previous: history.state, inlineKeys: new Set(history.threads.keys()), placementRejected: true, notices, triageState })
+      ? prSummary(outcome, { target, base, change: source.reviewed, previous: history.state, inlineKeys: new Set(history.threads.keys()), placementRejected: true, notices, triageState, scoped })
       : body;
     await save(summary, signal);
     return summary;
@@ -110,7 +111,7 @@ export function prSink({
       return withBucket(commandsRead ? withoutTriage(item) : item);
     }) };
     const body = prSummary({ ...outcome, status: "failed", reason, score: null, fixed: [], findings: [], state }, {
-      target, base: source.reviewed?.base ?? pr.baseRefOid, previous: earlier, change: source.reviewed, inlineKeys: new Set(),
+      target, base: source.reviewed?.base ?? pr.baseRefOid, previous: earlier, change: source.reviewed, inlineKeys: new Set(), scoped,
     });
     if (!dryRun) await save(body, signal);
     await appendSummary(body);
@@ -121,7 +122,7 @@ export function prSink({
 
   return {
     prReview: {
-      mode: rebaseReview === "scoped" && forge.appIdentity !== true ? "no-app" : rebaseReview,
+      mode: scoped && forge.appIdentity !== true ? "no-app" : rebaseReview,
       version: trunkrVersion, settings: reviewSettings,
       get baseline() { return previous?.baseline ?? (previous?.stored ? "incomplete-baseline" : "no-baseline"); },
       ...(forge.gitRemote && { remote: forge.gitRemote }),
@@ -130,7 +131,7 @@ export function prSink({
     triageState,
     async earlier(signal) {
       await retryGitHub(() => current(signal), signal);
-      previous = await retryGitHub(() => readHistory(forge, target, signal), signal);
+      previous = await retryGitHub(() => readHistory(forge, target, signal, scoped), signal);
       const { self, state } = previous;
       return { self, records: state ? [{ body: renderState(state), author: self, editor: null }] : [] };
     },
@@ -142,7 +143,7 @@ export function prSink({
       try {
         const pr = await retryGitHub(() => current(signal), signal);
         const base = source.reviewed?.base ?? pr.baseRefOid;
-        const history = previous ?? await retryGitHub(() => readHistory(forge, target, signal), signal);
+        const history = previous ?? await retryGitHub(() => readHistory(forge, target, signal, scoped), signal);
         let notices: string[] = [];
         const carried = outcome.status === "complete" && outcome.state?.review === "carried";
         const interaction = outcome.status === "complete" && outcome.state?.review === "interaction";
@@ -166,7 +167,7 @@ export function prSink({
         const inlineKeys = new Set([...history.threads.keys(), ...inline.keys()]);
         for (const item of state?.findings ?? []) if (!actOn(item)) inline.delete(item.key);
         const body = prSummary(outcome, {
-          target, base, change, notices, triageState, previous: history.state, inlineKeys,
+          target, base, change, notices, triageState, previous: history.state, inlineKeys, scoped,
         });
         if (dryRun) {
           await retryGitHub(() => current(signal), signal);
@@ -206,11 +207,12 @@ function ownThreads(threads: PrThread[], self: number): Map<string, PrThread> {
   return byKey;
 }
 
-async function readHistory(forge: PrForge, target: PrTarget, signal: AbortSignal): Promise<History> {
+async function readHistory(forge: PrForge, target: PrTarget, signal: AbortSignal, scoped: boolean): Promise<History> {
   const self = await forge.identity(signal);
   const [summary, allThreads] = await Promise.all([ownSummary(forge, self, signal), forge.threads(signal)]);
   const threads = ownThreads(allThreads, self);
-  const stored = summary && parseState(summary.body);
+  const parsed = summary && parseState(summary.body);
+  const stored = parsed && !scoped ? withoutCompactHistory(parsed) : parsed;
   const findings = new Map(stored ? stored.findings.map((finding) => [finding.key, finding] as const) : []);
   // A compact entry is authoritative even if a stale inline copy still says open.
   const compact = new Set(stored?.compact_fixed?.map(item => item.key));

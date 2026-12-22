@@ -1,5 +1,5 @@
 import type { Change } from "./change.ts";
-import { actOn, renderState, score, type FindingsState, type KeyedFinding, type StateFinding } from "./findings.ts";
+import { actOn, renderState, score, withoutCompactHistory, type FindingsState, type KeyedFinding, type StateFinding } from "./findings.ts";
 import { plainFlowchart } from "./flowchart.ts";
 import { location, quotePath, verifyNotice, type Outcome } from "./format.ts";
 import { git } from "./git.ts";
@@ -103,6 +103,7 @@ type SummaryContext = {
   previous: FindingsState | null;
   inlineKeys: ReadonlySet<string>;
   placementRejected?: boolean;
+  scoped?: boolean;
   triageState?: boolean;
   savedLayout?: Layout;
   notices?: string[];
@@ -282,19 +283,24 @@ export const reviewLayout = {
 
 export class SummaryTooLarge extends Error {}
 
-function summaryHeader(state: FindingsState | null) {
+function summaryHeader(state: FindingsState | null, scoped = false) {
   const mark = `${summaryMarker}\n`;
   if (!state) return mark;
   const render = (snapshot: FindingsState) => mark + renderState(snapshot) + "\n";
+  if (!scoped) state = withoutCompactHistory(state);
   let header = render(state);
   if (header.length > commentLimit - 1000) {
-    const { compact_fixed = [], ...rest } = state;
     const findings = state.findings.filter(item => item.status !== "fixed");
-    const fixed = state.findings.filter(item => item.status === "fixed")
-      .map(({ key, path }) => ({ key, path, status: "fixed" as const }));
-    header = render({ ...rest, findings, compact_fixed: [...compact_fixed, ...fixed] });
-    // Even summary-only fixes must leave evidence when their keys no longer fit.
-    if (header.length > commentLimit - 1000) header = render({ ...rest, findings, incomplete_baseline: true });
+    if (scoped) {
+      const { compact_fixed = [], ...rest } = state;
+      const fixed = state.findings.filter(item => item.status === "fixed")
+        .map(({ key, path }) => ({ key, path, status: "fixed" as const }));
+      header = render({ ...rest, findings, compact_fixed: [...compact_fixed, ...fixed] });
+      // Even summary-only fixes must leave evidence when their keys no longer fit.
+      if (header.length > commentLimit - 1000) header = render({ ...rest, findings, incomplete_baseline: true });
+    } else {
+      header = render({ ...state, findings });
+    }
   }
   if (header.length > commentLimit - 1000) throw new SummaryTooLarge("open findings exceed GitHub's summary comment limit");
   return header;
@@ -357,7 +363,7 @@ export function prSummary(outcome: Outcome, context: SummaryContext): string {
   // Reserve space for the visible sentence even when state occupies all but 1,000 characters.
   // Treat an oversized sentence as invalid before it can crowd out any review sections.
   if (outcome.walkthrough && prose(outcome.walkthrough.summary).length > 512) outcome = { ...outcome, walkthrough: null };
-  let header = summaryHeader(outcome.state ?? previous);
+  let header = summaryHeader(outcome.state ?? previous, context.scoped);
   const coverage = context.savedLayout ? outcome.coverage : reviewCoverage(outcome, change);
   const carried = outcome.status === "complete" && outcome.state?.review === "carried" && outcome.state.carried_from;
   const interaction = outcome.status === "complete" && outcome.state?.review === "interaction" && outcome.state.scope;
