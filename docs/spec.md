@@ -426,6 +426,12 @@ trunkr is an open-source (Apache-2.0), advisory-only AI code reviewer. It treats
 - Inputs:
   - `model-url` and `model`, both required for reviews only
   - `verify-model` (Pi only, empty defaults to `claude-opus-5-5`) and `verify-fallback-model` (Pi only, empty disables fallback). Only a verifier preflight outage (HTTP 429 or 503, explicit quota or capacity exhaustion, or `target_unavailable`) permits a switch after the backup passes preflight. Authentication, unknown models and mid-run failures never trigger a switch. Verification, rechecks and walkthroughs share the selection. Reports and state record the selected verifier, and review and job summaries disclose any switch. Calibration runs require a fixed verifier.
+  - `review-fallback-model` (Pi only, empty disables it) and `review-fallback-effort` (empty uses `effort`), decided by Dhruv on 2026-12-22. trunkr switches the review pass at most once per run:
+    - at preflight, for the same outages as the verifier, after the fallback passes the same probe;
+    - mid-run, when the session leaves no report because the model's safety filter refused, the model call failed, or the model stopped without submitting.
+    - Authentication and permission errors, unknown models, forbidden tools, three rejected submissions, and trunkr's own deadline or cancellation never switch. A safety refusal counts as one whatever its HTTP status.
+    - The fallback redoes the whole review within the original deadline. Reports record `review_fallback` and the model that reviewed, and every summary discloses the switch. If the fallback also fails, the review fails.
+    - The reviewer's stated context limits always appear in the summary, even when it read every file. An omission the reviewer does not state is undetectable.
   - `effort` (default `xhigh`) and `verify-effort` (default `medium`)
   - `runs-on` (default `ubuntu-latest`)
   - `enroll` and `reset` (default false; `review-push` only)

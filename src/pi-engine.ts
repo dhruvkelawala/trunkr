@@ -3,7 +3,7 @@
 // of its own, so trunkr's extension owns every tool the model can call.
 import { dirname } from "node:path";
 import type { Change } from "./change.ts";
-import type { Engine, PassUsage, Preflight } from "./engine.ts";
+import type { Engine, PassUsage, Preflight, ReviewFallback } from "./engine.ts";
 import { refusedSubmissions, runPi, type PiLaunchOptions } from "./pi-launch.ts";
 import { sandboxProblem } from "./pi/sandbox.ts";
 import { passWorkspace } from "./sandbox-policy.ts";
@@ -18,6 +18,10 @@ export type PiEngineOptions = PiLaunchOptions & {
   verifyModel: string | null;
   verifyFallbackModel?: string | null;
   effort: string;
+  /** Takes over the review pass when `model` is out at preflight or ends without a report. */
+  reviewFallbackModel?: string | null;
+  /** Null uses `effort`. */
+  reviewFallbackEffort?: string | null;
   verifyEffort: string;
   /** How long preflight waits for each model's answer. Default two minutes. */
   preflightTimeoutMs?: number;
@@ -71,17 +75,27 @@ export async function piVersion(pi: string): Promise<string | null> {
   }
 }
 
-/** Pi prefixes HTTP errors with the status. Match only model errors, never stderr or a refused submission. */
-function unavailable(error: string | null): string | null {
-  if (!error) return null;
-  const status = /^(?:HTTP\s+)?(\d{3})\b/i.exec(error)?.[1];
-  if (status === "401" || status === "403") return null;
-  const words = error.toLowerCase().replace(/[_-]/g, " ");
+/** Pi starts an Anthropic error with the status, and words a Responses one as `<provider> API error (503): …`. */
+const httpStatus = (error: string) => /^(?:HTTP\s+|[\w.-]+ API error \()?(\d{3})\b/i.exec(error)?.[1];
+const wordsOf = (error: string) => error.toLowerCase().replace(/[_-]/g, " ");
+
+/** A wrong key, permission or model name, which switching models would hide. */
+function misconfigured(error: string): boolean {
+  const status = httpStatus(error);
+  if (status === "401" || status === "403") return true;
+  const words = wordsOf(error);
   // Some proxies wrap configuration errors in a retryable status.
-  if (/\b(?:unauthorized|forbidden|authentication (?:error|failed)|invalid credentials)\b/.test(words)) return null;
-  if (/\b(?:invalid|wrong|incorrect|missing|expired|revoked) (?:x )?(?:api )?key\b/.test(words)) return null;
-  if (/\b(?:x )?(?:api )?key (?:is )?(?:invalid|wrong|incorrect|missing|expired|revoked)\b/.test(words)) return null;
-  if (/\b(?:unknown|invalid|unsupported) model\b|\bmodel\b.{0,150}\b(?:not found|does not exist|not supported)\b|\bnot found error\b/.test(words)) return null;
+  return /\b(?:unauthorized|forbidden|authentication (?:error|failed)|invalid credentials)\b/.test(words) ||
+    /\b(?:invalid|wrong|incorrect|missing|expired|revoked) (?:x )?(?:api )?key\b/.test(words) ||
+    /\b(?:x )?(?:api )?key (?:is )?(?:invalid|wrong|incorrect|missing|expired|revoked)\b/.test(words) ||
+    /\b(?:unknown|invalid|unsupported) model\b|\bmodel\b.{0,150}\b(?:not found|does not exist|not supported)\b|\bnot found error\b/.test(words);
+}
+
+/** Match only model errors, never stderr or a refused submission. */
+function unavailable(error: string | null): string | null {
+  if (!error || misconfigured(error)) return null;
+  const status = httpStatus(error);
+  const words = wordsOf(error);
   if (status === "429" || status === "503") return status;
   if (/\btarget_unavailable\b/i.test(error)) return "target_unavailable";
   const exhausted = /\b(quota|capacity)(?: limit)? (?:is |has been )?(?:exceeded|exhausted|depleted|reached|limit reached|unavailable)\b|\bout of (quota|capacity)\b/.exec(words);
@@ -91,8 +105,24 @@ function unavailable(error: string | null): string | null {
   return null;
 }
 
+/**
+ * Why a review session that left no report may go to the fallback model, or null when it may not. A wrong
+ * setting, a forbidden tool, malformed submissions and trunkr's own stop all stay visible failures.
+ */
+function reviewGap(ran: Awaited<ReturnType<typeof runPi>>): string | null {
+  if (ran.output !== null || ran.aborted || ran.stoppedFor || !ran.ready || ran.gaveUp) return null;
+  if (!ran.modelError) return ran.code === 0 || ran.code === null ? "no-report" : null;
+  // A safety filter can answer with any status, including 403.
+  if (/\bcyber ?security\b|\bcyber policy\b|\bcontent (?:filter|policy)\b|\bflagged (?:for|as|by)\b|\bsafety (?:filter|policy|system)\b|\busage polic(?:y|ies)\b/.test(wordsOf(ran.modelError))) return "refused";
+  if (misconfigured(ran.modelError)) return null;
+  return unavailable(ran.modelError) ?? "error";
+}
+
 export function piEngine(options: PiEngineOptions): Engine {
   const usage: PassUsage[] = [];
+  const backup = options.reviewFallbackModel && options.reviewFallbackModel !== options.model ? options.reviewFallbackModel : null;
+  // Once set, every later review session in this run uses the fallback, so a run switches at most once.
+  let switched: ReviewFallback | null = null;
   const primary = options.verifyModel ?? options.model;
   let verifyModel = primary;
 
@@ -106,10 +136,21 @@ export function piEngine(options: PiEngineOptions): Engine {
     signal.throwIfAborted();
     const ran = await runPi(launch, input, signal);
     if (ran.usage) usage.push({ pass: name, ...ran.usage });
+    const gap = name === "review" && backup && !switched && !signal.aborted ? reviewGap(ran) : null;
+    if (gap) {
+      switched = { model: backup!, primary: options.model, status: gap };
+      return review(input, signal);
+    }
     const problem = failure(ran, name);
     if (problem) throw ran.gaveUp ? new InvalidOutput(problem) : new Error(problem);
     return ran.output as string;
   }
+
+  const review = (input: { change: Change; prompt: string; schema: object }, signal: AbortSignal) =>
+    pass("review", {
+      change: input.change, prompt: input.prompt, schema: input.schema, model: switched?.model ?? options.model,
+      effort: switched ? options.reviewFallbackEffort || options.effort : options.effort,
+    }, signal);
 
   /** One session per model with the real report schema, so a wrong URL, key, model or tool handling fails before a review. */
   async function probe(model: string, signal: AbortSignal, schema: object): Promise<Preflight & { outage?: string | null }> {
@@ -141,25 +182,37 @@ export function piEngine(options: PiEngineOptions): Engine {
       const sandbox = await sandboxProblem(options.bwrap);
       if (sandbox) return { ok: false, reason: sandbox };
       verifyModel = primary;
-      const review = await probe(options.model, signal, schema);
-      if (!review.ok) return review;
-      const verify = primary === options.model ? review : await probe(primary, signal, schema);
+      switched = null;
+      const probed = new Map<string, ReturnType<typeof probe>>();
+      const check = (model: string) => {
+        const known = probed.get(model) ?? probe(model, signal, schema);
+        probed.set(model, known);
+        return known;
+      };
+      const first = await check(options.model);
+      if (!first.ok) {
+        if (!backup || !first.outage || signal.aborted) return first;
+        const second = await check(backup);
+        if (!second.ok) return { ok: false, reason: `${first.reason}; the fallback also failed: ${second.reason}` };
+        switched = { model: backup, primary: options.model, status: first.outage };
+      }
+      const verify = await check(primary);
       if (verify.ok) return { ok: true, verification: { verify_model: primary } };
 
       const fallback = options.verifyFallbackModel;
       if (!fallback || fallback === primary || !verify.outage || signal.aborted) return verify;
-      // A healthy review model already passed the same strict probe.
-      const backup = fallback === options.model ? review : await probe(fallback, signal, schema);
-      if (!backup.ok) return backup;
+      const spare = await check(fallback);
+      if (!spare.ok) return spare;
       verifyModel = fallback;
       return { ok: true, verification: { verify_model: fallback, verify_fallback: { primary, status: verify.outage } } };
     },
     review: ({ prompt, schema, change }, signal) =>
-      pass("review", { change, prompt: prompt + hostNote("report"), schema, model: options.model, effort: options.effort }, signal),
+      review({ change, prompt: prompt + hostNote("report"), schema }, signal),
     walkthrough: ({ prompt, schema, change }, signal) =>
       pass("walkthrough", { change, prompt: prompt + hostNote("walkthrough"), schema, model: verifyModel, effort: options.verifyEffort }, signal),
     verify: ({ prompt, schema, change }, signal) =>
       pass("verify", { change, prompt: prompt + hostNote("list of verdicts"), schema, model: verifyModel, effort: options.verifyEffort }, signal),
+    reviewFallback: () => switched,
     usage: () => [...usage],
   };
 }

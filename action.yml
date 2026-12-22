@@ -25,6 +25,12 @@ inputs:
   effort:
     description: Review effort
     default: xhigh
+  review-fallback-model:
+    description: Optional reviewer when the review model is out, refuses or stops without a report
+    default: ''
+  review-fallback-effort:
+    description: Effort for the fallback reviewer (defaults to effort)
+    default: ''
   verify-model:
     description: Pi verifier (defaults to claude-opus-5-5)
     default: ''
@@ -86,6 +92,8 @@ runs:
         TRUNKR_MODEL: ${{ inputs.model }}
         TRUNKR_MODEL_KEY: ${{ inputs.model-key }}
         TRUNKR_EFFORT: ${{ inputs.effort }}
+        TRUNKR_REVIEW_FALLBACK_MODEL: ${{ inputs.review-fallback-model }}
+        TRUNKR_REVIEW_FALLBACK_EFFORT: ${{ inputs.review-fallback-effort }}
         TRUNKR_VERIFY_MODEL: ${{ inputs.verify-model }}
         TRUNKR_VERIFY_FALLBACK_MODEL: ${{ inputs.verify-fallback-model }}
         TRUNKR_VERIFY_EFFORT: ${{ inputs.verify-effort }}

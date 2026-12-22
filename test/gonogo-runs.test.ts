@@ -79,6 +79,7 @@ describe("the engine a replay records", () => {
   });
 
   test("refuses an outage fallback that could mix verifiers in calibrated replays", () => {
+    expect(() => engineInputs({ ...settings, TRUNKR_REVIEW_FALLBACK_MODEL: "gpt-backup" }, "1.7.0")).toThrow("TRUNKR_REVIEW_FALLBACK_MODEL");
     expect(() => engineInputs({ ...settings, TRUNKR_VERIFY_FALLBACK_MODEL: "gpt-backup" }, "1.7.0")).toThrow("TRUNKR_VERIFY_FALLBACK_MODEL");
   });
 

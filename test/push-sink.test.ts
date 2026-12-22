@@ -75,6 +75,18 @@ async function setup() {
   };
 }
 
+test("the push check, issue, checkpoint and job summary record a reviewer switch", async () => {
+  const h = await setup();
+  await h.commit();
+  const switched = { model: "gpt-backup", primary: "gpt-astra", status: "no-report" };
+  const result = await h.run({ engine: () => ({ ...fakeEngine({ review: report([finding()]) }), reviewFallback: () => switched }) });
+  const line = "Review switched to gpt-backup because gpt-astra stopped without a report";
+  expect(h.mirror().review_fallback).toEqual(switched);
+  expect(result.usage.join("\n")).toContain(line);
+  await h.run();
+  for (const body of [h.issue().body, h.findings()[0]!.write.output.summary]) expect(body).toContain(line);
+}, subprocessTimeout);
+
 test("the push check, issue, checkpoint and job summary record a verifier switch", async () => {
   const h = await setup();
   await h.commit();

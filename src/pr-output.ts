@@ -1,7 +1,7 @@
 import type { Change } from "./change.ts";
 import { actOn, renderState, score, withoutCompactHistory, type FindingsState, type KeyedFinding, type StateFinding } from "./findings.ts";
 import { plainFlowchart } from "./flowchart.ts";
-import { location, quotePath, verifyNotice, type Outcome } from "./format.ts";
+import { location, quotePath, modelNotices, type Outcome } from "./format.ts";
 import { git } from "./git.ts";
 import { markers } from "./markers.ts";
 import type { InlineComment } from "./pr-forge.ts";
@@ -126,11 +126,11 @@ export function interruptedReview(status: "failed" | "stopped", reason: string) 
 }
 
 function headline(outcome: Outcome, coverage: Outcome["coverage"], concise = false) {
-  if (outcome.status !== "complete") return blocks(interruptedReview(outcome.status, outcome.reason ?? "unknown reason"), verifyNotice(outcome));
+  if (outcome.status !== "complete") return blocks(interruptedReview(outcome.status, outcome.reason ?? "unknown reason"), modelNotices(outcome));
   const result = coverage ? score(outcome.findings, coverage) : outcome.score;
   const heading = `## trunkr review${result ? ` · Confidence ${result.score}/5` : ""}`;
   const worst = outcome.findings[0]; // advance orders fixes before notes, worst first.
-  const scope = concise ? "" : blocks(result?.scope ?? "", verifyNotice(outcome));
+  const scope = concise ? "" : blocks(result?.scope ?? "", modelNotices(outcome));
   if (!worst) {
     const limit = coverage?.status === "nothing-selected" ? " No reviewable files selected." : "";
     return `${heading}\n\n> [!TIP]\n> No open findings.${limit} ${scope}`.trimEnd();
@@ -233,10 +233,13 @@ function files(outcome: Outcome, coverage: Outcome["coverage"]) {
     }
     const missing = total - reviewed - skipped.length;
     if (missing > 0) lines.push("", `The reviewer gave no reason for ${missing} file${missing === 1 ? "" : "s"}.`);
-    if (coverage.context_limits?.length) lines.push("", "Context limits:", "", ...coverage.context_limits.map((limit) => `- ${prose(limit)}`));
   }
+  // A review can read every file and still say what it could not check.
+  const limits = coverage.context_limits?.length ?? 0;
+  if (limits) lines.push("", "Context limits:", "", ...coverage.context_limits!.map((limit) => `- ${prose(limit)}`));
   const exclusions = leftOut.length ? ` · ${leftOut.length} left out` : "";
-  return fold(`<b>Files</b> · ${reviewed} reviewed${exclusions}`, lines.join("\n").trim() || "No files selected.");
+  const limited = limits ? ` · ${limits} context limit${limits === 1 ? "" : "s"}` : "";
+  return fold(`<b>Files</b> · ${reviewed} reviewed${exclusions}${limited}`, lines.join("\n").trim() || "No files selected.");
 }
 
 const compact = (n: number) => n < 1000 ? String(n) : `${Number((n / 1000).toFixed(1))}k`;
@@ -326,7 +329,7 @@ type Layout = {
   recheck: boolean;
   interactionCount?: number;
 };
-type SummaryInputs = Pick<Outcome, "engine" | "model" | "verify_model" | "verify_fallback" | "verify_ran" | "dropped" | "selection" | "coverage" | "usage" | "walkthrough">;
+type SummaryInputs = Pick<Outcome, "engine" | "model" | "review_fallback" | "verify_model" | "verify_fallback" | "verify_ran" | "dropped" | "selection" | "coverage" | "usage" | "walkthrough">;
 
 function refreshMarker(outcome: Outcome, coverage: Outcome["coverage"], layout: Layout, notices: string[]) {
   const { engine, model, verify_ran, dropped, selection, usage, walkthrough } = outcome;
@@ -340,6 +343,7 @@ function refreshMarker(outcome: Outcome, coverage: Outcome["coverage"], layout: 
   for (const item of skipped ?? []) linked.add(item.path);
   const inputs: SummaryInputs = {
     engine, model, verify_ran, dropped,
+    ...(outcome.review_fallback && { review_fallback: outcome.review_fallback }),
     ...(outcome.verify_model && { verify_model: outcome.verify_model }),
     ...(outcome.verify_fallback && { verify_fallback: outcome.verify_fallback }),
     selection: selection && { selected: selection.selected.filter(item => linked.has(item.path)), leftOut: selection.leftOut },

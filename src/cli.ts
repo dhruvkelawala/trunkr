@@ -50,7 +50,9 @@ findings, write report.json and summary.md, and exit 0 once the review starts.
 The model is reached through TRUNKR_MODEL_URL, TRUNKR_MODEL and TRUNKR_MODEL_KEY.
 The engine is Pi (installed by ci/install-pi.sh, or TRUNKR_PI), whose verify pass
 uses TRUNKR_VERIFY_MODEL (default claude-opus-5-5). TRUNKR_VERIFY_FALLBACK_MODEL
-opts into a backup on preflight outages. TRUNKR_ENGINE=codex runs
+opts into a backup on preflight outages. TRUNKR_REVIEW_FALLBACK_MODEL (at
+TRUNKR_REVIEW_FALLBACK_EFFORT) redoes a review whose model is out, refuses or
+stops without a report. TRUNKR_ENGINE=codex runs
 Codex from TRUNKR_CODEX or PATH (installed by ci/install-codex.sh) instead.
 TRUNKR_EFFORT and TRUNKR_VERIFY_EFFORT default to xhigh and medium.
 `;
@@ -147,6 +149,8 @@ async function engineFor(repo: string | null, runDir: string, env: Record<string
     bwrap: env.TRUNKR_BWRAP || Bun.which("bwrap") || `${dirname(dirname(codex))}/codex-resources/bwrap`,
     verifyModel: choice.verifyModel,
     verifyFallbackModel: env.TRUNKR_VERIFY_FALLBACK_MODEL || null,
+    reviewFallbackModel: env.TRUNKR_REVIEW_FALLBACK_MODEL || null,
+    reviewFallbackEffort: env.TRUNKR_REVIEW_FALLBACK_EFFORT || null,
     ...shared,
   });
 }
@@ -265,6 +269,7 @@ async function reviewPr(options: Record<string, string>, from: string): Promise<
         endpoint: env.TRUNKR_MODEL_URL, effort: env.TRUNKR_EFFORT || "xhigh",
         verifyEffort: env.TRUNKR_VERIFY_EFFORT || "medium", engine: engineChoice(env),
         fallback: env.TRUNKR_VERIFY_FALLBACK_MODEL || null,
+        reviewFallback: env.TRUNKR_REVIEW_FALLBACK_MODEL || null, reviewFallbackEffort: env.TRUNKR_REVIEW_FALLBACK_EFFORT || null,
       },
       triageState: env.TRUNKR_TRIAGE_STATE === "true",
       resolveThreads: !!env.TRUNKR_APP_SLUG && env.TRUNKR_RESOLVE_THREADS === "true",

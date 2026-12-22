@@ -1,6 +1,6 @@
 import { displayName } from "./brand.ts";
 import type { ChangedPath, Snapshot, Sourced } from "./change.ts";
-import type { PassTiming, PassUsage, Verification } from "./engine.ts";
+import type { PassTiming, PassUsage, ReviewFallback, Verification } from "./engine.ts";
 import { actOn, renderState, type FindingsState, type KeyedFinding, type Since, type StateFinding } from "./findings.ts";
 import { markers } from "./markers.ts";
 import type { Finding, Report, Walkthrough } from "./report.ts";
@@ -12,7 +12,9 @@ export type Outcome = Partial<Verification> & {
   head: string | null;
   base: string | null;
   engine: string;
+  /** The model that reviewed, or was last asked to. */
   model: string | null;
+  review_fallback?: ReviewFallback;
   /** This review's verified findings and earlier ones still open, fixes before notes. */
   findings: KeyedFinding[];
   fix_count: number | null;
@@ -87,13 +89,27 @@ export function snapshotLines(snapshot: Snapshot): string[] {
 
 const short = (sha: string) => `\`${sha.slice(0, 12)}\``;
 
-/** A single line, including when a configured model name contains Markdown. */
-export function verifyNotice({ verify_model, verify_fallback, verify_ran }: Partial<Verification> & { verify_ran?: boolean }): string {
-  if (!verify_model || !verify_fallback) return "";
-  const plain = (name: string) => name.replace(/[\r\n]/g, " ").replace(/[^a-zA-Z0-9 ._:/+-]/gu, char => `&#${char.codePointAt(0)};`).replaceAll("&#64;", "@\u200b");
-  const model = plain(verify_model);
-  const choice = verify_ran ? `Verify ran on ${model}` : `Selected ${model} for verify`;
-  return `${choice} because ${plain(verify_fallback.primary)} was unavailable (${plain(verify_fallback.status)})`;
+const plain = (name: string) => name.replace(/[\r\n]/g, " ").replace(/[^a-zA-Z0-9 ._:/+-]/gu, char => `&#${char.codePointAt(0)};`).replaceAll("&#64;", "@\u200b");
+
+const reviewGaps: Record<string, string> = {
+  refused: "refused the review", "no-report": "stopped without a report", error: "failed partway through the review",
+};
+
+/** One line per model switch, including when a configured model name contains Markdown. */
+export function modelNotices({ verify_model, verify_fallback, verify_ran, review_fallback }:
+  Partial<Verification> & { verify_ran?: boolean; review_fallback?: ReviewFallback }): string {
+  const lines: string[] = [];
+  if (review_fallback) {
+    const { model, primary, status } = review_fallback;
+    const why = Object.hasOwn(reviewGaps, status) ? reviewGaps[status] : `was unavailable (${plain(status)})`;
+    lines.push(`Review switched to ${plain(model)} because ${plain(primary)} ${why}`);
+  }
+  if (verify_model && verify_fallback) {
+    const model = plain(verify_model);
+    const choice = verify_ran ? `Verify ran on ${model}` : `Selected ${model} for verify`;
+    lines.push(`${choice} because ${plain(verify_fallback.primary)} was unavailable (${plain(verify_fallback.status)})`);
+  }
+  return lines.join("\n\n");
 }
 
 export function format(outcome: Outcome): Formatted {
@@ -107,7 +123,7 @@ export function format(outcome: Outcome): Formatted {
     const { score, reason, scope } = outcome.score;
     lines.push(`**Confidence ${score}/5** · ${openNotes(outcome.findings)} · ${reason}. ${scope}`, "");
   }
-  const notice = verifyNotice(outcome);
+  const notice = modelNotices(outcome);
   if (notice) lines.push(notice, "");
   if (outcome.since) {
     const { head, new: fresh, stillOpen, fixed } = outcome.since;
@@ -160,10 +176,10 @@ export function format(outcome: Outcome): Formatted {
       }
       const missing = coverage.selected_files - coverage.reviewed_files - skipped.length;
       if (missing > 0) lines.push("", `The reviewer gave no reason for ${missing} file${missing === 1 ? "" : "s"}.`);
-      if (coverage.context_limits?.length) {
-        lines.push("", "Context limits:", "");
-        for (const limit of coverage.context_limits) lines.push(`- ${limit}`);
-      }
+    }
+    if (coverage?.context_limits?.length) {
+      lines.push("", "Context limits:", "");
+      for (const limit of coverage.context_limits) lines.push(`- ${limit}`);
     }
     if (leftOut.length) {
       lines.push("", `Left out (${leftOut.length}):`, "");

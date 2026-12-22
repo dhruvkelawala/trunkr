@@ -14,6 +14,14 @@ on:
       effort:
         type: string
         default: xhigh
+      review-fallback-model:
+        description: Optional reviewer when the review model is out, refuses or stops without a report
+        type: string
+        default: ''
+      review-fallback-effort:
+        description: Effort for the fallback reviewer (defaults to effort)
+        type: string
+        default: ''
       verify-model:
         description: Pi verifier (defaults to claude-opus-5-5)
         type: string
@@ -147,6 +155,8 @@ jobs:
           model: ${{ inputs.model }}
           model-key: ${{ secrets.model-key }}
           effort: ${{ inputs.effort }}
+          review-fallback-model: ${{ inputs.review-fallback-model }}
+          review-fallback-effort: ${{ inputs.review-fallback-effort }}
           verify-model: ${{ inputs.verify-model }}
           verify-fallback-model: ${{ inputs.verify-fallback-model }}
           verify-effort: ${{ inputs.verify-effort }}

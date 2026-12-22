@@ -52,7 +52,7 @@ trunkr review
 ```sh
 ci/install-codex.sh ~/.local/share/trunkr     # prints the path of bin/codex
 export TRUNKR_ENGINE=codex TRUNKR_CODEX=~/.local/share/trunkr/codex/bin/codex
-unset TRUNKR_VERIFY_MODEL TRUNKR_VERIFY_FALLBACK_MODEL  # Codex uses TRUNKR_MODEL for both passes
+unset TRUNKR_VERIFY_MODEL TRUNKR_VERIFY_FALLBACK_MODEL TRUNKR_REVIEW_FALLBACK_MODEL  # Codex uses TRUNKR_MODEL for both passes
 trunkr review
 ```
 
@@ -62,11 +62,15 @@ The `review-pr` and `review-push` workflows and the review action accept these o
 
 | Input | Environment variable | Default | Use |
 | --- | --- | --- | --- |
+| `review-fallback-model` | `TRUNKR_REVIEW_FALLBACK_MODEL` | Empty (off) | Redo the review once with this model if the review model is unavailable at preflight, refuses, or stops without a report. |
+| `review-fallback-effort` | `TRUNKR_REVIEW_FALLBACK_EFFORT` | Same as `effort` | Set the effort for the fallback reviewer. |
 | `verify-model` | `TRUNKR_VERIFY_MODEL` | `claude-opus-5-5` | Choose the model for verification, rechecks and walkthroughs. |
 | `verify-fallback-model` | `TRUNKR_VERIFY_FALLBACK_MODEL` | Empty (off) | Switch only if the verifier is unavailable at preflight and this model passes the same check. |
 | `verify-effort` | `TRUNKR_VERIFY_EFFORT` | `medium` | Set the effort for the selected verifier. |
 
 trunkr’s measured accuracy was calibrated with `claude-opus-5-5` as verifier, so a fallback is uncalibrated and intended only for outages.
+
+The summary names the model that reviewed and why trunkr switched. A wrong key or model name never triggers a switch, and if the fallback fails too, the review shows as failed. trunkr can't detect a review that leaves something out without saying so.
 
 ### Review rebased pull requests
 

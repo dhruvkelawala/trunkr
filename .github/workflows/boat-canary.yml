@@ -226,7 +226,7 @@ jobs:
           report_dir=$(mktemp -d "$RUNNER_TEMP/boat-review.XXXXXX")
           trap 'rm -f -- "$sample"; rm -rf -- "$report_dir"' EXIT
           printf 'export function divide(total: number, count: number): number {\n  return total * count;\n}\n' > "$sample"
-          if ! env -u TRUNKR_ENGINE -u TRUNKR_VERIFY_MODEL -u TRUNKR_VERIFY_FALLBACK_MODEL bin/trunkr review --out "$report_dir" >/dev/null 2>&1; then
+          if ! env -u TRUNKR_ENGINE -u TRUNKR_VERIFY_MODEL -u TRUNKR_VERIFY_FALLBACK_MODEL -u TRUNKR_REVIEW_FALLBACK_MODEL bin/trunkr review --out "$report_dir" >/dev/null 2>&1; then
             echo 'The real review command failed.' >&2
             exit 1
           fi

@@ -2,7 +2,7 @@ import { writeFile } from "node:fs/promises";
 import type { Change } from "./change.ts";
 import { refusingEngine, type Engine } from "./engine.ts";
 import type { FindingsState, StateFinding } from "./findings.ts";
-import { verifyNotice } from "./format.ts";
+import { modelNotices } from "./format.ts";
 import { retryGitHub } from "./forge.ts";
 import { git } from "./git.ts";
 import { Pipeline, systemClock, type Clock, type PipelineConfig } from "./pipeline.ts";
@@ -97,12 +97,12 @@ export function pushSink(chunk: Extract<Chunk, { kind: "review" }>, state: PushS
     async localState() { return previous; },
     async deliver({ outcome }, change) {
       usage = [
-        verifyNotice(outcome),
+        modelNotices(outcome),
         outcome.usage.length ? `Tokens for ${span(attempt)}\n\n${tokenUsage(outcome, previous, attempt.head)}` : "",
       ].filter(Boolean).join("\n\n");
       if (outcome.status !== "complete" || !change || !outcome.state) {
         await finish(failure);
-        const notice = [`> [!CAUTION]\n> Review ${span(attempt)} · ${failure}`, verifyNotice(outcome)].filter(Boolean).join("\n\n");
+        const notice = [`> [!CAUTION]\n> Review ${span(attempt)} · ${failure}`, modelNotices(outcome)].filter(Boolean).join("\n\n");
         await write.publish(atCursor(chunk, state), state, freshLoss, undefined, notice, chunk.tip);
         return;
       }
@@ -114,6 +114,7 @@ export function pushSink(chunk: Extract<Chunk, { kind: "review" }>, state: PushS
           record.verify_fallback = outcome.verify_fallback;
           record.verify_ran = outcome.verify_ran;
         }
+        if (outcome.review_fallback) record.review_fallback = outcome.review_fallback;
         const saved = await write.checkpoint(record, next);
         durable = true;
         await finish("succeeded");

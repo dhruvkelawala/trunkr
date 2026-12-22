@@ -171,6 +171,7 @@ test("the CLI writes the dry-run output to GITHUB_STEP_SUMMARY and sends only Gi
       { TRUNKR_MODEL_URL: "https://model.example.invalid/v1" }, { TRUNKR_MODEL: "another-model" },
       { TRUNKR_EFFORT: "low" }, { TRUNKR_VERIFY_EFFORT: "high" }, { TRUNKR_ENGINE: "codex" },
       { TRUNKR_VERIFY_MODEL: "other-verifier" }, { TRUNKR_VERIFY_FALLBACK_MODEL: "backup" },
+      { TRUNKR_REVIEW_FALLBACK_MODEL: "backup" }, { TRUNKR_REVIEW_FALLBACK_EFFORT: "high" },
     ];
     for (const settings of changes) {
       await Bun.write(summaryFile, "");

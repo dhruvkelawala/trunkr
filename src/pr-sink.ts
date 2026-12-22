@@ -1,6 +1,6 @@
 import { StopReview, type Change } from "./change.ts";
 import { actOn, parseState, renderState, withoutCompactHistory, withoutTriage, type FindingsState, type StateFinding } from "./findings.ts";
-import { verifyNotice, type Formatted, type Outcome } from "./format.ts";
+import { modelNotices, type Formatted, type Outcome } from "./format.ts";
 import { retryGitHub } from "./forge.ts";
 import { markers } from "./markers.ts";
 import { GitHubWriteError, type InlineComment, type PrComment, type PrForge, type PrThread } from "./pr-forge.ts";
@@ -118,7 +118,7 @@ export function prSink({
   }
 
   const stopped = (reason: string, outcome: Outcome) =>
-    appendSummary([interruptedReview("stopped", redact(reason, secrets)), verifyNotice(outcome)].filter(Boolean).join("\n\n") + "\n");
+    appendSummary([interruptedReview("stopped", redact(reason, secrets)), modelNotices(outcome)].filter(Boolean).join("\n\n") + "\n");
 
   return {
     prReview: {

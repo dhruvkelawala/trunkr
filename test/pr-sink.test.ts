@@ -138,6 +138,17 @@ describe("PR review delivery", () => {
     expect(body).not.toContain("other.ts");
   }, subprocessTimeout);
 
+  test("shows what a review could not check even when it read every file", async () => {
+    const f = await fixture();
+    const review = JSON.parse(report([]));
+    review.coverage.context_limits = ["Did not assess how the check could be bypassed"];
+    await f.run(fakeEngine({ review: JSON.stringify(review) }));
+    const body = f.summaries[0]!.body;
+    expect(body).toMatch(/<b>Files<\/b> · \d+ reviewed.* · 1 context limit</);
+    expect(body).toContain("Context limits:\n\n- Did not assess how the check could be bypassed");
+    expect(body).not.toContain("Not reviewed");
+  }, subprocessTimeout);
+
   test("posts one advisory review on changed lines, keeps notes in state and edits one summary on rerun", async () => {
     const f = await fixture();
     await f.repo.write(".github/workflows/review.yml", "name: Review\n");
@@ -732,6 +743,20 @@ describe("comment-triggered triage refresh", () => {
       expect(summary.body.length).toBeLessThanOrEqual(65_536);
     }, subprocessTimeout);
   }
+
+  test("the PR, job summary and triage refresh keep the reviewer switch", async () => {
+    const f = await fixture();
+    const switched = { model: "gpt-backup", primary: "gpt-astra", status: "refused" };
+    await f.run({ ...fakeEngine({ review: report([finding()]) }), reviewFallback: () => switched }, triage);
+    f.commands.push(command(body));
+    f.issues.add(42);
+    await refreshTriage(target, f.forge, signal());
+    expect(f.writes).toContain("edit summary");
+    for (const text of [f.previews[0]!, f.summaries[0]!.body]) {
+      expect(text).toContain("Review switched to gpt-backup because gpt-astra refused the review");
+      expect(text).toContain("model gpt-backup");
+    }
+  }, subprocessTimeout);
 
   test("the PR, job summary and triage refresh keep the verifier switch and model", async () => {
     const f = await fixture();

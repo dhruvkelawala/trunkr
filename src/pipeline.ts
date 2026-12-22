@@ -291,6 +291,8 @@ async function run(source: ChangeSource, config: PipelineConfig, engine: Engine,
     Object.assign(outcome, verification);
     if (outcome.status === "complete" && outcome.state) outcome.state.verify_model = verification.verify_model;
   }
+  const switched = engine.reviewFallback?.();
+  if (switched) Object.assign(outcome, { model: switched.model, review_fallback: switched });
   const stoppedAt = clock.now();
   outcome.timings = [...timings, ...[...inFlight].map(({ pass, started }) => ({ pass, ms: stoppedAt - started }))];
   inFlight.clear();

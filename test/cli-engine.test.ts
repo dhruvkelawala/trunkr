@@ -178,6 +178,7 @@ describe("trunkr review's engine settings", () => {
   const refusals: [string, Record<string, string>, string][] = [
     ["an engine it doesn't have", { TRUNKR_ENGINE: "claude" }, 'TRUNKR_ENGINE is "claude"; use pi or codex'],
     ["a fallback the Codex engine would ignore", { TRUNKR_ENGINE: "codex", TRUNKR_VERIFY_FALLBACK_MODEL: "gpt-backup" }, "TRUNKR_VERIFY_FALLBACK_MODEL is set, but only the Pi engine honours it"],
+    ["a review fallback the Codex engine would ignore", { TRUNKR_ENGINE: "codex", TRUNKR_REVIEW_FALLBACK_MODEL: "gpt-backup" }, "TRUNKR_REVIEW_FALLBACK_MODEL is set, but only the Pi engine honours it"],
     ["a verify model the Codex engine would ignore", { TRUNKR_ENGINE: "codex", TRUNKR_VERIFY_MODEL: "claude-opus-5-5" }, "TRUNKR_VERIFY_MODEL is set, but only the Pi engine honours it"],
   ];
   for (const [what, settings, reason] of refusals) {

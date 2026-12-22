@@ -139,7 +139,7 @@ test("both review workflows pass optional Pi verifier settings through the actio
     const workflow = files.find(entry => entry.file === file)!.workflow;
     const on = workflow.on as { workflow_call: { inputs: Record<string, unknown> } };
     const args = steps(workflow).find(step => step.uses?.startsWith("dhruvkelawala/trunkr@"))?.with;
-    for (const input of ["verify-model", "verify-fallback-model", "verify-effort"]) {
+    for (const input of ["review-fallback-model", "review-fallback-effort", "verify-model", "verify-fallback-model", "verify-effort"]) {
       const value = input === "verify-effort" ? "medium" : "";
       expect(on.workflow_call.inputs[input]).toMatchObject({ type: "string", default: value });
       expect(action.inputs[input]).toMatchObject({ default: value });
