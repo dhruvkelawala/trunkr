@@ -28,12 +28,14 @@ type Inputs = {
   triageState: boolean;
 };
 
-async function configDigest({ policy, ...inputs }: Inputs, change: Change, settings: object) {
-  // Commit IDs change on every rebase. Hash the effective inputs, never the rendered SHA lines or credentials.
-  const { stacks, include, exclude, rules, context } = policy;
+async function configDigest({ policy, engine, model, frequencyChecks, triageState }: Inputs, settings: object) {
+  // Hash the selection policy. The selected files and PR text belong to the change.
+  const { stacks, include, exclude, gitignores, rules, context } = policy;
   const prompts = await Promise.all(["review", "verify", "walkthrough", "pi-system", "interaction"].map(name =>
     Bun.file(`${import.meta.dir}/../prompts/${name}.md`).text()));
-  const data = JSON.stringify({ ...inputs, settings, stacks, include, exclude, rules, context, prompts, text: change.text });
+  const data = JSON.stringify({
+    engine, model, frequencyChecks, triageState, settings, stacks, include, exclude, gitignores, rules, context, prompts,
+  });
   return new Bun.CryptoHasher("sha256").update(data).digest("hex");
 }
 
@@ -162,7 +164,7 @@ export async function assessRebase(change: Change, pr: PrReview, inputs: Inputs,
   const options = { cwd: change.git.GIT_DIR, signal, env: { ...change.git, GIT_NO_LAZY_FETCH: "1", GIT_NO_REPLACE_OBJECTS: "1" } };
   const [patch, digest] = await Promise.all([
     localVerdictPatch(change.base, change.head, change.git.GIT_DIR, signal).catch(() => null),
-    configDigest(inputs, change, pr.settings).catch(() => null),
+    configDigest(inputs, pr.settings).catch(() => null),
   ]);
   const metadata: Metadata = {
     ...(patch && { patch_id: patch.patchId }), trunkr_version: pr.version || version, ...(digest && { config_digest: digest }),

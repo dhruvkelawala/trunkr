@@ -1224,6 +1224,66 @@ describe("opt-in rebase review", () => {
     expect(f.reviews).toEqual([]);
   }, subprocessTimeout);
 
+  for (const field of ["body", "title"] as const) {
+    test(`a pure rebase carries findings after a PR ${field} edit`, async () => {
+      const f = await fixture();
+      await f.run(undefined, scoped);
+      const before = parseState(f.summaries[0]!.body)!;
+      await rebase(f, { "other.ts": "export const x = 3;" });
+      f.pull[field] = "Updated counter description";
+      const engine = fakeEngine({});
+      await f.run(engine, scoped);
+      const after = parseState(f.summaries[0]!.body)!;
+      expect(after.patch_id).toBe(before.patch_id);
+      expect(after.review).toBe("carried");
+      expect(after.carried_from).toBe(before.head);
+      expect(after.config_digest).toBe(before.config_digest);
+      expect(after.findings).toEqual(before.findings);
+      expect(engine.calls).toEqual([]);
+    }, subprocessTimeout);
+  }
+
+  test("the config digest is independent of the PR's selected and excluded files", async () => {
+    const f = await fixture();
+    await f.run(undefined, scoped);
+    const before = parseState(f.summaries[0]!.body)!;
+    await f.repo.write("src/helper.ts", "export const value = 1;");
+    await f.repo.write("data.xyz", "unsupported");
+    await f.repo.git("add", "-A");
+    f.pull.headRefOid = await f.commit(3);
+    await f.run(fakeEngine({ review: report([], 2) }), scoped);
+    const after = parseState(f.summaries[0]!.body)!;
+    expect(after.rebase_fallback).toBe("patch-changed");
+    expect(after.config_digest).toBe(before.config_digest);
+  }, subprocessTimeout);
+
+  test("editing or moving a nested .gitignore on main changes the review policy", async () => {
+    const f = await fixture();
+    await f.repo.write("src/helper.ts", "export const value = 1;");
+    await f.repo.git("add", "-A");
+    f.pull.headRefOid = await f.commit(2);
+    await rebase(f, { "src/.gitignore": "helper.ts\n" });
+    await f.run(fakeEngine({}), scoped);
+    const before = parseState(f.summaries[0]!.body)!;
+
+    // The newly eligible helper needs review even though the PR patch is unchanged.
+    await rebase(f, { "src/.gitignore": "generated/\n" });
+    const engine = fakeEngine({ review: report([], 2) });
+    await f.run(engine, scoped);
+    const edited = parseState(f.summaries[0]!.body)!;
+    expect(edited.patch_id).toBe(before.patch_id);
+    expect(edited.rebase_fallback).toBe("trunkr-changed");
+    expect(engine.prompts[0]).toContain("src/helper.ts");
+
+    await f.repo.git("checkout", "-q", "main");
+    await f.repo.git("rm", "-q", "src/.gitignore");
+    await rebase(f, { "other/.gitignore": "generated/\n" });
+    await f.run(fakeEngine({ review: report([], 2) }), scoped);
+    const moved = parseState(f.summaries[0]!.body)!;
+    expect(moved.patch_id).toBe(edited.patch_id);
+    expect(moved.rebase_fallback).toBe("trunkr-changed");
+  }, subprocessTimeout);
+
   test("an open finding carries without reposting even if its thread disappeared, and docs/spec.md is exempt", async () => {
     const f = await fixture();
     await f.run(undefined, scoped);
@@ -1425,7 +1485,7 @@ describe("opt-in rebase review", () => {
     ["policy", {}, { ".trunkr/context.md": "New instructions" }, "docs"],
     ["rules", {}, { ".trunkr/config.json": '{"rules":[{"path":"**","rule":"Check bounds"}]}' }, "trunkr"],
     ["version", {}, { "lib.ts": "" }, "trunkr"],
-    ["PR description", {}, { "lib.ts": "" }, "trunkr"],
+    ["root ignore policy", {}, { ".gitignore": "generated/" }, "trunkr"],
   ] as const) {
     test(`${name} selects the expected scope on an identical patch`, async () => {
       const f = await fixture(trigger === "overlap" && "src/app.ts" in delta ? "\n".repeat(8) : "");
@@ -1437,7 +1497,6 @@ describe("opt-in rebase review", () => {
       await f.run(fakeEngine({}), scoped);
       const before = parseState(f.summaries[0]!.body)!;
       await rebase(f, delta);
-      if (name === "PR description") f.pull.body = "Synthetic description";
       const engine = fakeEngine({});
       await f.run(engine, { ...scoped, trunkrVersion: name === "version" ? "v2" : "v1" });
       const after = parseState(f.summaries[0]!.body)!;

@@ -22,6 +22,8 @@ export type Policy = {
   rules: NamedRule[];
   /** `.trunkr/context.md`, `CLAUDE.md` and `AGENTS.md`, each under its own heading. */
   context: string;
+  /** Every regular .gitignore used by the selector, in tree order. */
+  gitignores: { path: string; object: string }[];
   /** The subset of `paths` that the policy commit's `.gitignore` files ignore. */
   ignored(paths: string[]): Promise<Set<string>>;
 };
@@ -143,6 +145,7 @@ export async function loadPolicy(change: Change): Promise<Policy> {
     exclude: assembled.exclude,
     rules: assembled.rules,
     context: context.join("\n\n"),
+    gitignores: gitignores.map(({ path, object }) => ({ path, object })),
     async ignored(paths) {
       if (paths.length === 0 || gitignores.length === 0) return new Set();
       const workTree = await mkdtemp(`${tmpdir()}/trunkr-policy-`);
