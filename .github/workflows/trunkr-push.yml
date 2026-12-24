@@ -1,4 +1,7 @@
 # Push-mode review of trunkr itself (#41), from examples/trunkr-push.yml.
+# The review model and effort are set here together, not from vars.TRUNKR_MODEL, so one revert undoes both.
+# If Astra is unavailable, refuses or stops without a report, Sol at high redoes the review once.
+# Claude Opus checks the findings. If it is unavailable when the review starts, Sol checks them instead.
 name: Review pushes
 
 on:
@@ -21,13 +24,17 @@ permissions:
 
 jobs:
   review:
-    uses: dhruvkelawala/trunkr/.github/workflows/review-push.yml@6c6e7327e96f85bbec974a99ac1ea210026de2f3 # v0.0.8
+    uses: dhruvkelawala/trunkr/.github/workflows/review-push.yml@e0086fdfa31bdd16a31f1cd58b7ee51ded6f25d2 # v0.0.14
     with:
       enroll: ${{ inputs.enroll || false }}
       reset: ${{ inputs.reset || false }}
       runs-on: ${{ vars.TRUNKR_RUNS_ON || 'ubuntu-latest' }}
       model-url: ${{ vars.TRUNKR_MODEL_URL }}
-      model: ${{ vars.TRUNKR_MODEL }}
+      model: gpt-6.3-astra
+      effort: medium
+      review-fallback-model: gpt-6.2-sol
+      review-fallback-effort: high
+      verify-fallback-model: gpt-6.2-sol
       app-client-id: ${{ vars.TRUNKR_APP_CLIENT_ID }}
       ts-client-id: ${{ vars.TRUNKR_TS_PUSH_CLIENT_ID }}
       ts-audience: ${{ vars.TRUNKR_TS_PUSH_AUDIENCE }}
