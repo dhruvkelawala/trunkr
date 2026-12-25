@@ -1047,7 +1047,7 @@ describe("opt-in rebase review", () => {
     await f.repo.write("cli.ts", shebang + "export const cli = true;");
     await f.repo.git("add", "cli.ts");
     f.pull.headRefOid = await f.commit(2);
-    await f.run(undefined, scoped);
+    await f.run(fakeEngine({ review: report([finding()], 2) }), scoped);
     await rebase(f, { "tool.js": shebang + "console.log(1);" });
     const engine = fakeEngine({});
     await f.run(engine, scoped);
@@ -1303,7 +1303,8 @@ describe("opt-in rebase review", () => {
     await f.repo.git("add", "-A");
     f.pull.headRefOid = await f.commit(2);
     await rebase(f, { "src/.gitignore": "helper.ts\n" });
-    await f.run(fakeEngine({}), scoped);
+    const ignoring = fakeEngine({});
+    await f.run(ignoring, scoped);
     const before = parseState(f.summaries[0]!.body)!;
 
     // The newly eligible helper needs review even though the PR patch is unchanged.
@@ -1313,7 +1314,9 @@ describe("opt-in rebase review", () => {
     const edited = parseState(f.summaries[0]!.body)!;
     expect(edited.patch_id).toBe(before.patch_id);
     expect(edited.rebase_fallback).toBe("trunkr-changed");
-    expect(engine.prompts[0]).toContain("src/helper.ts");
+    const listed = (prompt: string) => prompt.slice(prompt.indexOf("Selected files"), prompt.indexOf("## Rules")).split("Left out of this review");
+    expect(listed(ignoring.prompts[0]!)[1]).toContain("src/helper.ts");
+    expect(listed(engine.prompts[0]!)[0]).toContain("src/helper.ts");
 
     await f.repo.git("checkout", "-q", "main");
     await f.repo.git("rm", "-q", "src/.gitignore");
@@ -1446,6 +1449,40 @@ describe("opt-in rebase review", () => {
     expect(after.findings[0]?.start_line).toBe(64);
   }, subprocessTimeout);
 
+  test("a review that left a file unread is never carried or narrowed by a rebase", async () => {
+    for (const change of [{ "other.ts": "" }, { "src/caller.ts": 'import "./app";' }]) {
+      const f = await fixture();
+      await f.repo.write("second.ts", "export const b = 1;\n");
+      await f.repo.git("add", "-A");
+      f.pull.headRefOid = await f.commit(2);
+      await f.run(fakeEngine({ review: report([], 1) }), scoped);
+      expect(parseState(f.summaries[0]!.body)?.partial).toBe(true);
+      await rebase(f, change as Record<string, string>);
+      const engine = fakeEngine({ review: report([], 2) });
+      await f.run(engine, scoped);
+      expect(engine.prompts[0]).toContain("## The change");
+      const after = parseState(f.summaries[0]!.body)!;
+      expect(after.rebase_fallback).toBe("incomplete-baseline");
+      expect(after.partial).toBe(undefined);
+    }
+  }, subprocessTimeout);
+
+  test("an interaction keeps a finding on a renamed file whose old name main still imports", async () => {
+    const f = await fixture();
+    await f.repo.git("mv", "src/app.ts", "src/counter.ts");
+    await f.repo.write("src/counter.ts", await f.repo.git("show", `${f.base}:src/app.ts`));
+    await f.repo.git("add", "-A");
+    await f.repo.git("commit", "-qm", "rename");
+    f.pull.headRefOid = (await f.repo.git("rev-parse", "HEAD")).trim();
+    await f.run(fakeEngine({}), scoped);
+    await rebase(f, { "src/caller.ts": 'import "./app";' });
+    const broken = finding({ title: "The new caller imports the old name", path: "src/counter.ts" });
+    await f.run(fakeEngine({ review: report([broken, finding({ title: "Elsewhere", path: "src/counter.ts", start_line: 90, end_line: 90 })]) }), scoped);
+    const state = parseState(f.summaries[0]!.body)!;
+    expect(state.review).toBe("interaction");
+    expect(state.findings.map(({ title }) => title)).toContain(broken.title);
+  }, subprocessTimeout);
+
   test("an interaction summary shows confidence and caution for a high fix", async () => {
     const f = await fixture();
     await f.run(undefined, scoped);
@@ -1495,7 +1532,7 @@ describe("opt-in rebase review", () => {
       if (docs) await f.repo.write("guide.md", "Both values must agree.\n");
       await f.repo.git("add", "-A");
       f.pull.headRefOid = await f.commit(2);
-      await f.run(fakeEngine({}), scoped);
+      await f.run(fakeEngine({ review: report([], docs ? 3 : 2) }), scoped);
       await rebase(f, { "src/caller.ts": 'import "./app";' });
       const verified: string[] = [];
       await f.run(fakeEngine({
@@ -1534,7 +1571,7 @@ describe("opt-in rebase review", () => {
         await f.repo.git("add", "-A");
         f.pull.headRefOid = await f.commit(2);
       }
-      await f.run(fakeEngine({}), scoped);
+      await f.run(fakeEngine({ review: report([], 1 + Object.keys(pr).length) }), scoped);
       const before = parseState(f.summaries[0]!.body)!;
       await rebase(f, delta);
       const engine = fakeEngine({});
@@ -1584,7 +1621,7 @@ describe("opt-in rebase review", () => {
     });
     try {
       const engine = piEngine(piOptions({ runDir: await tempDir(), baseUrl: endpoint.url }));
-      await f.run({ ...fakeEngine({ review: report([finding(), unrelated, declined]) }), name: engine.name }, options);
+      await f.run({ ...fakeEngine({ review: report([finding(), unrelated, declined], 2) }), name: engine.name }, options);
       const before = parseState(f.summaries[0]!.body)!;
       f.threads.length = 0;
       await rebase(f, {
@@ -1670,7 +1707,7 @@ describe("opt-in rebase review", () => {
     await f.repo.git("add", "-A");
     f.pull.headRefOid = await f.commit(2);
     const doc = finding({ path: "guide.md" });
-    await f.run(fakeEngine({ review: report([finding(), doc]) }), scoped);
+    await f.run(fakeEngine({ review: report([finding(), doc], 2) }), scoped);
     await rebase(f, { "api.ts": "export const start = 1;", "api.test.ts": "const excluded = true;", "docs/spec.md": "SPEC-MARKER", ".env": "MAIN-SECRET" });
     const checks: string[][] = [];
     const engine = fakeEngine({

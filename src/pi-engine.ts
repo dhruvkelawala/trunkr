@@ -129,6 +129,8 @@ export function piEngine(options: PiEngineOptions): Engine {
   const backup = options.reviewFallbackModel && options.reviewFallbackModel !== options.model ? options.reviewFallbackModel : null;
   // Once set, every later review session in this run uses the fallback, so a run switches at most once.
   let switched: ReviewFallback | null = null;
+  /** Models that returned a valid report to a probe. */
+  const proven = new Set<string>();
   const primary = options.verifyModel ?? options.model;
   let verifyModel = primary;
 
@@ -144,6 +146,9 @@ export function piEngine(options: PiEngineOptions): Engine {
     if (ran.usage) usage.push({ pass: name, ...ran.usage });
     const gap = name === "review" && backup && !switched && !signal.aborted ? reviewGap(ran) : null;
     if (gap) {
+      // A backup that can't submit any report says nothing about this change, so find out before it reviews one.
+      const ready = proven.has(backup!) ? { ok: true as const } : await probe(backup!, signal, input.schema);
+      if (!ready.ok) throw new Error(`${failure(ran, name)}; the fallback also failed: ${ready.reason}`);
       switched = { model: backup!, primary: options.model, status: gap };
       return review(input, signal);
     }
@@ -172,7 +177,11 @@ export function piEngine(options: PiEngineOptions): Engine {
       // A stopped session says nothing about the model, so it never counts as an outage.
       if (problem) return { ok: false, reason: `${model}: ${problem}`, outage: ran.aborted || signal.aborted ? null : unavailable(ran.modelError) };
       parseReport(ran.output as string);
+      proven.add(model);
       return { ok: true };
+    } catch (error) {
+      if (!(error instanceof InvalidOutput)) throw error;
+      return { ok: false, reason: `${model}: ${error.message}` };
     } finally {
       clearTimeout(timer);
       signal.removeEventListener("abort", onAbort);
@@ -189,6 +198,7 @@ export function piEngine(options: PiEngineOptions): Engine {
       if (sandbox) return { ok: false, reason: sandbox };
       verifyModel = primary;
       switched = null;
+      proven.clear();
       const probed = new Map<string, ReturnType<typeof probe>>();
       const check = (model: string) => {
         const known = probed.get(model) ?? probe(model, signal, schema);

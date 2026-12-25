@@ -63,6 +63,13 @@ async function readEarlier(sink: Sink, signal: AbortSignal): Promise<FindingsSta
 
 type Stage = PassTiming["pass"] | "recheck";
 
+/** Marks a review that left selected files unread, so a later rebase reviews them instead of carrying it. */
+function unread({ coverage, selection }: Outcome): Pick<FindingsState, "partial"> {
+  const partial = !!coverage && !!selection &&
+    (coverage.status === "incomplete" || coverage.reviewed_files < selection.selected.length);
+  return partial ? { partial } : {};
+}
+
 async function review(
   change: Change,
   selection: Selection,
@@ -233,7 +240,7 @@ async function run(source: ChangeSource, config: PipelineConfig, engine: Engine,
         const outcome = await review(change, decision.interaction.selection, rules, earlier, engine, config, schemas, work.signal,
           { clock, deadline: deadlineAt, walkthrough: false, triageState }, timed, decision.interaction);
         const { rebase_triggers: _, ...metadata } = decision.metadata;
-        Object.assign(outcome.state!, metadata);
+        Object.assign(outcome.state!, metadata, unread(outcome));
         return outcome;
       } catch {
         work.signal.throwIfAborted();
@@ -245,7 +252,7 @@ async function run(source: ChangeSource, config: PipelineConfig, engine: Engine,
     const walkthrough = !!(sink.walkthrough || change.snapshot?.pr.value);
     const outcome = await review(change, selection, rules, earlier, engine, config, schemas, work.signal,
       { clock, deadline: deadlineAt, walkthrough, triageState, raisedOn: sink.raisedOn }, timed);
-    if (decision && outcome.state) Object.assign(outcome.state, decision.metadata);
+    if (decision && outcome.state) Object.assign(outcome.state, decision.metadata, unread(outcome));
     return outcome;
   };
   const deadline = clock.sleep(config.deadlineMs, work.signal).then(() => {

@@ -294,29 +294,26 @@ function summaryHeader(state: FindingsState | null, scoped: boolean, marker: str
   const render = (snapshot: FindingsState) => mark + renderState(snapshot) + "\n";
   // This reason describes only the current rendering, even on a carried review.
   const { refresh_unavailable, ...current } = scoped ? state : withoutCompactHistory(state);
-  let snapshot: FindingsState = current;
+  /** The state that keeps the most fixed history within `limit`. With too many open findings it still exceeds it. */
+  const fit = (limit: number): FindingsState => {
+    if (render(current).length <= limit) return current;
+    const { compact_fixed = [], ...rest } = current as FindingsState;
+    const findings = rest.findings.filter(item => item.status !== "fixed");
+    if (!scoped || (!compact_fixed.length && findings.length === rest.findings.length)) return { ...rest, findings };
+    const fixed = rest.findings.filter(item => item.status === "fixed")
+      .map(({ key, path }) => ({ key, path, status: "fixed" as const }));
+    const compact = { ...rest, findings, compact_fixed: [...compact_fixed, ...fixed] };
+    // Even summary-only fixes must leave evidence when their keys no longer fit.
+    return render(compact).length <= limit ? compact : { ...rest, findings, incomplete_baseline: true };
+  };
   const budget = commentLimit - 1000;
-  const stateLimit = budget - marker.length;
-  let header = render(snapshot);
-  if (header.length > stateLimit) {
-    const { compact_fixed = [], ...rest } = snapshot;
-    const findings = snapshot.findings.filter(item => item.status !== "fixed");
-    snapshot = { ...rest, findings };
-    if (scoped && (compact_fixed.length || findings.length < rest.findings.length)) {
-      const fixed = rest.findings.filter(item => item.status === "fixed")
-        .map(({ key, path }) => ({ key, path, status: "fixed" as const }));
-      snapshot.compact_fixed = [...compact_fixed, ...fixed];
-      // Even summary-only fixes must leave evidence when their keys no longer fit.
-      if (render(snapshot).length > stateLimit) snapshot = { ...rest, findings, incomplete_baseline: true };
-    }
-    header = render(snapshot);
-  }
-  if (header.length > budget) throw new SummaryTooLarge("open findings exceed GitHub's summary comment limit");
-  if (header.length > stateLimit) {
-    // Spend part of the visible reserve on the reason, never the open finding budget.
-    return { header: render({ ...snapshot, refresh_unavailable: "state-too-large" }), refreshNotice: refreshTooLarge };
-  }
-  return { header: header + marker, refreshNotice: "" };
+  const beside = render(fit(budget - marker.length));
+  if (beside.length + marker.length <= budget) return { header: beside + marker, refreshNotice: "" };
+  // Without the marker there is room for more history, so don't drop what only the marker pushed out.
+  const alone = fit(budget);
+  if (render(alone).length > budget) throw new SummaryTooLarge("open findings exceed GitHub's summary comment limit");
+  // Spend part of the visible reserve on the reason, never the open finding budget.
+  return { header: render({ ...alone, refresh_unavailable: "state-too-large" }), refreshNotice: refreshTooLarge };
 }
 
 // The state owns the findings. Save only the remaining display inputs, never the

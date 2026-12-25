@@ -298,6 +298,32 @@ describe("the Pi engine", () => {
     }
   }, piTimeout);
 
+  test("a backup's bad report counts against the change only once a probe shows it can submit one", async () => {
+    const nonsense = { calls: [["submit_output", { nonsense: true }]] as Call[] };
+    for (const [works, cause] of [[false, "infra"], [true, "invalid-output"]] as const) {
+      const endpoint = modelEndpoint(({ body }) => {
+        const backup = body.model === "gpt-backup";
+        if (JSON.stringify(body).includes("connectivity check")) return backup && !works ? nonsense : submitEmpty;
+        return backup ? nonsense : Response.json({ error: { message: "flagged for possible cybersecurity risk" } }, { status: 400 });
+      });
+      try {
+        const repo = await makeRepo();
+        await repo.write("src/app.ts", "export const a = 7;\n");
+        const runDir = await tempDir();
+        const engine = piEngine(piOptions({ runDir, baseUrl: endpoint.url, reviewFallbackModel: "gpt-backup" }));
+        const causes: string[] = [];
+        const { warning } = await Pipeline.run(localTree({ repo: repo.dir, runDir }), config({ onFailure: (why) => causes.push(why) }), engine, recordingSink(), fakeClock());
+        expect(causes).toEqual([cause]);
+        expect(warning?.includes("the fallback also failed: gpt-backup: ")).toBe(!works);
+        // A backup that fails its probe never sees the change.
+        const reviewed = endpoint.requests.some(({ body }) => body.model === "gpt-backup" && !JSON.stringify(body).includes("connectivity check"));
+        expect(reviewed).toBe(works);
+      } finally {
+        endpoint.stop();
+      }
+    }
+  }, piTimeout);
+
   describe("preflight", () => {
     const preflight = async (baseUrl: string, overrides: Partial<PiEngineOptions> = {}) =>
       piEngine(piOptions({ runDir: await tempDir(), baseUrl, ...overrides })).preflight(new AbortController().signal);

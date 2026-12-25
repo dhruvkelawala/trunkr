@@ -153,7 +153,9 @@ async function interactionReview(change: Change, inputs: Inputs, previous: Findi
   const files = [...main.files.keys()].filter(path => eligible.has(path) &&
     (main.linked.has(path) || docs(path) || (prDocs.length > 0 && path !== "docs/spec.md")));
   const prPaths = names(selection.selected);
-  const recheck = new Set([...pr.linked, ...prDocs, ...(mainDocs ? prPaths : [])]);
+  // Links use a renamed file's old name, but findings sit on its new one.
+  const renamed = selection.selected.flatMap(({ path, from }) => from && pr.linked.has(from) ? [path] : []);
+  const recheck = new Set([...pr.linked, ...renamed, ...prDocs, ...(mainDocs ? prPaths : [])]);
   const prDiff = await scopedDiff(change.mergeBase, change.head, prPaths, pr.files, options);
   const mainDiff = await scopedDiff(before, change.mergeBase, files, main.files, options);
   return { previous, selection, scope: { triggers, files }, recheck, prompt: await renderInteractionPrompt(triggers, prDiff, mainDiff) };
@@ -181,7 +183,7 @@ export async function assessRebase(change: Change, pr: PrReview, inputs: Inputs,
   if (previous.head === change.head) return full("same-head");
   if (!patch) return full("patch-unavailable");
   if (!digest) return full("config-unavailable");
-  if (!previous.config_digest || !previous.trunkr_version || !previous.patch_id) return full("incomplete-baseline");
+  if (previous.partial || !previous.config_digest || !previous.trunkr_version || !previous.patch_id) return full("incomplete-baseline");
   if (previous.patch_id !== patch.patchId) return full("patch-changed");
 
   if (previous.trunkr_version !== metadata.trunkr_version || previous.config_digest !== digest) triggers.push("trunkr");

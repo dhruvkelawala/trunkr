@@ -260,6 +260,20 @@ test("an oversized marker leaves the full open state budget and a visible reason
   expect(next).not.toContain("refresh_unavailable");
 });
 
+test("a refresh marker that can't fit does not cost the summary its fixed history", () => {
+  const outcome = complete([finding()]);
+  const state = outcome.state!;
+  const [open] = state.findings as [typeof state.findings[number]];
+  open.bucket = "act";
+  const compact_fixed = ["a", "b", "c"].map(letter => ({ key: letter.repeat(12), status: "fixed" as const, path: "src/app.ts" }));
+  outcome.state = { ...state, compact_fixed };
+  // Room for the open finding and the fixed keys, but not for the marker too.
+  open.input += "x".repeat(65_536 - 1000 - (summaryMarker + "\n" + renderState(outcome.state) + "\n").length);
+  const body = prSummary(outcome, { ...context, triageState: true, scoped: true });
+  expect(readRefreshInputs(body)).toBe(null);
+  expect(parseState(body)).toEqual({ ...outcome.state, refresh_unavailable: "state-too-large" });
+});
+
 test("full review keeps the entire open finding budget when dropping fixed history", () => {
   const outcome = complete([finding({ input: "x" })]);
   const state = outcome.state!;

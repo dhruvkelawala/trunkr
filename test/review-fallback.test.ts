@@ -50,7 +50,7 @@ for (const [name, reply, fallback, why] of [
       });
       expect(code).toBe(0);
       expect(stderr + files).not.toContain(dummyKey);
-      const asked = endpoint.requests.filter(({ body }) => body.model === "gpt-backup");
+      const asked = endpoint.requests.filter(({ body }) => body.model === "gpt-backup" && !JSON.stringify(body).includes("connectivity check"));
       if (!why) {
         expect(written.status).toBe("failed");
         expect(stderr).toContain("review pass");
@@ -78,7 +78,7 @@ test("review pass: a refusal by both models fails the review and says a switch w
     expect(written).toMatchObject({ status: "failed", findings: [], model: "gpt-backup" });
     expect(stderr).toContain("review pass");
     expect(files).toContain(`Review switched to gpt-backup because ${refusedBy}`);
-    expect(endpoint.requests.filter(({ body }) => body.model === "gpt-backup").length).toBe(1);
+    expect(endpoint.requests.filter(({ body }) => body.model === "gpt-backup" && !JSON.stringify(body).includes("connectivity check")).length).toBe(1);
   } finally {
     endpoint.stop();
   }
@@ -121,7 +121,9 @@ test("review preflight: a switch is not reported when the verifier then fails", 
     const { report: written, files } = await reviewWith({
       ...given, TRUNKR_MODEL_URL: endpoint.url, TRUNKR_PI: piPath, TRUNKR_BWRAP: bwrapPath, TRUNKR_REVIEW_FALLBACK_MODEL: "gpt-backup",
     });
+    expect([...new Set(endpoint.requests.map(({ body }) => body.model))]).toEqual([given.TRUNKR_MODEL, "gpt-backup", "claude-opus-5-5"]);
     expect(written).toMatchObject({ status: "failed", model: given.TRUNKR_MODEL });
+    expect(written.reason).toContain("claude-opus-5-5: ");
     expect(files).not.toContain("Review switched");
   } finally {
     endpoint.stop();

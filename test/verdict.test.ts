@@ -244,6 +244,8 @@ async function verify(options: Options = {}) {
         const short = new Uint8Array(central + 12 + 22);
         short.set(zip.subarray(0, central + 12));
         short.set(zip.subarray(-22), central + 12);
+        // Declare the shorter size, so the record is what fails and not the directory's extent.
+        new DataView(short.buffer).setUint32(central + 12 + 12, 12, true);
         zip = short;
         break;
       }
@@ -523,7 +525,9 @@ test("other runner expressions and non-string inputs fail closed", async () => {
   const other = "${{ vars.OTHER || 'ubuntu-latest' }}";
   await failure({ caller: withRunner(other) }, reason);
   await failure({ caller: withRunner(other), labels: [other] }, reason);
-  await failure({ caller: withRunner("${{ vars.TRUNKR_RUNS_ON || 'custom-linux' }}") }, reason);
+  for (const labels of [undefined, ["custom-linux"]]) {
+    await failure({ caller: withRunner("${{ vars.TRUNKR_RUNS_ON || 'custom-linux' }}"), ...(labels && { labels }) }, reason);
+  }
   await failure({ caller: withRunner("${{ vars.TRUNKR_RUNS_ON_X || 'ubuntu-latest' }}") }, reason);
   await failure({ caller: withRunner('"' + runnerExpression + ' "') }, reason);
   await failure({ caller: withRunner("[self-hosted, linux]"), labels: ["self-hosted", "linux"] }, reason);
