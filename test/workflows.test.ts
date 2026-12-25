@@ -533,7 +533,7 @@ describe("opt-in PR verification", () => {
     });
     // A newer push cancels this run, whose evidence nobody can use.
     expect(workflow.jobs?.verify).toMatchObject({ concurrency: {
-      group: "trunkr-verify-${{ github.repository }}-${{ github.event.pull_request.number }}", "cancel-in-progress": true,
+      group: "trunkr-verify-${{ github.repository }}-${{ github.event.pull_request.number }}-${{ github.run_attempt == '1' && 'initial' || format('rerun-{0}', github.run_id) }}", "cancel-in-progress": true,
     } });
     expect(steps(workflow).find(step => step.id === "evidence")?.if).toBe("${{ !cancelled() }}");
     expect(steps(workflow).find(step => step.uses?.startsWith("actions/upload-artifact@"))).toMatchObject({

@@ -19,8 +19,9 @@ jobs:
       vars.TRUNKR_ENABLED != 'false'
     runs-on: ${{ inputs.runs-on }}
     # Only the newest head's result can be posted, so a newer push stops the older run.
+    # A rerun gets its own group, so rerunning an old head can't stop the newest one.
     concurrency:
-      group: trunkr-verify-${{ github.repository }}-${{ github.event.pull_request.number }}
+      group: trunkr-verify-${{ github.repository }}-${{ github.event.pull_request.number }}-${{ github.run_attempt == '1' && 'initial' || format('rerun-{0}', github.run_id) }}
       cancel-in-progress: true
     permissions:
       contents: read
