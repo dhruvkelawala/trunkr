@@ -185,7 +185,7 @@ test("a finding outlives pushes that leave its code alone, and recheck learns wh
   await f.run({ engine: recheck("fails") });
   expect(f.state().findings).toEqual([]);
   expect(f.issue().body).toContain(`fixed in \`${fix.slice(0, 7)}\``);
-});
+}, subprocessTimeout);
 
 test("no-op repairs an edited or deleted issue and recovers an expired checkpoint from the mirror", async () => {
   const h = await setup();
