@@ -10,4 +10,4 @@ permissions:
 
 jobs:
   verify:
-    uses: dhruvkelawala/trunkr/.github/workflows/verify-run.yml@v0.0.14 # zizmor: ignore[unpinned-uses] Immutable trunkr release.
+    uses: dhruvkelawala/trunkr/.github/workflows/verify-run.yml@v0.0.15 # zizmor: ignore[unpinned-uses] Immutable trunkr release.

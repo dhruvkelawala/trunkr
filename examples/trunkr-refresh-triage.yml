@@ -12,7 +12,7 @@ permissions:
 jobs:
   refresh:
     if: github.event.issue.pull_request
-    uses: dhruvkelawala/trunkr/.github/workflows/refresh-triage.yml@v0.0.14 # zizmor: ignore[unpinned-uses] Immutable trunkr release.
+    uses: dhruvkelawala/trunkr/.github/workflows/refresh-triage.yml@v0.0.15 # zizmor: ignore[unpinned-uses] Immutable trunkr release.
     with:
       runs-on: ${{ vars.TRUNKR_RUNS_ON || 'ubuntu-latest' }}
       app-client-id: ${{ vars.TRUNKR_APP_CLIENT_ID }}
