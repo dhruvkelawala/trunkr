@@ -419,7 +419,7 @@ describe("reusable push review", () => {
       const examples = await Promise.all((await readdir(root + "/examples")).filter(file => /\.ya?ml$/.test(file)).map(async file =>
         usesRefs(Bun.YAML.parse(await Bun.file(root + "/examples/" + file).text()) as Workflow)));
       // trunkr's own callers (such as trunkr-push.yml) pin a release by SHA and are not part of the release.
-      const shipped = (await actionsByFile()).filter(({ file }) => file === "action.yml" || Object.keys(files.find(found => found.file === file)?.workflow.on ?? {}).includes("workflow_call"));
+      const shipped = (await actionsByFile()).filter(({ file }) => file.endsWith("action.yml") || Object.keys(files.find(found => found.file === file)?.workflow.on ?? {}).includes("workflow_call"));
       const refs = [...examples.flat(), ...shipped.flatMap(file => file.refs)];
       for (const ref of refs.filter(ref => ref.startsWith("dhruvkelawala/trunkr/") || ref.startsWith("dhruvkelawala/trunkr@"))) {
         expect(ref.split("@")[1]).toBe(process.env.GITHUB_REF_NAME);
@@ -531,9 +531,13 @@ describe("opt-in PR verification", () => {
       VERIFY_COMMAND: "${{ steps.config.outputs.command }}", EVIDENCE_PATHS: "${{ steps.config.outputs.evidence }}",
       BASE_SHA: "${{ steps.config.outputs.base }}",
     });
-    expect(steps(workflow).find(step => step.id === "evidence")?.if).toBe("always()");
+    // A newer push cancels this run, whose evidence nobody can use.
+    expect(workflow.jobs?.verify).toMatchObject({ concurrency: {
+      group: "trunkr-verify-${{ github.repository }}-${{ github.event.pull_request.number }}", "cancel-in-progress": true,
+    } });
+    expect(steps(workflow).find(step => step.id === "evidence")?.if).toBe("${{ !cancelled() }}");
     expect(steps(workflow).find(step => step.uses?.startsWith("actions/upload-artifact@"))).toMatchObject({
-      if: "always()", with: { name: "trunkr-verify-evidence", path: "${{ steps.evidence.outputs.directory }}" },
+      if: "${{ !cancelled() }}", with: { name: "trunkr-verify-evidence", path: "${{ steps.evidence.outputs.directory }}" },
     });
   });
 

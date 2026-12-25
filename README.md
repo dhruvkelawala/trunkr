@@ -90,10 +90,10 @@ After a completed review, post a line such as `trunkr: tracked 0123456789ab #42`
 
 ## Verify PRs (opt-in)
 
-For same-repository PRs targeting the default branch, trunkr can run your tests and post a separate `trunkr verify` check and PR comment. You can require this check from your GitHub App. Keep review checks optional.
+For same-repository PRs targeting the default branch, trunkr can run your tests and post a separate `trunkr verify` check and PR comment. You can require this check from your GitHub App. If you do, also turn on **Require branches to be up to date before merging**: otherwise a PASS from before the default branch changed its verification setup still counts. Keep review checks optional.
 
 1. Install the App with **Pull requests** and **Checks** write access. Set repository variables `TRUNKR_APP_CLIENT_ID` and `TRUNKR_APP_SLUG` (without `[bot]`) and the repository secret `TRUNKR_APP_PRIVATE_KEY`. The [trusted-writer model](SECURITY.md#who-is-trusted) assumes everyone who can push can access the App key through a workflow.
-2. Copy [trunkr-verify.yml](examples/trunkr-verify.yml) and [trunkr-verdict.yml](examples/trunkr-verdict.yml) into `.github/workflows/` on the default branch. Pin both callers to the same immutable trunkr release or the release's commit SHA. The reusable workflows call trunkr's own actions by release tag. Keep the workflow names and paths as shown and give the verify caller just the one reusable job.
+2. Copy [trunkr-verify.yml](examples/trunkr-verify.yml) and [trunkr-verdict.yml](examples/trunkr-verdict.yml) into `.github/workflows/` on the default branch. Pin both callers to the same immutable trunkr release, v0.0.10 or later, or that release's commit SHA. Earlier releases don't check the runner label. The reusable workflows call trunkr's own actions by release tag. Keep the workflow names and paths as shown and give the verify caller just the one reusable job.
 3. Add a `verify` object to `.trunkr/config.json` on the default branch. This example installs dependencies and runs a Node project’s tests.
 
 ```json
