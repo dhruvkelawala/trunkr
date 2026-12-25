@@ -143,7 +143,8 @@ export function matchFindings(
 
 /**
  * A recheck verdict on an earlier open finding at the new head. Reviewers vary from run to run, so
- * a finding is fixed only when its premise no longer holds.
+ * a finding is fixed only when recheck finds that the head no longer has the problem. The recheck
+ * prompt defines `premise` that way; verify's wider meaning also covers what the change introduced.
  */
 export const recheckFixed = (verdict: Verdict): boolean => verdict.premise === "fails";
 

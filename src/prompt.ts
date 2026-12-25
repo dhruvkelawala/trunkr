@@ -11,7 +11,7 @@ import type { Selection } from "./select.ts";
 // from the repository under review.
 const promptsDir = `${import.meta.dir}/../prompts`;
 
-async function method(name: "review" | "verify", frequencyChecks: boolean): Promise<string> {
+async function method(name: "review" | "verify" | "recheck", frequencyChecks: boolean): Promise<string> {
   const text = await Bun.file(`${promptsDir}/${name}.md`).text();
   const variant = frequencyChecks ? "frequency" : "baseline";
   return text.replaceAll(/^<!-- (baseline|frequency)-checks -->\n([\s\S]*?)\n<!-- \/\1-checks -->\n?/gm, (_, mode, block) => mode === variant ? `${block}\n` : "").trim();
@@ -74,8 +74,19 @@ function changeContext(change: Change, selection: Selection, rules: Rules): stri
 }
 
 /** Asks a fresh session to try to disprove each finding from the repository. */
-export async function renderVerifyPrompt(change: Change, rules: Rules, findings: Finding[], frequencyChecks = false): Promise<string> {
-  const text = (await method("verify", frequencyChecks))
+export const renderVerifyPrompt = (change: Change, rules: Rules, findings: Finding[], frequencyChecks = false): Promise<string> =>
+  findingsPrompt("verify", change, rules, findings, frequencyChecks);
+
+/**
+ * Asks a fresh session whether the head still has each earlier problem. A finding describes the change it was
+ * raised on, often an earlier push than this one. The prompt offers no merge base to compare with, because this
+ * change's already has the bug, so "the merge base had no such queue" would look false and close a real finding.
+ */
+export const renderRecheckPrompt = (change: Change, rules: Rules, findings: (Finding & { raised_on?: string })[], frequencyChecks = false): Promise<string> =>
+  findingsPrompt("recheck", change, rules, findings, frequencyChecks);
+
+async function findingsPrompt(name: "verify" | "recheck", change: Change, rules: Rules, findings: Finding[], frequencyChecks: boolean): Promise<string> {
+  const text = (await method(name, frequencyChecks))
     .replaceAll("{{MERGE_BASE}}", change.mergeBase)
     .replaceAll("{{HEAD}}", change.head)
     .replaceAll("{{POLICY}}", change.policyCommit);

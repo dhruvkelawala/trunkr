@@ -13,7 +13,7 @@ Status: revision 5, 2026-12-02. The council ran four rounds (the usual three plu
 - **review pass**: the model session that produces candidate findings.
 - **walkthrough pass**: an independent account of what a PR changes and why. It has no findings.
 - **verify pass**: a fresh model session that tries to disprove each candidate finding. Only findings that survive are reported.
-- **recheck**: running the verify pass again on earlier open findings after the change moves (new commits or pushes).
+- **recheck**: asking the verify model, after the change moves (new commits or pushes), whether the head still has each earlier open problem. It has its own prompt, because verify also judges whether the change introduced the problem.
 - **finding**: one reported defect, with severity, category, confidence, location, the input/operation/consequence chain, an optional suggestion, and an optional **evidence** record.
 - **evidence**: a machine-checked result attached to a finding: a surviving mutant, or a failing property test with its counterexample.
 - **rule pack**: path patterns mapped to Markdown review rules for one stack. The first matching rule wins.

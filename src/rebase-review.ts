@@ -31,7 +31,7 @@ type Inputs = {
 async function configDigest({ policy, engine, model, frequencyChecks, triageState }: Inputs, settings: object) {
   // Hash the selection policy. The selected files and PR text belong to the change.
   const { stacks, include, exclude, gitignores, rules, context } = policy;
-  const prompts = await Promise.all(["review", "verify", "walkthrough", "pi-system", "interaction"].map(name =>
+  const prompts = await Promise.all(["review", "verify", "recheck", "walkthrough", "pi-system", "interaction"].map(name =>
     Bun.file(`${import.meta.dir}/../prompts/${name}.md`).text()));
   const data = JSON.stringify({
     engine, model, frequencyChecks, triageState, settings, stacks, include, exclude, gitignores, rules, context, prompts,

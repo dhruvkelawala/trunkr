@@ -2,7 +2,7 @@ import { StopReview, type Change, type ChangeSource } from "./change.ts";
 import type { Engine, PassTiming, Verification } from "./engine.ts";
 import { format, type Outcome } from "./format.ts";
 import { loadPolicy } from "./policy.ts";
-import { renderPrompt, renderVerifyPrompt, renderWalkthroughPrompt } from "./prompt.ts";
+import { renderPrompt, renderRecheckPrompt, renderVerifyPrompt, renderWalkthroughPrompt } from "./prompt.ts";
 import { redact } from "./redact.ts";
 import { actOn, advance, recheckFixed, score, trustedState, withoutTriage, type FindingsState, type StateFinding } from "./findings.ts";
 import { applyVerdicts, InvalidOutput, parseReport, parseVerdicts, parseWalkthrough, passSchemas, walkthroughSchema, type Walkthrough, type Finding, type Verdict } from "./report.ts";
@@ -72,7 +72,8 @@ async function review(
   config: PipelineConfig,
   schemas: ReturnType<typeof passSchemas>,
   signal: AbortSignal,
-  { clock, deadline, walkthrough, triageState }: { clock: Clock; deadline: number; walkthrough: boolean; triageState: boolean },
+  { clock, deadline, walkthrough, triageState, raisedOn }:
+    { clock: Clock; deadline: number; walkthrough: boolean; triageState: boolean; raisedOn?: Sink["raisedOn"] },
   timed: <T>(stage: Stage, work: () => Promise<T>) => Promise<T>,
   interaction?: Interaction,
 ): Promise<Outcome> {
@@ -81,7 +82,12 @@ async function review(
     const findings = items.map(({ key: _key, status: _status, fixed_in: _fixedIn, tier: _tier, answer: _answer, frequency: _frequency, ...finding }: Finding & Partial<StateFinding>) =>
       finding,
     );
-    const prompt = await renderVerifyPrompt(change, rules, findings, config.frequencyChecks);
+    const prompt = stage === "verify"
+      ? await renderVerifyPrompt(change, rules, findings, config.frequencyChecks)
+      : await renderRecheckPrompt(change, rules, findings.map((finding, index) => {
+          const raised = raisedOn?.((items[index] as StateFinding).key);
+          return raised ? { ...finding, raised_on: raised } : finding;
+        }), config.frequencyChecks);
     return parseVerdicts(findings, await timed(stage, () => engine.verify({ prompt, findings, schema: schemas.verify, change }, signal)));
   };
   // Coverage is self-reported. Retry only the review, using the selector's count
@@ -238,7 +244,7 @@ async function run(source: ChangeSource, config: PipelineConfig, engine: Engine,
     }
     const walkthrough = !!(sink.walkthrough || change.snapshot?.pr.value);
     const outcome = await review(change, selection, rules, earlier, engine, config, schemas, work.signal,
-      { clock, deadline: deadlineAt, walkthrough, triageState }, timed);
+      { clock, deadline: deadlineAt, walkthrough, triageState, raisedOn: sink.raisedOn }, timed);
     if (decision && outcome.state) Object.assign(outcome.state, decision.metadata);
     return outcome;
   };

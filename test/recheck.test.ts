@@ -5,7 +5,7 @@ import { findingKey, parseState, renderState, type FindingsState, type StateReco
 import { localTree } from "../src/local-tree.ts";
 import { Pipeline } from "../src/pipeline.ts";
 import type { Finding } from "../src/report.ts";
-import { checkoutChange, config, fakeClock, fakeEngine, finding, makeRepo, recordingSink, report, subprocessTimeout, tempDir, verdicts } from "./support.ts";
+import { checkoutChange, comparing, config, fakeClock, fakeEngine, finding, makeRepo, recordingSink, report, subprocessTimeout, tempDir, verdicts } from "./support.ts";
 
 setDefaultTimeout(subprocessTimeout);
 
@@ -95,6 +95,40 @@ describe("recheck and findings state", () => {
     expect(summary).toContain("**Confidence 2/5** · 0 open notes · 1 high finding open (3 total). Tests not run.\n");
     expect(summary).toContain(`1 new · 2 still open · 1 fixed since \`${earlierHead.slice(0, 12)}\``);
     expect(summary).toContain(`## Fixed\n\n- \`src/app.ts:40\` Limit goes negative: fixed in \`${head.slice(0, 12)}\``);
+  });
+
+  test("recheck asks only whether the head still has the problem, never what this change introduced", async () => {
+    for (const frequencyChecks of [false, true]) {
+      const repo = await changedRepo();
+      const prompts: string[] = [];
+      const answers = (count: number, prompt: string) => JSON.stringify({
+        verdicts: Array.from({ length: count }, (_, index) =>
+          ({ index, new_in_change: "no", intended: "unclear", premise: comparing(prompt, "holds"), matters: "unclear", reason: "checked", frequency: "plausible" })),
+      });
+      const engine = fakeEngine({
+        review: report([]),
+        verify: ({ prompt, findings }) => {
+          prompts.push(prompt);
+          return answers(findings.length, prompt);
+        },
+      });
+      const sink = sinkWith([{ body: renderState(earlier()), author: trunkr, editor: null }]);
+
+      await Pipeline.run(localTree({ repo: repo.dir, runDir: await tempDir() }), config({ frequencyChecks }), engine, sink, fakeClock());
+
+      const { outcome } = sink.delivered[0]!;
+      expect(outcome.status).toBe("complete");
+      expect(outcome.fixed).toEqual([]);
+      expect(outcome.since).toMatchObject({ stillOpen: 3, fixed: 0 });
+      expect(prompts.length).toBe(1);
+      const [prompt] = prompts as [string];
+      expect(prompt).toContain(`The head is ${outcome.head}.`);
+      expect(prompt).not.toContain(`git diff ${outcome.base}`);
+      expect(prompt).not.toContain("did this change introduce the problem?");
+      expect(prompt).not.toContain('"raised_on"');
+      expect(prompt).not.toMatch(/\{\{|-checks -->/);
+      expect(prompt.includes("`frequency`")).toBe(frequencyChecks);
+    }
   });
 
   test("a run at the earlier state's head rechecks nothing, and a fixed finding that comes back reopens under its key", async () => {

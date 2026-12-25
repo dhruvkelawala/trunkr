@@ -16,7 +16,7 @@ Anyone who can push to a repository that runs trunkr is trusted, including codin
 
 The App private key lets its holder read code and post as the App across every repository where the App is installed, even though trunkr requests a token for just one repository. Only store these secrets where you trust every writer. Limit the App installation to selected repositories where you trust every writer, and never share its private key with another service.
 
-Local review treats the directory named by `--previous` as trusted findings state. Use a trunkr report directory you control. `trunkr answer` records answers there. The review and verify prompts omit the answers.
+Local review treats the directory named by `--previous` as trusted findings state. Use a trunkr report directory you control. `trunkr answer` records answers there. The review, verify and recheck prompts omit the answers.
 
 ### PR review and triage
 

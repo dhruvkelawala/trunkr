@@ -129,6 +129,12 @@ export const verdicts = (answers: { matters?: "yes" | "no" }[]): string =>
     })),
   });
 
+/**
+ * How a real verifier answers `premise` for a bug an earlier push brought in. Told which commit is the merge
+ * base, it finds the bug there too, so "the merge base had no such bug" fails. Otherwise it judges the head.
+ */
+export const comparing = (prompt: string, atHead: string): string => / is the merge base and /.test(prompt) ? "fails" : atHead;
+
 type Step<I> = string | ((input: I) => Promise<string> | string);
 
 export type FakeEngine = Engine & { calls: string[]; prompts: string[] };

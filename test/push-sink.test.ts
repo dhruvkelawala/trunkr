@@ -5,7 +5,7 @@ import { GitHubRequestError } from "../src/forge.ts";
 import { checkRecord, mirrorRecord, readState, type Checkpoint } from "../src/push-record.ts";
 import type { CheckWrite, PushCheck, PushForge, PushIssue } from "../src/push-forge.ts";
 import { runPush, type PushRun } from "../src/push-sink.ts";
-import { config, fakeClock, fakeEngine, finding, makeRepo, report, subprocessTimeout, tempDir, verdicts } from "./support.ts";
+import { comparing, config, fakeClock, fakeEngine, finding, makeRepo, report, subprocessTimeout, tempDir, verdicts } from "./support.ts";
 
 async function setup() {
   const repo = await makeRepo({ "src/app.ts": "stable\nfirst\nlast\n" });
@@ -150,6 +150,42 @@ test("publishes once, blames newest changed line, keeps unattributed findings an
   await h.run();
   expect(h.issue().body).not.toContain("Fixed since the last review");
 }, subprocessTimeout);
+
+test("a finding outlives pushes that leave its code alone, and recheck learns which change raised it", async () => {
+  const f = await setup();
+  const raised = await f.commit();
+  const unattributed = finding({ start_line: 90, end_line: 90, title: "No retry limit" });
+  await f.run({ engine: () => fakeEngine({ review: report([finding({ start_line: 2, end_line: 2 }), unattributed]) }) });
+  expect(f.state().findings.map(({ introduced, range }) => [introduced, range])).toEqual([
+    [raised, undefined], [null, { base: f.base, head: raised }],
+  ]);
+
+  const seen: { raised_on?: string }[][] = [];
+  const answer = (premise: string, count: number) => JSON.stringify({
+    verdicts: Array.from({ length: count }, (_, index) => ({ index, new_in_change: "no", intended: "unclear", premise, matters: "unclear", reason: "checked" })),
+  });
+  const recheck = (premise: string) => () => fakeEngine({
+    review: report([]),
+    verify: ({ prompt, findings }) => {
+      seen.push(JSON.parse(prompt.slice(prompt.lastIndexOf("<findings>") + 10, prompt.lastIndexOf("</findings>"))));
+      return answer(comparing(prompt, premise), findings.length);
+    },
+  });
+  for (const _ of [1, 2]) {
+    await f.repo.write("docs.md", `${Math.random()}\n`);
+    await f.commit("stable\nchanged\nlast\n");
+    expect((await f.run({ engine: recheck("holds") })).status).toBe("current");
+    expect(f.state().findings.map(({ status }) => status)).toEqual(["open", "open"]);
+  }
+  expect(seen.length).toBe(2);
+  for (const findings of seen) expect(findings.map(({ raised_on }) => raised_on)).toEqual([raised, `${f.base}..${raised}`]);
+  expect(f.state().findings.some((item) => "raised_on" in item)).toBe(false);
+
+  const fix = await f.commit("stable\nfixed\nlast\n");
+  await f.run({ engine: recheck("fails") });
+  expect(f.state().findings).toEqual([]);
+  expect(f.issue().body).toContain(`fixed in \`${fix.slice(0, 7)}\``);
+});
 
 test("no-op repairs an edited or deleted issue and recovers an expired checkpoint from the mirror", async () => {
   const h = await setup();

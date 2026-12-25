@@ -11,6 +11,8 @@ export interface Sink {
   readonly walkthrough?: boolean;
   readonly triageState?: boolean;
   localState?(): Promise<FindingsState>;
+  /** The commit or `base..head` range an earlier finding was raised on, when the sink records it. */
+  raisedOn?(key: string): string | undefined;
   /** Forge records ordered oldest first, and trunkr's own identity. */
   earlier?(signal: AbortSignal): Promise<{ self: number; records: StateRecord[] }>;
   deliver(result: Formatted, change?: Change | null): Promise<void>;

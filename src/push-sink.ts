@@ -95,6 +95,10 @@ export function pushSink(chunk: Extract<Chunk, { kind: "review" }>, state: PushS
   const sink: Sink = {
     walkthrough: true,
     async localState() { return previous; },
+    raisedOn(key) {
+      const item = state.findings.find(finding => finding.key === key);
+      return item?.introduced ?? (item?.range && `${item.range.base}..${item.range.head}`);
+    },
     async deliver({ outcome }, change) {
       usage = [
         modelNotices(outcome),
