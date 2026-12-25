@@ -24,7 +24,7 @@ permissions:
 
 jobs:
   review:
-    uses: dhruvkelawala/trunkr/.github/workflows/review-push.yml@e0086fdfa31bdd16a31f1cd58b7ee51ded6f25d2 # v0.0.14
+    uses: dhruvkelawala/trunkr/.github/workflows/review-push.yml@3a3860a5b656686c45a96508764799f61580d3cf # v0.0.15
     with:
       enroll: ${{ inputs.enroll || false }}
       reset: ${{ inputs.reset || false }}
