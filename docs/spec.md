@@ -14,7 +14,7 @@ Status: revision 5, 2026-12-02. The council ran four rounds (the usual three plu
 - **walkthrough pass**: an independent account of what a PR changes and why. It has no findings.
 - **verify pass**: a fresh model session that tries to disprove each candidate finding. Only findings that survive are reported.
 - **recheck**: asking the verify model, after the change moves (new commits or pushes), whether the head still has each earlier open problem. It has its own prompt, because verify also judges whether the change introduced the problem.
-- **same-problem check**: asking the verify model whether a new finding is the same problem as an earlier one nearby. Only then does it take over the earlier key and any decision about it.
+- **same-problem check**: asking the verify model whether a new finding is the same problem as an earlier one. Only then does it take over the earlier key and any decision about it.
 - **finding**: one reported defect, with severity, category, confidence, location, the input/operation/consequence chain, an optional suggestion, and an optional **evidence** record.
 - **evidence**: a machine-checked result attached to a finding: a surviving mutant, or a failing property test with its counterexample.
 - **rule pack**: path patterns mapped to Markdown review rules for one stack. The first matching rule wins.
@@ -294,7 +294,7 @@ trunkr is an open-source (Apache-2.0), advisory-only AI code reviewer. It treats
   3. resolve rules
   4. render the prompt
   5. review and, in parallel, recheck previous open findings and start the walkthrough for PRs and PR replays
-  6. verify and, in parallel, the same-problem check. It runs only when a new finding without an earlier key sits within 15 lines of an earlier finding in the same file and category. The model sees both findings but no decision about either. Unless it answers that they are the same, the new finding gets its own key and the earlier one stays. A missing or contradictory answer counts as different. If the session itself fails, the review fails, as with verify. Interaction reviews never match by proximity, so they skip it.
+  6. verify and, in parallel, the same-problem check. It checks a repeated key (same path, category and normalized title) when any of `input`, `operation` or `consequence` differs and the gap between the two line ranges exceeds 15 lines. A missing start line counts as an infinite gap. A repeated key with identical problem text or a gap of at most 15 lines matches directly. For findings without a direct match, it also checks earlier findings within 15 lines in the same file and category. The model sees both findings but no decision about either. Unless it answers that they are the same, the new finding gets its own key and the earlier one stays. A missing or contradictory answer counts as different. If the session itself fails, the review fails, as with verify. Interaction reviews discard repeated keys and skip this check.
   7. format
   8. hand off to the sink
 

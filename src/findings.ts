@@ -107,21 +107,29 @@ const pairId = ({ finding, earlier }: Pair) => {
 };
 
 /**
- * Pairs new findings with earlier ones: equal keys first, then, on the same path and category,
- * the nearest lines within `maxDistance`. A matched finding keeps the earlier key. Being near says
- * little about being the same problem, so `same` limits those pairs to the ones a model confirmed.
+ * Match by key first, then by the nearest lines on the same path and category. A repeated
+ * title with different problem text far away needs the same confirmation as proximity alone.
  */
 export function matchFindings(
   current: Finding[], earlier: KeyedFinding[], maxDistance = 15,
   exactOnly?: ReadonlySet<string>, compactKeys?: ReadonlySet<string>, same?: readonly Pair[],
 ) {
   const confirmed = same && new Set(same.map(pairId));
+  const comparisons: Pair[] = [];
   const usedEarlier = new Set<number>();
   const pairs = new Map<number, number>();
   current.forEach((finding, index) => {
     const key = findingKey(finding);
-    const match = earlier.findIndex((candidate, at) => !usedEarlier.has(at) && candidate.key === key);
-    if (match === -1) return;
+    const match = earlier.findIndex(candidate => candidate.key === key);
+    const previous = earlier[match];
+    if (!previous) return;
+    const changed = finding.input !== previous.input || finding.operation !== previous.operation || finding.consequence !== previous.consequence;
+    if (changed && distance(finding, previous) > maxDistance) {
+      const pair = { finding, earlier: previous };
+      comparisons.push(pair);
+      if (!confirmed?.has(pairId(pair))) return;
+    }
+    if (usedEarlier.has(match)) return;
     usedEarlier.add(match);
     pairs.set(index, match);
   });
@@ -138,9 +146,10 @@ export function matchFindings(
   });
   near.sort((a, b) => a.gap - b.gap || a.index - b.index || a.at - b.at);
   // Lists earlier findings that an equal key already took, too: verify may still drop the finding that took one.
-  const nearby = near.map(({ index, at }): Pair => ({ finding: current[index]!, earlier: earlier[at]! }));
-  for (const [n, { index, at }] of near.entries()) {
-    if (confirmed && !confirmed.has(pairId(nearby[n]!))) continue;
+  for (const { index, at } of near) {
+    const pair = { finding: current[index]!, earlier: earlier[at]! };
+    comparisons.push(pair);
+    if (confirmed && !confirmed.has(pairId(pair))) continue;
     if (pairs.has(index) || usedEarlier.has(at)) continue;
     usedEarlier.add(at);
     pairs.set(index, at);
@@ -153,7 +162,7 @@ export function matchFindings(
     if (!previous) fresh.push({ ...withTier(finding), key: findingKey(finding) });
     else matched.push({ finding: { ...withTier(finding), key: previous.key }, earlier: previous });
   });
-  return { matched, fresh, nearby, unmatched: earlier.filter((_, at) => !usedEarlier.has(at)) };
+  return { matched, fresh, comparisons, unmatched: earlier.filter((_, at) => !usedEarlier.has(at)) };
 }
 
 /**
@@ -197,9 +206,9 @@ function matchEarlier(earlier: FindingsState | null, found: Finding[], fixedKeys
   return matchFindings(found, prior, 15, exactOnly, compact?.length ? new Set(compact.map(item => item.key)) : undefined, same);
 }
 
-/** New findings that would take over an earlier one's key, and any decision about it, only because their lines are close. */
-export const nearbyPairs = (earlier: FindingsState | null, found: Finding[], fixedKeys: ReadonlySet<string>, triageState: boolean): Pair[] =>
-  matchEarlier(earlier, found, fixedKeys, triageState).nearby;
+/** Pairs that need confirmation before a finding can inherit an earlier key and its decisions. */
+export const pairsToCompare = (earlier: FindingsState | null, found: Finding[], fixedKeys: ReadonlySet<string>, triageState: boolean): Pair[] =>
+  matchEarlier(earlier, found, fixedKeys, triageState).comparisons;
 
 /**
  * The state after a review at `head`: this review's findings, matched to earlier ones so they keep

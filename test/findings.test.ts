@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { advance, findingKey, matchFindings, nearbyPairs, parseState, renderState, score, trustedState, type FindingsState } from "../src/findings.ts";
+import { advance, findingKey, matchFindings, pairsToCompare, parseState, renderState, score, trustedState, type FindingsState } from "../src/findings.ts";
 import { finding } from "./support.ts";
 
 const sha = (digit: string) => digit.repeat(40);
@@ -49,13 +49,29 @@ describe("matching new findings to earlier ones", () => {
   test("takes a nearby key only from an earlier finding confirmed as the same problem", () => {
     const earlier = [keyed({ title: "Nearest", start_line: 20, end_line: 20 }), keyed({ title: "Next", start_line: 26, end_line: 26 })];
     const current = [finding({ title: "New", start_line: 21, end_line: 21 })];
-    const { nearby } = matchFindings(current, earlier);
-    expect(nearby.map(pair => pair.earlier.title)).toEqual(["Nearest", "Next"]);
+    const { comparisons } = matchFindings(current, earlier);
+    expect(comparisons.map(pair => pair.earlier.title)).toEqual(["Nearest", "Next"]);
 
-    const keys = (same: typeof nearby) => matchFindings(current, earlier, 15, undefined, undefined, same).matched.map(({ finding: { key } }) => key);
+    const keys = (same: typeof comparisons) => matchFindings(current, earlier, 15, undefined, undefined, same).matched.map(({ finding: { key } }) => key);
     expect(keys([])).toEqual([]);
-    expect(keys([nearby[1]!])).toEqual([earlier[1]!.key]);
-    expect(keys(nearby)).toEqual([earlier[0]!.key]);
+    expect(keys([comparisons[1]!])).toEqual([earlier[1]!.key]);
+    expect(keys(comparisons)).toEqual([earlier[0]!.key]);
+  });
+
+  test("a repeated key needs confirmation beyond the span, including when lines are unknown", () => {
+    const old = keyed({ start_line: 30, end_line: 20 });
+    const close = finding({ start_line: 50, end_line: 45, operation: "changed" });
+    const far = { ...close, end_line: 46 };
+    const { start_line: _start, end_line: _end, ...unlocated } = far;
+    const earlier = { version: 1 as const, head: sha("a"), base: sha("b"), findings: [{ ...old, status: "open" as const }] };
+    const pairs = pairsToCompare(earlier, [close, far, unlocated], new Set(), true);
+    expect(pairs.map(pair => pair.finding)).toEqual([far, unlocated]);
+    // Verify can drop the close repeat. Only the confirmed pair may then take its key.
+    const at = { head: sha("c"), base: sha("b") };
+    const next = advance(earlier, [unlocated, far], new Set(), at, true, false, [pairs[0]!]);
+    expect(next.open.find(item => item.start_line === 50)?.key).toBe(old.key);
+    expect(next.open.find(item => item.start_line === undefined)?.key).not.toBe(old.key);
+    expect(advance(earlier, [far], new Set(), at).since?.new).toBe(1);
   });
 
   test("a confirmed rewording takes the key when verify drops the exact repeat", () => {
@@ -64,7 +80,7 @@ describe("matching new findings to earlier ones", () => {
     const earlier = { version: 1 as const, ...at, findings: [{ ...old, status: "open" as const }] };
     const exact = finding({ title: old.title, start_line: 21, end_line: 21 });
     const reworded = finding({ title: "Unknown labels are accepted", start_line: 22, end_line: 22 });
-    const same = nearbyPairs(earlier, [exact, reworded], new Set(), true);
+    const same = pairsToCompare(earlier, [exact, reworded], new Set(), true);
     expect(same.map(pair => pair.finding.title)).toEqual([reworded.title]);
 
     const keys = (found: typeof exact[]) =>
@@ -79,7 +95,7 @@ describe("matching new findings to earlier ones", () => {
     const earlier = { version: 1 as const, ...at, findings: [{ ...declined, status: "open" as const }] };
     const repeat = finding({ title: "Missing null check", start_line: 12, end_line: 12 });
     const other = finding({ title: "Missing null check", start_line: 22, end_line: 22, input: "another caller" });
-    const same = nearbyPairs(earlier, [repeat, other], new Set(), true).filter(pair => pair.finding === repeat);
+    const same = pairsToCompare(earlier, [repeat, other], new Set(), true).filter(pair => pair.finding === repeat);
     expect(same.length).toBe(1);
 
     const keyOf = (found: typeof repeat[], line: number) =>
