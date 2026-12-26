@@ -337,6 +337,16 @@ export function parseVerdicts(findings: Finding[], text: string): Verdict[] {
 }
 
 /**
+ * The pairs the same-problem check confirmed. A missing answer, or two that disagree, confirms nothing: the
+ * finding is then shown as new, which is safer than losing the whole review over it.
+ */
+export function confirmedIndexes(text: string): Set<number> {
+  const { verdicts } = parse(text, savedVerdictSchema, "same-problem verdicts") as { verdicts: Verdict[] };
+  const denied = new Set(verdicts.filter(({ premise }) => premise !== "holds").map(({ index }) => index));
+  return new Set(verdicts.map(({ index }) => index).filter(index => !denied.has(index)));
+}
+
+/**
  * Splits findings by their verdicts, keeping order. A finding survives only when no check
  * fails, and an unsettled check keeps it only at high or critical severity.
  */

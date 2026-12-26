@@ -9,7 +9,7 @@ Status: early development. Nothing here is ready to use yet. `docs/spec.md` desc
 Put `bin/trunkr` on your `PATH` (a symlink works), then run it inside the repository you want reviewed:
 
 ```sh
-trunkr review --saved-report <dir>   # replay report.json and verdicts.json from <dir>
+trunkr review --saved-report <dir>   # replay report.json and verdicts.json (and same.json, if any) from <dir>
 trunkr review --out <dir>            # where report.json and summary.md go (default: a new folder in ~/.cache/trunkr/reports)
 ```
 
@@ -64,7 +64,7 @@ The `review-pr` and `review-push` workflows and the review action accept these o
 | --- | --- | --- | --- |
 | `review-fallback-model` | `TRUNKR_REVIEW_FALLBACK_MODEL` | Empty (off) | Redo the review once with this model if the review model is unavailable at preflight, refuses, or stops without a report. |
 | `review-fallback-effort` | `TRUNKR_REVIEW_FALLBACK_EFFORT` | Same as `effort` | Set the effort for the fallback reviewer. |
-| `verify-model` | `TRUNKR_VERIFY_MODEL` | `claude-opus-5-5` | Choose the model for verification, rechecks and walkthroughs. |
+| `verify-model` | `TRUNKR_VERIFY_MODEL` | `claude-opus-5-5` | Choose the model for verification, rechecks, same-problem checks and walkthroughs. |
 | `verify-fallback-model` | `TRUNKR_VERIFY_FALLBACK_MODEL` | Empty (off) | Switch only if the verifier is unavailable at preflight and this model passes the same check. |
 | `verify-effort` | `TRUNKR_VERIFY_EFFORT` | `medium` | Set the effort for the selected verifier. |
 

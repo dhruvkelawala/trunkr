@@ -11,7 +11,7 @@ import type { Selection } from "./select.ts";
 // from the repository under review.
 const promptsDir = `${import.meta.dir}/../prompts`;
 
-async function method(name: "review" | "verify" | "recheck", frequencyChecks: boolean): Promise<string> {
+async function method(name: "review" | "verify" | "recheck" | "same", frequencyChecks: boolean): Promise<string> {
   const text = await Bun.file(`${promptsDir}/${name}.md`).text();
   const variant = frequencyChecks ? "frequency" : "baseline";
   return text.replaceAll(/^<!-- (baseline|frequency)-checks -->\n([\s\S]*?)\n<!-- \/\1-checks -->\n?/gm, (_, mode, block) => mode === variant ? `${block}\n` : "").trim();
@@ -85,6 +85,19 @@ export const renderVerifyPrompt = (change: Change, rules: Rules, findings: Findi
 export const renderRecheckPrompt = (change: Change, rules: Rules, findings: (Finding & { raised_on?: string })[], frequencyChecks = false): Promise<string> =>
   findingsPrompt("recheck", change, rules, findings, frequencyChecks);
 
+/** Asks a fresh session whether each new finding is the same problem as the earlier one it sits next to. */
+export async function renderSamePrompt(change: Change, pairs: { new: Finding; earlier: Finding }[], frequencyChecks = false): Promise<string> {
+  const text = (await method("same", frequencyChecks)).replaceAll("{{HEAD}}", change.head);
+  return [text, "", ...findingsBlock(pairs)].join("\n");
+}
+
+/** Escaped so a finding's own text can't close the block. */
+const findingsBlock = (items: object[]): string[] => [
+  "## Findings", "", "<findings>",
+  JSON.stringify(items.map((item, index) => ({ index, ...item })), null, 2).replaceAll("<", "\\u003c"),
+  "</findings>",
+];
+
 async function findingsPrompt(name: "verify" | "recheck", change: Change, rules: Rules, findings: Finding[], frequencyChecks: boolean): Promise<string> {
   const text = (await method(name, frequencyChecks))
     .replaceAll("{{MERGE_BASE}}", change.mergeBase)
@@ -96,11 +109,6 @@ async function findingsPrompt(name: "verify" | "recheck", change: Change, rules:
     `- Policy commit: ${change.policyCommit}`,
     ...background(change, rules),
     "",
-    "## Findings",
-    "",
-    "<findings>",
-    // Escaped so a finding's own text can't close the block.
-    JSON.stringify(findings.map((finding, index) => ({ index, ...finding })), null, 2).replaceAll("<", "\\u003c"),
-    "</findings>",
+    ...findingsBlock(findings),
   ].join("\n");
 }

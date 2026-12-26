@@ -155,6 +155,8 @@ export function codexEngine(options: CodexEngineOptions): Engine {
       pass("walkthrough", { change, prompt: prompt + hostNote("walkthrough"), schema, effort: options.verifyEffort }, signal),
     verify: ({ prompt, schema, change }, signal) =>
       pass("verify", { change, prompt: prompt + hostNote("list of verdicts"), schema, effort: options.verifyEffort }, signal),
+    compare: ({ prompt, schema, change }, signal) =>
+      pass("same-problem", { change, prompt: prompt + hostNote("list of verdicts"), schema, effort: options.verifyEffort }, signal),
     usage: () => [...usage],
   };
 }

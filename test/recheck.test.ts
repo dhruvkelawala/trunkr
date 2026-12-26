@@ -5,7 +5,7 @@ import { findingKey, parseState, renderState, type FindingsState, type StateReco
 import { localTree } from "../src/local-tree.ts";
 import { Pipeline } from "../src/pipeline.ts";
 import type { Finding } from "../src/report.ts";
-import { checkoutChange, comparing, config, fakeClock, fakeEngine, finding, makeRepo, recordingSink, report, subprocessTimeout, tempDir, verdicts } from "./support.ts";
+import { checkoutChange, comparesPairs, comparing, config, fakeClock, fakeEngine, finding, makeRepo, recordingSink, report, subprocessTimeout, tempDir, verdicts } from "./support.ts";
 
 setDefaultTimeout(subprocessTimeout);
 
@@ -49,14 +49,19 @@ describe("recheck and findings state", () => {
     let recheckStarted = () => {};
     const recheck = new Promise<void>((resolve) => (recheckStarted = resolve));
     const verified: string[][] = [];
+    const compared: string[][] = [];
     const engine = fakeEngine({
       review: async () => {
         await recheck;
         return report([reworded, fresh]);
       },
       verify: (input) => {
-        verified.push(input.findings.map(({ title }) => title));
         expect(input.prompt).not.toMatch(/"(key|status)":/);
+        if (comparesPairs(input.prompt)) {
+          compared.push(input.findings.map(({ title }) => title));
+          return premise(["holds", "fails"]);
+        }
+        verified.push(input.findings.map(({ title }) => title));
         if (input.findings.length === 3) {
           recheckStarted();
           return premise(["fails", "unclear", "holds"]);
@@ -73,6 +78,8 @@ describe("recheck and findings state", () => {
       ["Limit goes negative", "Total is stale", "Counter overflows"],
       ["The counter can overflow", "Division by zero"],
     ]);
+    // Both are near the earlier overflow, and only one is the same problem.
+    expect(compared).toEqual([["The counter can overflow", "Division by zero"]]);
     const { outcome, summary } = sink.delivered[0]!;
     const head = outcome.head as string;
     expect(outcome.findings.map(({ title, key }) => [title, key])).toEqual([

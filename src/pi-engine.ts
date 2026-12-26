@@ -233,6 +233,8 @@ export function piEngine(options: PiEngineOptions): Engine {
       pass("walkthrough", { change, prompt: prompt + hostNote("walkthrough"), schema, model: verifyModel, effort: options.verifyEffort }, signal),
     verify: ({ prompt, schema, change }, signal) =>
       pass("verify", { change, prompt: prompt + hostNote("list of verdicts"), schema, model: verifyModel, effort: options.verifyEffort }, signal),
+    compare: ({ prompt, schema, change }, signal) =>
+      pass("same-problem", { change, prompt: prompt + hostNote("list of verdicts"), schema, model: verifyModel, effort: options.verifyEffort }, signal),
     reviewFallback: () => switched,
     usage: () => [...usage],
   };

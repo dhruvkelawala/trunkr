@@ -98,14 +98,23 @@ function distance(a: Finding, b: Finding): number {
   return Math.min(Math.abs(x[0] - y[1]), Math.abs(y[0] - x[1]));
 }
 
+type Pair = { finding: Finding; earlier: KeyedFinding };
+/** Names the new finding by its text and lines, not its key: two different findings can share a title. */
+const pairId = ({ finding, earlier }: Pair) => {
+  const { path, start_line, end_line, title, input, operation, consequence } = finding;
+  return JSON.stringify([path, start_line, end_line, title, input, operation, consequence, earlier.key]);
+};
+
 /**
  * Pairs new findings with earlier ones: equal keys first, then, on the same path and category,
- * the nearest lines within `maxDistance`. A matched finding keeps the earlier key.
+ * the nearest lines within `maxDistance`. A matched finding keeps the earlier key. Being near says
+ * little about being the same problem, so `same` limits those pairs to the ones a model confirmed.
  */
 export function matchFindings(
   current: Finding[], earlier: KeyedFinding[], maxDistance = 15,
-  exactOnly?: ReadonlySet<string>, compactKeys?: ReadonlySet<string>,
+  exactOnly?: ReadonlySet<string>, compactKeys?: ReadonlySet<string>, same?: readonly Pair[],
 ) {
+  const confirmed = same && new Set(same.map(pairId));
   const usedEarlier = new Set<number>();
   const pairs = new Map<number, number>();
   current.forEach((finding, index) => {
@@ -127,7 +136,9 @@ export function matchFindings(
     });
   });
   near.sort((a, b) => a.gap - b.gap || a.index - b.index || a.at - b.at);
-  for (const { index, at } of near) {
+  const nearby = near.map(({ index, at }): Pair => ({ finding: current[index]!, earlier: earlier[at]! }));
+  for (const [n, { index, at }] of near.entries()) {
+    if (confirmed && !confirmed.has(pairId(nearby[n]!))) continue;
     if (pairs.has(index) || usedEarlier.has(at)) continue;
     usedEarlier.add(at);
     pairs.set(index, at);
@@ -140,7 +151,7 @@ export function matchFindings(
     if (!previous) fresh.push({ ...withTier(finding), key: findingKey(finding) });
     else matched.push({ finding: { ...withTier(finding), key: previous.key }, earlier: previous });
   });
-  return { matched, fresh, unmatched: earlier.filter((_, at) => !usedEarlier.has(at)) };
+  return { matched, fresh, nearby, unmatched: earlier.filter((_, at) => !usedEarlier.has(at)) };
 }
 
 /**
@@ -176,6 +187,18 @@ export type Since = { head: string; new: number; stillOpen: number; fixed: numbe
 
 const severityOrder = { critical: 0, high: 1, medium: 2, low: 3 } as const;
 
+function matchEarlier(earlier: FindingsState | null, found: Finding[], fixedKeys: ReadonlySet<string>, triageState: boolean, same?: readonly Pair[]) {
+  const { findings: prior = [], compact_fixed: compact } = earlier ?? {};
+  // With live commands, a nearby new defect must never inherit the resolution of a fixed one.
+  // Still allow a returning finding to reopen under its own exact key.
+  const exactOnly = triageState ? new Set(prior.filter(item => item.status === "fixed" || fixedKeys.has(item.key)).map(item => item.key)) : undefined;
+  return matchFindings(found, prior, 15, exactOnly, compact?.length ? new Set(compact.map(item => item.key)) : undefined, same);
+}
+
+/** New findings that would take over an earlier one's key, and any decision about it, only because their lines are close. */
+export const nearbyPairs = (earlier: FindingsState | null, found: Finding[], fixedKeys: ReadonlySet<string>, triageState: boolean): Pair[] =>
+  matchEarlier(earlier, found, fixedKeys, triageState).nearby;
+
 /**
  * The state after a review at `head`: this review's findings, matched to earlier ones so they keep
  * their keys, plus earlier open findings it didn't repeat, which stay open unless `fixedKeys` (from
@@ -188,18 +211,16 @@ export function advance(
   at: { head: string; base: string },
   triageState = false,
   interaction = false,
+  same?: readonly Pair[],
 ): { open: KeyedFinding[]; fixed: StateFinding[]; since: Since | null; state: FindingsState } {
-  // With live commands, a nearby new defect must never inherit the resolution of a fixed one.
-  // Still allow a returning finding to reopen under its own exact key.
   const prior = earlier?.findings ?? [];
-  const exactOnly = triageState ? new Set(prior.filter(item => item.status === "fixed" || fixedKeys.has(item.key)).map(item => item.key)) : undefined;
   // An interaction can be next to a different, already triaged defect. Never overwrite
   // an earlier finding by proximity or reopen it just because the model repeated it.
   const compact = earlier?.compact_fixed ?? [];
   const known = new Set([...prior, ...compact].map(item => item.key));
   const { matched, fresh: hashed, unmatched } = interaction
     ? matchFindings(found.filter(item => !known.has(findingKey(item))), prior, 15, known)
-    : matchFindings(found, prior, 15, exactOnly, compact.length ? new Set(compact.map(item => item.key)) : undefined);
+    : matchEarlier(earlier, found, fixedKeys, triageState, same);
   // A full review may reopen a compact key by exact match. Reserve all other
   // compact keys so a duplicate finding cannot take one as its derived key.
   const returning = new Set(hashed.map(item => item.key));

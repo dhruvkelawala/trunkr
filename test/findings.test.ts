@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { advance, findingKey, matchFindings, parseState, renderState, score, trustedState, type FindingsState } from "../src/findings.ts";
+import { advance, findingKey, matchFindings, nearbyPairs, parseState, renderState, score, trustedState, type FindingsState } from "../src/findings.ts";
 import { finding } from "./support.ts";
 
 const sha = (digit: string) => digit.repeat(40);
@@ -44,6 +44,35 @@ describe("matching new findings to earlier ones", () => {
     ]);
     expect(fresh.map(({ title }) => title)).toEqual(["Moved too far", "Near but other category"]);
     expect(unmatched.map(({ title }) => title)).toEqual(["Too far", "Other category"]);
+  });
+
+  test("takes a nearby key only from an earlier finding confirmed as the same problem", () => {
+    const earlier = [keyed({ title: "Nearest", start_line: 20, end_line: 20 }), keyed({ title: "Next", start_line: 26, end_line: 26 })];
+    const current = [finding({ title: "New", start_line: 21, end_line: 21 })];
+    const { nearby } = matchFindings(current, earlier);
+    expect(nearby.map(pair => pair.earlier.title)).toEqual(["Nearest", "Next"]);
+
+    const keys = (same: typeof nearby) => matchFindings(current, earlier, 15, undefined, undefined, same).matched.map(({ finding: { key } }) => key);
+    expect(keys([])).toEqual([]);
+    expect(keys([nearby[1]!])).toEqual([earlier[1]!.key]);
+    expect(keys(nearby)).toEqual([earlier[0]!.key]);
+  });
+
+  test("a confirmed finding does not vouch for a different one with the same title", () => {
+    const at = { head: sha("a"), base: sha("b") };
+    const declined = keyed({ title: "Labels are not checked", start_line: 20, end_line: 20 });
+    const earlier = { version: 1 as const, ...at, findings: [{ ...declined, status: "open" as const }] };
+    const repeat = finding({ title: "Missing null check", start_line: 12, end_line: 12 });
+    const other = finding({ title: "Missing null check", start_line: 22, end_line: 22, input: "another caller" });
+    const same = nearbyPairs(earlier, [repeat, other], new Set(), true).filter(pair => pair.finding === repeat);
+    expect(same.length).toBe(1);
+
+    const keyOf = (found: typeof repeat[], line: number) =>
+      advance(earlier, found, new Set(), { ...at, head: sha("c") }, true, false, same).open.find(item => item.start_line === line)?.key;
+    // Copies, as verify makes them.
+    expect(keyOf([{ ...repeat }, { ...other }], 12)).toBe(declined.key);
+    expect(keyOf([{ ...repeat }, { ...other }], 22)).not.toBe(declined.key);
+    expect(keyOf([{ ...other }], 22)).not.toBe(declined.key);
   });
 
   test("gives each earlier finding to the nearest new one, and never matches a finding without lines by proximity", () => {

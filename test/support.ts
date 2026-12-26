@@ -135,6 +135,9 @@ export const verdicts = (answers: { matters?: "yes" | "no" }[]): string =>
  */
 export const comparing = (prompt: string, atHead: string): string => / is the merge base and /.test(prompt) ? "fails" : atHead;
 
+/** Whether a verify call asks if new findings repeat nearby earlier ones, instead of judging them. */
+export const comparesPairs = (prompt: string): boolean => prompt.includes("reported the same problem twice");
+
 type Step<I> = string | ((input: I) => Promise<string> | string);
 
 export type FakeEngine = Engine & { calls: string[]; prompts: string[] };

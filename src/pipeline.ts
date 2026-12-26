@@ -2,10 +2,10 @@ import { StopReview, type Change, type ChangeSource } from "./change.ts";
 import type { Engine, PassTiming, Verification } from "./engine.ts";
 import { format, type Outcome } from "./format.ts";
 import { loadPolicy } from "./policy.ts";
-import { renderPrompt, renderRecheckPrompt, renderVerifyPrompt, renderWalkthroughPrompt } from "./prompt.ts";
+import { renderPrompt, renderRecheckPrompt, renderSamePrompt, renderVerifyPrompt, renderWalkthroughPrompt } from "./prompt.ts";
 import { redact } from "./redact.ts";
-import { actOn, advance, recheckFixed, score, trustedState, withoutTriage, type FindingsState, type StateFinding } from "./findings.ts";
-import { applyVerdicts, InvalidOutput, parseReport, parseVerdicts, parseWalkthrough, passSchemas, walkthroughSchema, type Walkthrough, type Finding, type Verdict } from "./report.ts";
+import { actOn, advance, nearbyPairs, recheckFixed, score, trustedState, withoutTriage, type FindingsState, type StateFinding } from "./findings.ts";
+import { applyVerdicts, confirmedIndexes, InvalidOutput, parseReport, parseVerdicts, parseWalkthrough, passSchemas, walkthroughSchema, type Walkthrough, type Finding, type Verdict } from "./report.ts";
 import { assessRebase, carriedReview, type Interaction } from "./rebase-review.ts";
 import { resolveRules, type Rules } from "./rules.ts";
 import { select, type Selection } from "./select.ts";
@@ -74,6 +74,10 @@ function recordRebase({ state, coverage, selection }: Outcome, { config_digest, 
   if (state) Object.assign(state, metadata, partial ? { partial } : config_digest && { config_digest });
 }
 
+/** A finding as its reviewer wrote it, without what trunkr added. No decision about it may reach a model. */
+const reported = ({ key: _key, status: _status, fixed_in: _fixedIn, tier: _tier, answer: _answer, frequency: _frequency, ...finding }: Finding & Partial<StateFinding>): Finding =>
+  finding;
+
 async function review(
   change: Change,
   selection: Selection,
@@ -90,9 +94,7 @@ async function review(
 ): Promise<Outcome> {
   const prompt = interaction?.prompt ?? await renderPrompt(change, selection, rules, config.frequencyChecks);
   const verify = async (stage: "verify" | "recheck", items: Finding[]) => {
-    const findings = items.map(({ key: _key, status: _status, fixed_in: _fixedIn, tier: _tier, answer: _answer, frequency: _frequency, ...finding }: Finding & Partial<StateFinding>) =>
-      finding,
-    );
+    const findings = items.map(reported);
     const prompt = stage === "verify"
       ? await renderVerifyPrompt(change, rules, findings, config.frequencyChecks)
       : await renderRecheckPrompt(change, rules, findings.map((finding, index) => {
@@ -153,10 +155,22 @@ async function review(
     recheckable.length ? verify("recheck", recheckable.map(withoutTriage)) : Promise.resolve([]),
   ]);
   const fixedKeys = new Set(recheckable.filter((_, index) => recheckFixed(rechecked[index] as Verdict)).map(({ key }) => key));
-  const { kept, dropped } = report.findings.length
-    ? applyVerdicts(report.findings, await verify("verify", report.findings), config.frequencyChecks)
-    : { kept: [], dropped: [] };
-  const { open, fixed, since, state } = advance(earlier, kept, fixedKeys, { head: change.head, base: change.base }, triageState, !!interaction);
+  // An interaction keeps every earlier finding's key to itself, so it has no pairs to settle.
+  const pairs = interaction ? [] : nearbyPairs(earlier, report.findings, fixedKeys, triageState);
+  const compare = async () => {
+    const findings = pairs.map(pair => reported(pair.finding));
+    const prompt = await renderSamePrompt(change,
+      pairs.map((pair, index) => ({ new: findings[index]!, earlier: reported(withoutTriage(pair.earlier as StateFinding)) })), config.frequencyChecks);
+    const input = { prompt, findings, schema: schemas.verify, change };
+    const confirmed = confirmedIndexes(await timed("same-problem", () => engine.compare?.(input, signal) ?? engine.verify(input, signal)));
+    return pairs.filter((_, index) => confirmed.has(index));
+  };
+  const [checked, same] = await Promise.all([
+    report.findings.length ? verify("verify", report.findings) : [],
+    pairs.length ? compare() : [],
+  ]);
+  const { kept, dropped } = applyVerdicts(report.findings, checked, config.frequencyChecks);
+  const { open, fixed, since, state } = advance(earlier, kept, fixedKeys, { head: change.head, base: change.base }, triageState, !!interaction, same);
   if (interaction) {
     state.review = "interaction";
     state.carried_from = interaction.previous.head;

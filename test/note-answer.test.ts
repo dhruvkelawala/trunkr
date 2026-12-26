@@ -1,7 +1,8 @@
 import { expect, test } from "bun:test";
+import { writeFile } from "node:fs/promises";
 import { parseState } from "../src/findings.ts";
 import type { Outcome } from "../src/format.ts";
-import { finding, makeRepo, run, savedReview, subprocessTimeout, tempDir, trunkrHome } from "./support.ts";
+import { finding, makeRepo, run, savedReview, subprocessTimeout, tempDir, trunkrHome, verdicts } from "./support.ts";
 
 test("uses both note answers to suppress matching notes at the next head", async () => {
   const repo = await makeRepo();
@@ -40,7 +41,12 @@ test("uses both note answers to suppress matching notes at the next head", async
   ]);
   const moved = { ...ignored, start_line: 80, end_line: 80 };
   const reworded = { ...filed, title: "The display can show an old total", start_line: 42, end_line: 42 };
-  const reviewAgain = await cli("review", "--previous", failedDir, "--saved-report", await savedReview([moved, reworded]), "--out", next);
+  const again = await savedReview([moved, reworded]);
+  const unsettled = await cli("review", "--previous", failedDir, "--saved-report", again, "--out", next);
+  // Nothing says the reworded note is the filed one, so its answer stays with the old note.
+  expect(unsettled.stdout).toContain("1 open note");
+  await writeFile(`${again}/same.json`, verdicts([{}]));
+  const reviewAgain = await cli("review", "--previous", failedDir, "--saved-report", again, "--out", next);
   expect(reviewAgain.stderr).toBe("");
   expect(reviewAgain.stdout).toContain("0 to act on.");
   expect(reviewAgain.stdout).not.toContain("NOTE HIGH");

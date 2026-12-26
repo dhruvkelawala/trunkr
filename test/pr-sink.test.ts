@@ -11,7 +11,7 @@ import { readRefreshInputs, summaryMarker } from "../src/pr-output.ts";
 import { prSink } from "../src/pr-sink.ts";
 import { eligibleComment, refreshTriage } from "../src/refresh-triage.ts";
 import { pullRequest } from "../src/pull-request.ts";
-import { config, fakeClock, fakeEngine, finding, makeRepo, report, run, subprocessTimeout, tempDir, testEnv, trunkrHome, verdicts } from "./support.ts";
+import { comparesPairs, config, fakeClock, fakeEngine, finding, makeRepo, report, run, subprocessTimeout, tempDir, testEnv, trunkrHome, verdicts } from "./support.ts";
 
 const self = 17;
 const repoName = "octo/app";
@@ -580,6 +580,44 @@ describe("opt-in PR triage", () => {
     expect(parseState(f.summaries[0]!.body)!.findings[0]).toMatchObject({ status: "open", bucket: "act" });
     expect(f.summaries[0]!.body).toContain("Could not verify `#404`");
     expect(f.summaries[0]!.body).toContain("unknown finding `111111111111`");
+  }, subprocessTimeout);
+
+  for (const [answer, inherits] of [["holds", true], ["fails", false], ["unclear", false], ["nothing", false]] as const) {
+    test(`a nearby finding ${inherits ? "takes over" : "does not take over"} a decline when the same-problem check says ${answer}`, async () => {
+      const f = await fixture();
+      const old = finding({ severity: "low", title: "Empty labels become null" });
+      f.commands.push(command(`trunkr: decline ${findingKey(old)} DISMISSAL-REASON`));
+      await f.run(fakeEngine({ review: report([old]) }), triage);
+      f.pull.headRefOid = await f.commit(3);
+      const fresh = finding({ severity: "medium", title: "A zero limit returns every row", start_line: 2, end_line: 2 });
+      const asked: string[] = [];
+      await f.run(fakeEngine({ review: report([fresh]), verify: ({ prompt, findings }) => {
+        if (!comparesPairs(prompt)) return verdicts(findings.map(() => ({})));
+        asked.push(prompt);
+        return answer === "nothing" ? verdicts([]) : verdicts([{}]).replace("holds", answer);
+      } }), triage);
+
+      expect(asked.length).toBe(1);
+      const [pair] = JSON.parse(asked[0]!.slice(asked[0]!.lastIndexOf("<findings>") + 10, asked[0]!.lastIndexOf("</findings>")));
+      expect([pair.new.title, pair.earlier.title]).toEqual([fresh.title, old.title]);
+      // The model must judge the problems, not the decision about them.
+      expect(asked[0]).not.toMatch(/DISMISSAL-REASON|declined|resolved_by|"key"/);
+      const items = parseState(f.summaries[0]!.body)!.findings;
+      expect(items.map(item => [item.title, item.key, item.status])).toEqual(inherits
+        ? [[fresh.title, findingKey(old), "declined"]]
+        : [[fresh.title, findingKey(fresh), "open"], [old.title, findingKey(old), "declined"]]);
+    }, subprocessTimeout);
+  }
+
+  test("a repeated title keeps its decline without a same-problem check", async () => {
+    const f = await fixture();
+    f.commands.push(command(`trunkr: decline ${counterKey} intentional`));
+    await f.run(undefined, triage);
+    f.pull.headRefOid = await f.commit(3);
+    const engine = fakeEngine({ review: report([finding()]) });
+    await f.run(engine, triage);
+    expect(engine.calls.filter(call => call === "verify").length).toBe(2);
+    expect(parseState(f.summaries[0]!.body)!.findings.map(item => item.status)).toEqual(["declined"]);
   }, subprocessTimeout);
 
   test("a nearby new critical finding cannot inherit a decline from a rechecked fix", async () => {

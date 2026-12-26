@@ -14,6 +14,7 @@ Status: revision 5, 2026-12-02. The council ran four rounds (the usual three plu
 - **walkthrough pass**: an independent account of what a PR changes and why. It has no findings.
 - **verify pass**: a fresh model session that tries to disprove each candidate finding. Only findings that survive are reported.
 - **recheck**: asking the verify model, after the change moves (new commits or pushes), whether the head still has each earlier open problem. It has its own prompt, because verify also judges whether the change introduced the problem.
+- **same-problem check**: asking the verify model whether a new finding is the same problem as an earlier one nearby. Only then does it take over the earlier key and any decision about it.
 - **finding**: one reported defect, with severity, category, confidence, location, the input/operation/consequence chain, an optional suggestion, and an optional **evidence** record.
 - **evidence**: a machine-checked result attached to a finding: a surviving mutant, or a failing property test with its counterexample.
 - **rule pack**: path patterns mapped to Markdown review rules for one stack. The first matching rule wins.
@@ -293,7 +294,7 @@ trunkr is an open-source (Apache-2.0), advisory-only AI code reviewer. It treats
   3. resolve rules
   4. render the prompt
   5. review and, in parallel, recheck previous open findings and start the walkthrough for PRs and PR replays
-  6. verify
+  6. verify and, in parallel, the same-problem check. It runs only when a new finding without an earlier key sits within 15 lines of an earlier finding in the same file and category. The model sees both findings but no decision about either. Unless it answers that they are the same, the new finding gets its own key and the earlier one stays. A missing or contradictory answer counts as different. If the session itself fails, the review fails, as with verify. Interaction reviews never match by proximity, so they skip it.
   7. format
   8. hand off to the sink
 
@@ -304,7 +305,7 @@ trunkr is an open-source (Apache-2.0), advisory-only AI code reviewer. It treats
   - Replay records for the gate include the active frequency-check setting. Earlier records without the setting count as baseline. Resuming a gate with a different setting is refused.
   
   The forge is held by the GitHub-backed change sources and sinks. LocalTree and TerminalSink need none. Fail-soft is a single top-level guard here: any error becomes a best-effort failed record in the sink, a redacted warning (redacting raw and base64-encoded secrets) and exit 0. The internal deadline lives here too.
-- **Findings state**: stable finding keys (a hash of path, category and title), proximity matching (same path and category within 15 lines), statuses (open, fixed), and the render/parse round-trip of hidden state (`<!-- trunkr:state … -->` with `-->` escaped).
+- **Findings state**: stable finding keys (a hash of path, category and title), proximity matching (same path and category within 15 lines, confirmed by the same-problem check), statuses (open, fixed), and the render/parse round-trip of hidden state (`<!-- trunkr:state … -->` with `-->` escaped).
   - Each finding in `report.json` and the hidden state carries a `tier` of `fix` or `note`. Readers treat a missing tier as `fix` so older saved reports and summaries still work.
   - The confidence score is 5 with complete coverage and an empty fix tier. The worst open fix sets the score otherwise: low is 4, medium is 3, high is 2 and critical is 1. Incomplete coverage caps it at 3. Local output shows the open note count beside the score. The PR summary groups open notes with low fixes.
   - An implementing agent answers a note by its key with `filed <issue URL>` or `ignored: <one-line reason>`. A filed answer points to one issue in the reviewed repo with label `edge-case`. Keep follow-up issues out of the `ready-for-agent` queue. Subsequent reviews carry answers forward using the same key and proximity rules as recheck. An answered note stays in state and is skipped by recheck and omitted from open findings. If it later qualifies as a fix, it is reported under the same key.
@@ -556,7 +557,7 @@ trunkr is an open-source (Apache-2.0), advisory-only AI code reviewer. It treats
     - preflight reports a refused or Responses-less endpoint, and one that rejects or breaks the real strict output schema
   - **Engine (Pi), as boundary tests with dummy credentials** (`test/pi-engine.test.ts`, `pi-sandbox.test.ts`, `pi-tools.test.ts`, `pi-shell.test.ts`): the Codex boundary tests above, through Pi's tools, plus a test for each hole #23 lists in the path check, the shell parser, the sandbox, the output format, the error reporting and the size limits, each seen failing without its fix.
   - **Launcher config:** a `.env` or a `bunfig.toml` with `preload`, placed in the checkout or in an evidence artifact, has no effect on trunkr. This is tested in CI mode, with the local `trunkr` shim run from inside the repo, and with the compiled binary.
-  - **Findings state:** the render↔parse round-trip, escaping, key stability, proximity matching, recheck verdict mapping (fixed only when the premise fails), state from a non-trunkr author ignored, fixed findings pruned under the size limit.
+  - **Findings state:** the render↔parse round-trip, escaping, key stability, proximity matching, the same-problem check (a different or unclear answer never passes on a key or decision), recheck verdict mapping (fixed only when the premise fails), state from a non-trunkr author ignored, fixed findings pruned under the size limit.
   - **Sinks:**
     - one summary and no duplicate inline findings across runs
     - the check-run conclusion is always neutral

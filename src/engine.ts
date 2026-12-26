@@ -15,7 +15,7 @@ export type Preflight = { ok: true; verification?: Verification } | { ok: false;
 
 /** Tokens one model session used, as the engine reported them. */
 export type PassUsage = {
-  pass: "review" | "verify" | "walkthrough";
+  pass: "review" | "verify" | "walkthrough" | "same-problem";
   input_tokens: number;
   cached_input_tokens: number;
   output_tokens: number;
@@ -32,6 +32,8 @@ export interface Engine {
   review(input: { prompt: string; schema: object; change: Change }, signal: AbortSignal): Promise<string>;
   walkthrough(input: { prompt: string; schema: object; change: Change }, signal: AbortSignal): Promise<string>;
   verify(input: { prompt: string; findings: Finding[]; schema: object; change: Change }, signal: AbortSignal): Promise<string>;
+  /** Answers the same-problem check, one verdict per finding. Without it, `verify` does. */
+  compare?: Engine["verify"];
   /** The switch this run made to its fallback review model, if any. */
   reviewFallback?(): ReviewFallback | null;
   /** Token usage of every session so far, for engines that report it. */
@@ -46,7 +48,10 @@ export function refusingEngine(reason: string): Engine {
   return { name: "none", preflight: async () => ({ ok: false, reason }), review: refused, verify: refused, walkthrough: refused };
 }
 
-/** Replays a saved review: `report.json`, `verdicts.json` and optionally `walkthrough.json` in one directory. */
+/**
+ * Replays a saved review: `report.json`, `verdicts.json` and optionally `walkthrough.json` and `same.json` in one
+ * directory. `same.json` holds the same-problem check's verdicts. Without it, every finding near an earlier one is new.
+ */
 export function savedReportEngine(dir: string): Engine {
   const read = (name: string) => Bun.file(`${dir}/${name}`);
   return {
@@ -64,6 +69,12 @@ export function savedReportEngine(dir: string): Engine {
       return readFileSync(path, "utf8");
     },
     verify: () => read("verdicts.json").text(),
+    async compare({ findings }) {
+      if (await read("same.json").exists()) return read("same.json").text();
+      return JSON.stringify({ verdicts: findings.map((_, index) => ({
+        index, new_in_change: "unclear", intended: "unclear", premise: "unclear", matters: "unclear", reason: "The saved review has no same.json.",
+      })) });
+    },
   };
 }
 
