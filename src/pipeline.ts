@@ -4,7 +4,7 @@ import { format, type Outcome } from "./format.ts";
 import { loadPolicy } from "./policy.ts";
 import { renderPrompt, renderRecheckPrompt, renderSamePrompt, renderVerifyPrompt, renderWalkthroughPrompt } from "./prompt.ts";
 import { redact } from "./redact.ts";
-import { actOn, advance, findingKey, nearbyPairs, recheckFixed, score, trustedState, withoutTriage, type FindingsState, type StateFinding } from "./findings.ts";
+import { actOn, advance, findingKey, pairsToCompare, recheckFixed, score, trustedState, withoutTriage, type FindingsState, type StateFinding } from "./findings.ts";
 import { applyVerdicts, confirmedIndexes, InvalidOutput, parseReport, parseVerdicts, parseWalkthrough, passSchemas, walkthroughSchema, type Walkthrough, type Finding, type Verdict } from "./report.ts";
 import { assessRebase, carriedReview, type Interaction } from "./rebase-review.ts";
 import { resolveRules, type Rules } from "./rules.ts";
@@ -152,7 +152,7 @@ async function review(
   ]);
   const fixedKeys = new Set(recheckable.filter((_, index) => recheckFixed(rechecked[index] as Verdict)).map(({ key }) => key));
   // An interaction keeps every earlier finding's key to itself, so it has no pairs to settle.
-  const pairs = interaction ? [] : nearbyPairs(earlier, report.findings, fixedKeys, triageState);
+  const pairs = interaction ? [] : pairsToCompare(earlier, report.findings, fixedKeys, triageState);
   const compare = async () => {
     const findings = pairs.map(pair => reported(pair.finding));
     const prompt = await renderSamePrompt(change,

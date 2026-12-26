@@ -609,16 +609,72 @@ describe("opt-in PR triage", () => {
     }, subprocessTimeout);
   }
 
-  test("a repeated title keeps its decline without a same-problem check", async () => {
-    const f = await fixture();
-    f.commands.push(command(`trunkr: decline ${counterKey} intentional`));
-    await f.run(undefined, triage);
-    f.pull.headRefOid = await f.commit(3);
-    const engine = fakeEngine({ review: report([finding()]) });
-    await f.run(engine, triage);
-    expect(engine.calls.filter(call => call === "verify").length).toBe(2);
-    expect(parseState(f.summaries[0]!.body)!.findings.map(item => item.status)).toEqual(["declined"]);
-  }, subprocessTimeout);
+  for (const [decision, status, answer] of [
+    ["decline", "declined", "fails"], ["tracked", "tracked", "fails"],
+    ["decline", "declined", "holds"], ["tracked", "tracked", "holds"],
+    ["decline", "declined", "missing"], ["tracked", "tracked", "error"],
+  ] as const) {
+    test(`a distant repeated title with changed text checks before inheriting ${decision} (${answer})`, async () => {
+      const f = await fixture("// padding\n".repeat(100));
+      const old = finding({
+        title: "Missing null check", start_line: 90, end_line: 91,
+        input: "an absent user", operation: "reads user.id", consequence: "login throws",
+      });
+      const fresh = finding({ title: old.title, input: "an empty cart", operation: "reads item.price", consequence: "checkout throws" });
+      const key = findingKey(old);
+      f.issues.add(42);
+      f.commands.push(command(`trunkr: ${decision} ${key} ${decision === "tracked" ? "#42" : "intentional"}`));
+      await f.run(fakeEngine({ review: report([old]) }), triage);
+      const before = parseState(f.summaries[0]!.body)!;
+      expect(before.findings[0]?.status).toBe(status);
+      f.pull.headRefOid = await f.commit(3);
+      const asked: string[] = [];
+      const engine = fakeEngine({ review: report([fresh]) });
+      engine.compare = async ({ prompt }) => {
+        asked.push(prompt);
+        if (answer === "error") throw new Error("comparison unavailable");
+        return answer === "missing" ? verdicts([]) : verdicts([{}]).replace("holds", answer);
+      };
+      const result = await f.run(engine, triage);
+      expect(asked.length).toBe(1);
+      expect(asked[0]).toContain(old.input);
+      expect(asked[0]).toContain(fresh.input);
+      expect(asked[0]).not.toMatch(/"key"|"issue"|"reason": "intentional"|resolved_by/);
+      const after = parseState(f.summaries[0]!.body)!;
+      if (answer === "error") {
+        expect(result.status).toBe("failed");
+        expect(after).toEqual(before);
+        return;
+      }
+      expect(result.status).toBe("complete");
+      if (answer === "holds") {
+        expect(after.findings.length).toBe(1);
+        expect(after.findings[0]).toMatchObject({ key, status, input: fresh.input });
+      } else {
+        expect(after.findings.length).toBe(2);
+        expect(after.findings[0]).toMatchObject({ status: "open", bucket: "act", input: fresh.input });
+        expect(after.findings[0]?.key).not.toBe(key);
+        expect(after.findings[1]).toMatchObject({ key, status, input: old.input });
+        expect(f.reviews[0]?.comments[0]?.body).toContain(fresh.input);
+      }
+    }, subprocessTimeout);
+  }
+
+  for (const [reason, changes] of [
+    ["identical text", { start_line: 90, end_line: 90 }],
+    ["a gap of 15 lines", { start_line: 16, end_line: 19, consequence: "a different total" }],
+  ] as const) {
+    test(`a repeated title with ${reason} keeps its decline without a same-problem check`, async () => {
+      const f = await fixture();
+      f.commands.push(command(`trunkr: decline ${counterKey} intentional`));
+      await f.run(undefined, triage);
+      f.pull.headRefOid = await f.commit(3);
+      const engine = fakeEngine({ review: report([finding(changes)]) });
+      await f.run(engine, triage);
+      expect(engine.calls.filter(call => call === "verify").length).toBe(2);
+      expect(parseState(f.summaries[0]!.body)!.findings.map(item => [item.key, item.status])).toEqual([[counterKey, "declined"]]);
+    }, subprocessTimeout);
+  }
 
   test("a nearby new critical finding cannot inherit a decline from a rechecked fix", async () => {
     const f = await fixture();
