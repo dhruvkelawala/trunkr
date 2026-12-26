@@ -55,7 +55,16 @@ test("the GitHub transport submits a COMMENT review pinned to the reviewed commi
   }]);
 });
 
-test("the CLI writes the dry-run output to GITHUB_STEP_SUMMARY and sends only GitHub reads", async () => {
+type SummaryComment = {
+  fullDatabaseId: string;
+  author: typeof bot;
+  editor: null;
+  lastEditedAt: null;
+  body: string | undefined;
+};
+
+/** Sets up a PR repo, saved report and read-only fake GitHub server for dry-run CLI scenarios. */
+async function dryRunFixture() {
   const repo = await makeRepo({ "src/app.ts": "export const a = 1;\n" });
   const base = (await repo.git("rev-parse", "HEAD")).trim();
   await repo.write("src/app.ts", "export const a = 2;\n");
@@ -74,7 +83,7 @@ test("the CLI writes the dry-run output to GITHUB_STEP_SUMMARY and sends only Gi
   await Bun.write(eventFile, JSON.stringify(event));
   const saved = await savedReview();
   const writes: string[] = [];
-  const comments: { fullDatabaseId: string; author: typeof bot; editor: null; lastEditedAt: null; body: string | undefined }[] = [];
+  const comments: SummaryComment[] = [];
   const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
     const path = new URL(request.url).pathname;
     if (request.method === "GET" && path === "/repos/octo/app/pulls/7") return Response.json(event.pull_request);
@@ -87,20 +96,63 @@ test("the CLI writes the dry-run output to GITHUB_STEP_SUMMARY and sends only Gi
     writes.push(`${request.method} ${path}`);
     return new Response("unexpected request", { status: 405 });
   } });
-  try {
-    const { code, stderr } = await run([`${trunkrHome}/bin/trunkr`, "review-pr", "--dry-run", "--saved-report", saved], {
+
+  const dryRun = (report: string, settings: Record<string, string> = {}, home = trunkrHome) =>
+    run([`${home}/bin/trunkr`, "review-pr", "--dry-run", "--saved-report", report], {
       cwd: repo.dir,
       env: {
-        ...testEnv, TRUNKR_TRIAGE_STATE: "true", HOME: runDir, GITHUB_EVENT_NAME: "pull_request", GITHUB_REPOSITORY: target.repo, GITHUB_EVENT_PATH: eventFile,
+        ...testEnv, HOME: runDir, GITHUB_EVENT_NAME: "pull_request", GITHUB_REPOSITORY: target.repo, GITHUB_EVENT_PATH: eventFile,
         GITHUB_STEP_SUMMARY: summaryFile, GITHUB_TOKEN: "inert-token", GITHUB_API_URL: `http://127.0.0.1:${server.port}`,
+        ...settings,
       },
     });
+
+  const scoped = (report: string, settings: Record<string, string> = {}, home = trunkrHome) =>
+    dryRun(report, { TRUNKR_TRIAGE_STATE: "true", TRUNKR_REBASE_REVIEW: "scoped", TRUNKR_APP_SLUG: bot.login, ...settings }, home);
+
+  async function rebaseMain(file: string, content: string, message: string) {
+    await repo.git("checkout", "-q", "main");
+    await repo.write(file, content);
+    await repo.git("add", file);
+    await repo.git("commit", "-qm", message);
+    event.pull_request.base.sha = (await repo.git("rev-parse", "HEAD")).trim();
+    await repo.git("rebase", "-q", "main", "work");
+    event.pull_request.head.sha = (await repo.git("rev-parse", "HEAD")).trim();
+    event.action = "synchronize";
+    await Bun.write(eventFile, JSON.stringify(event));
+  }
+
+  /** Runs an initial dry-run, stores its summary as a prior comment and rebases onto an unrelated main commit. */
+  async function rebaseFromBaseline(author = bot) {
+    const initial = await dryRun(saved, { TRUNKR_TRIAGE_STATE: "true" });
+    expect(initial.code).toBe(0);
+    expect(initial.stderr).toBe("");
+    const summary = await Bun.file(summaryFile).text();
+    comments.push({
+      fullDatabaseId: "23", author, editor: null, lastEditedAt: null,
+      body: summary.split("### Would post inline")[0],
+    });
+    await rebaseMain("other.ts", "export const other = true;", "advance main");
+    return summary;
+  }
+
+  return {
+    repo, head, event, runDir, summaryFile, saved, writes, comments,
+    dryRun, scoped, rebaseMain, rebaseFromBaseline,
+    stop: () => server.stop(true),
+  };
+}
+
+test("the CLI writes the dry-run output to GITHUB_STEP_SUMMARY and sends only GitHub reads", async () => {
+  const f = await dryRunFixture();
+  try {
+    const { code, stderr } = await f.dryRun(f.saved, { TRUNKR_TRIAGE_STATE: "true" });
     expect(code).toBe(0);
     expect(stderr).toBe("");
-    expect(writes).toEqual([]);
-    const summary = await Bun.file(summaryFile).text();
+    expect(f.writes).toEqual([]);
+    const summary = await Bun.file(f.summaryFile).text();
     expect(summary).toContain("Would post inline at `src/app.ts:1`");
-    expect(parseState(summary)?.head).toBe(head);
+    expect(parseState(summary)?.head).toBe(f.head);
     expect(parseState(summary)?.findings[0]?.bucket).toBe("act");
 
     const failures: [Record<string, string>, string][] = [
@@ -109,75 +161,94 @@ test("the CLI writes the dry-run output to GITHUB_STEP_SUMMARY and sends only Gi
       [{ TRUNKR_SETUP_ERROR: "the Tailscale join failed" }, "the Tailscale join failed"],
     ];
     for (const [settings, reason] of failures) {
-      await Bun.write(summaryFile, "");
-      const failed = await run([`${trunkrHome}/bin/trunkr`, "review-pr", "--dry-run", "--saved-report", saved], {
-        cwd: repo.dir,
-        env: {
-          ...testEnv, HOME: runDir, GITHUB_EVENT_NAME: "pull_request", GITHUB_REPOSITORY: target.repo, GITHUB_EVENT_PATH: eventFile,
-          GITHUB_STEP_SUMMARY: summaryFile, GITHUB_TOKEN: "inert-token", GITHUB_API_URL: `http://127.0.0.1:${server.port}`,
-          ...settings,
-        },
-      });
+      await Bun.write(f.summaryFile, "");
+      const failed = await f.dryRun(f.saved, settings);
       expect(failed.code).toBe(0);
       expect(failed.stderr).toContain(reason);
-      const failedSummary = await Bun.file(summaryFile).text();
+      const failedSummary = await Bun.file(f.summaryFile).text();
       expect(failedSummary).toContain("**Failed:**");
-      expect(failedSummary).toContain(head.slice(0, 7));
+      expect(failedSummary).toContain(f.head.slice(0, 7));
     }
+    expect(f.writes).toEqual([]);
+  } finally {
+    f.stop();
+  }
+}, subprocessTimeout);
+
+test("scoped dry-run requires an App identity to carry an unchanged rebase and runs an interaction review for docs", async () => {
+  const f = await dryRunFixture();
+  try {
     // Simulate the trusted summary and a fresh synchronize event. The saved report no longer
-    // exists at this path, so even preflight would fail if the CLI ignored the opt-in.
-    comments.push({
-      fullDatabaseId: "23", author: { ...bot, login: "github-actions[bot]" }, editor: null, lastEditedAt: null,
-      body: summary.split("### Would post inline")[0],
-    });
-    await repo.git("checkout", "-q", "main");
-    await repo.write("other.ts", "export const other = true;");
-    await repo.git("add", "other.ts");
-    await repo.git("commit", "-qm", "advance main");
-    event.pull_request.base.sha = (await repo.git("rev-parse", "HEAD")).trim();
-    await repo.git("rebase", "-q", "main", "work");
-    event.pull_request.head.sha = (await repo.git("rev-parse", "HEAD")).trim();
-    event.action = "synchronize";
-    await Bun.write(eventFile, JSON.stringify(event));
-    await Bun.write(summaryFile, "");
-    const scoped = (report: string, settings: Record<string, string> = {}, home = trunkrHome) => run([`${home}/bin/trunkr`, "review-pr", "--dry-run", "--saved-report", report], {
-      cwd: repo.dir,
-      env: {
-        ...testEnv, TRUNKR_TRIAGE_STATE: "true", TRUNKR_REBASE_REVIEW: "scoped", HOME: runDir,
-        GITHUB_EVENT_NAME: "pull_request", GITHUB_REPOSITORY: target.repo, GITHUB_EVENT_PATH: eventFile,
-        GITHUB_STEP_SUMMARY: summaryFile, GITHUB_TOKEN: "inert-token", GITHUB_API_URL: `http://127.0.0.1:${server.port}`,
-        TRUNKR_APP_SLUG: bot.login, ...settings,
-      },
-    });
+    // exists at the carried path, so even preflight would fail if the CLI ignored the opt-in.
+    await f.rebaseFromBaseline({ ...bot, login: "github-actions[bot]" });
     // The shared Actions identity can write reviews but cannot attest to a scoped baseline.
     for (const slug of ["", "github-actions"]) {
-      await Bun.write(summaryFile, "");
-      expect((await scoped(saved, { TRUNKR_APP_SLUG: slug })).stderr).toBe("");
-      const state = parseState(await Bun.file(summaryFile).text())!;
-      expect(state.head).toBe(event.pull_request.head.sha);
+      await Bun.write(f.summaryFile, "");
+      expect((await f.scoped(f.saved, { TRUNKR_APP_SLUG: slug })).stderr).toBe("");
+      const state = parseState(await Bun.file(f.summaryFile).text())!;
+      expect(state.head).toBe(f.event.pull_request.head.sha);
       expect(state.review).toBe(undefined);
       expect(state.rebase_fallback).toBe("no-app");
     }
-    comments[0]!.author = bot;
-    await Bun.write(summaryFile, "");
-    const carried = await scoped(`${runDir}/missing`);
+    f.comments[0]!.author = bot;
+    await Bun.write(f.summaryFile, "");
+    const carried = await f.scoped(`${f.runDir}/missing`);
     expect(carried.stderr).toBe("");
-    const preview = await Bun.file(summaryFile).text();
-    expect(parseState(preview)).toMatchObject({ head: event.pull_request.head.sha, carried_from: head, review: "carried" });
+    const preview = await Bun.file(f.summaryFile).text();
+    expect(parseState(preview)).toMatchObject({ head: f.event.pull_request.head.sha, carried_from: f.head, review: "carried" });
     expect(preview).not.toContain("Would post inline");
 
-    // Each effective setting independently invalidates an otherwise reusable baseline.
+    // This time the PR patch is still identical, but a docs change requires a model pass.
+    const previousHead = f.event.pull_request.head.sha;
+    f.comments.push({
+      fullDatabaseId: "24", author: bot, editor: null, lastEditedAt: null, body: preview,
+    });
+    await f.rebaseMain("guide.md", "The counter starts at one.", "document the counter");
+    await Bun.write(f.summaryFile, "");
+    expect((await f.scoped(f.saved)).stderr).toBe("");
+    const interaction = await Bun.file(f.summaryFile).text();
+    expect(parseState(interaction)).toMatchObject({
+      review: "interaction", carried_from: previousHead, scope: { triggers: ["docs"], files: ["guide.md"] },
+    });
+    expect(interaction).toContain("Interaction review after rebase: docs; 0 new findings");
+    expect(interaction).not.toContain("Would post inline");
+    expect(f.writes).toEqual([]);
+  } finally {
+    f.stop();
+  }
+}, subprocessTimeout);
+
+test("each effective review setting independently invalidates a scoped rebase baseline", async () => {
+  const f = await dryRunFixture();
+  try {
+    await f.rebaseFromBaseline();
     const changes: Record<string, string>[] = [
       { TRUNKR_MODEL_URL: "https://model.example.invalid/v1" }, { TRUNKR_MODEL: "another-model" },
       { TRUNKR_EFFORT: "low" }, { TRUNKR_VERIFY_EFFORT: "high" }, { TRUNKR_ENGINE: "codex" },
       { TRUNKR_VERIFY_MODEL: "other-verifier" }, { TRUNKR_VERIFY_FALLBACK_MODEL: "backup" },
       { TRUNKR_REVIEW_FALLBACK_MODEL: "backup" }, { TRUNKR_REVIEW_FALLBACK_EFFORT: "high" },
     ];
-    for (const settings of changes) {
-      await Bun.write(summaryFile, "");
-      expect((await scoped(saved, settings)).stderr).toBe("");
-      expect(parseState(await Bun.file(summaryFile).text())?.rebase_triggers).toEqual(["trunkr"]);
+    // Run independent read-only CLI checks in small bounded batches with separate summaries and homes.
+    for (let i = 0; i < changes.length; i += 3) {
+      await Promise.all(changes.slice(i, i + 3).map(async (settings, offset) => {
+        const idx = i + offset;
+        const caseSummary = `${f.runDir}/summary-setting-${idx}.md`;
+        const caseHome = `${f.runDir}/home-setting-${idx}`;
+        const result = await f.scoped(f.saved, { ...settings, HOME: caseHome, GITHUB_STEP_SUMMARY: caseSummary });
+        expect(result.stderr).toBe("");
+        expect(parseState(await Bun.file(caseSummary).text())?.rebase_triggers).toEqual(["trunkr"]);
+      }));
     }
+    expect(f.writes).toEqual([]);
+  } finally {
+    f.stop();
+  }
+}, subprocessTimeout);
+
+test("changing any prompt file independently invalidates a scoped rebase baseline", async () => {
+  const f = await dryRunFixture();
+  try {
+    await f.rebaseFromBaseline();
     // Change real prompt bytes in a private copy. The calibrated checkout stays untouched.
     const copy = await tempDir();
     await run(["cp", "-R", "bin", "src", "prompts", "rules", "package.json", copy], { cwd: trunkrHome });
@@ -185,36 +256,14 @@ test("the CLI writes the dry-run output to GITHUB_STEP_SUMMARY and sends only Gi
       const file = `${copy}/prompts/${name}.md`;
       const original = await Bun.file(file).text();
       await Bun.write(file, original + "\nSynthetic change.\n");
-      await Bun.write(summaryFile, "");
-      expect((await scoped(saved, {}, copy)).stderr).toBe("");
-      expect(parseState(await Bun.file(summaryFile).text())?.rebase_triggers).toEqual(["trunkr"]);
+      await Bun.write(f.summaryFile, "");
+      expect((await f.scoped(f.saved, {}, copy)).stderr).toBe("");
+      expect(parseState(await Bun.file(f.summaryFile).text())?.rebase_triggers).toEqual(["trunkr"]);
       await Bun.write(file, original);
     }
-
-    // This time the PR patch is still identical, but a docs change requires a model pass.
-    const previousHead = event.pull_request.head.sha;
-    comments.push({
-      fullDatabaseId: "24", author: bot, editor: null, lastEditedAt: null, body: preview,
-    });
-    await repo.git("checkout", "-q", "main");
-    await repo.write("guide.md", "The counter starts at one.");
-    await repo.git("add", "guide.md");
-    await repo.git("commit", "-qm", "document the counter");
-    event.pull_request.base.sha = (await repo.git("rev-parse", "HEAD")).trim();
-    await repo.git("rebase", "-q", "main", "work");
-    event.pull_request.head.sha = (await repo.git("rev-parse", "HEAD")).trim();
-    await Bun.write(eventFile, JSON.stringify(event));
-    await Bun.write(summaryFile, "");
-    expect((await scoped(saved)).stderr).toBe("");
-    const interaction = await Bun.file(summaryFile).text();
-    expect(parseState(interaction)).toMatchObject({
-      review: "interaction", carried_from: previousHead, scope: { triggers: ["docs"], files: ["guide.md"] },
-    });
-    expect(interaction).toContain("Interaction review after rebase: docs; 0 new findings");
-    expect(interaction).not.toContain("Would post inline");
-    expect(writes).toEqual([]);
+    expect(f.writes).toEqual([]);
   } finally {
-    server.stop(true);
+    f.stop();
   }
 }, subprocessTimeout);
 
