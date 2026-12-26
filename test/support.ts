@@ -117,11 +117,11 @@ export const report = (findings: Finding[], reviewed = 1): string =>
     coverage: { status: "complete", all_changed_files: reviewed, selected_files: reviewed, reviewed_files: reviewed },
   });
 
-export const verdicts = (answers: { matters?: "yes" | "no" }[]): string =>
+export const verdicts = (answers: { matters?: "yes" | "no"; new_in_change?: "yes" | "no" | "unclear" }[]): string =>
   JSON.stringify({
     verdicts: answers.map((answer, index) => ({
       index,
-      new_in_change: "yes",
+      new_in_change: answer.new_in_change ?? "yes",
       intended: "no",
       premise: "holds",
       matters: answer.matters ?? "yes",

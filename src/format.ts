@@ -28,7 +28,7 @@ export type Outcome = Partial<Verification> & {
   state: FindingsState | null;
   /** Whether this review sent new candidates to verify, independent of rechecks. */
   verify_ran: boolean;
-  /** Scoped rechecks may skip every earlier finding. */
+  /** An interaction review skips recheck even when there are earlier open findings. */
   recheck_ran?: boolean;
   dropped: number;
   coverage: Report["coverage"] | null;

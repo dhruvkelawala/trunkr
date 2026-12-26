@@ -218,7 +218,7 @@ test("scoped dry-run requires an App identity to carry an unchanged rebase and r
   }
 }, subprocessTimeout);
 
-test("each effective review setting independently invalidates a scoped rebase baseline", async () => {
+test("each effective review setting independently triggers an interaction review", async () => {
   const f = await dryRunFixture();
   try {
     await f.rebaseFromBaseline();
@@ -236,7 +236,9 @@ test("each effective review setting independently invalidates a scoped rebase ba
         const caseHome = `${f.runDir}/home-setting-${idx}`;
         const result = await f.scoped(f.saved, { ...settings, HOME: caseHome, GITHUB_STEP_SUMMARY: caseSummary });
         expect(result.stderr).toBe("");
-        expect(parseState(await Bun.file(caseSummary).text())?.rebase_triggers).toEqual(["trunkr"]);
+        expect(parseState(await Bun.file(caseSummary).text())).toMatchObject({
+          review: "interaction", carried_from: f.head, scope: { triggers: ["trunkr"], files: ["other.ts"] },
+        });
       }));
     }
     expect(f.writes).toEqual([]);
@@ -245,20 +247,22 @@ test("each effective review setting independently invalidates a scoped rebase ba
   }
 }, subprocessTimeout);
 
-test("changing any prompt file independently invalidates a scoped rebase baseline", async () => {
+test("changing any prompt file independently triggers an interaction review", async () => {
   const f = await dryRunFixture();
   try {
     await f.rebaseFromBaseline();
     // Change real prompt bytes in a private copy. The calibrated checkout stays untouched.
     const copy = await tempDir();
     await run(["cp", "-R", "bin", "src", "prompts", "rules", "package.json", copy], { cwd: trunkrHome });
-    for (const name of ["interaction", "review", "verify", "walkthrough", "pi-system"]) {
+    for (const name of ["interaction", "interaction-verify", "review", "verify", "recheck", "same", "walkthrough", "pi-system"]) {
       const file = `${copy}/prompts/${name}.md`;
       const original = await Bun.file(file).text();
       await Bun.write(file, original + "\nSynthetic change.\n");
       await Bun.write(f.summaryFile, "");
       expect((await f.scoped(f.saved, {}, copy)).stderr).toBe("");
-      expect(parseState(await Bun.file(f.summaryFile).text())?.rebase_triggers).toEqual(["trunkr"]);
+      expect(parseState(await Bun.file(f.summaryFile).text())).toMatchObject({
+        review: "interaction", carried_from: f.head, scope: { triggers: ["trunkr"], files: ["other.ts"] },
+      });
       await Bun.write(file, original);
     }
     expect(f.writes).toEqual([]);

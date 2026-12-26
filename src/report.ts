@@ -350,12 +350,13 @@ export function confirmedIndexes(text: string): Set<number> {
  * Splits findings by their verdicts, keeping order. A finding survives only when no check
  * fails, and an unsettled check keeps it only at high or critical severity.
  */
-export function applyVerdicts(findings: Finding[], verdicts: Verdict[], frequencyChecks = false): { kept: Finding[]; dropped: Finding[] } {
+export function applyVerdicts(findings: Finding[], verdicts: Verdict[], frequencyChecks = false, interaction = false): { kept: Finding[]; dropped: Finding[] } {
   const kept: Finding[] = [];
   const dropped: Finding[] = [];
   findings.forEach((finding, index) => {
     const verdict = verdicts[index] as Verdict;
-    if (!keeps(finding, verdict)) {
+    // An interaction must be attributable to both changes, even at high severity.
+    if ((interaction && verdict.new_in_change !== "yes") || !keeps(finding, verdict)) {
       dropped.push(finding);
       return;
     }

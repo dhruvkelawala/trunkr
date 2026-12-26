@@ -68,10 +68,8 @@ export function prSink({
         }
       }, signal);
     }
-    if (outcome.status === "complete") {
-      // Only a scoped recheck that proved a fix can change a carried thread.
-      const updates = outcome.state?.review === "interaction" ? outcome.fixed : outcome.state?.findings ?? [];
-      for (const finding of updates) {
+    if (outcome.status === "complete" && outcome.state?.review !== "interaction") {
+      for (const finding of outcome.state?.findings ?? []) {
         const thread = history.threads.get(finding.key);
         const root = thread?.root;
         if (!thread || !root) continue;
@@ -149,7 +147,6 @@ export function prSink({
         const interaction = outcome.status === "complete" && outcome.state?.review === "interaction";
         if (triageState) {
           ({ outcome, notices } = await triageReview(outcome, history.state, forge, history.self, signal));
-          if (interaction) outcome.fixed = outcome.fixed.map(withBucket);
           commandsRead = true;
         }
         const state = outcome.state ?? history.state;

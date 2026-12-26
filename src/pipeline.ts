@@ -4,7 +4,7 @@ import { format, type Outcome } from "./format.ts";
 import { loadPolicy } from "./policy.ts";
 import { renderPrompt, renderRecheckPrompt, renderSamePrompt, renderVerifyPrompt, renderWalkthroughPrompt } from "./prompt.ts";
 import { redact } from "./redact.ts";
-import { actOn, advance, nearbyPairs, recheckFixed, score, trustedState, withoutTriage, type FindingsState, type StateFinding } from "./findings.ts";
+import { actOn, advance, findingKey, nearbyPairs, recheckFixed, score, trustedState, withoutTriage, type FindingsState, type StateFinding } from "./findings.ts";
 import { applyVerdicts, confirmedIndexes, InvalidOutput, parseReport, parseVerdicts, parseWalkthrough, passSchemas, walkthroughSchema, type Walkthrough, type Finding, type Verdict } from "./report.ts";
 import { assessRebase, carriedReview, type Interaction } from "./rebase-review.ts";
 import { resolveRules, type Rules } from "./rules.ts";
@@ -95,12 +95,13 @@ async function review(
   const prompt = interaction?.prompt ?? await renderPrompt(change, selection, rules, config.frequencyChecks);
   const verify = async (stage: "verify" | "recheck", items: Finding[]) => {
     const findings = items.map(reported);
-    const prompt = stage === "verify"
+    const method = stage === "verify"
       ? await renderVerifyPrompt(change, rules, findings, config.frequencyChecks)
       : await renderRecheckPrompt(change, rules, findings.map((finding, index) => {
           const raised = raisedOn?.((items[index] as StateFinding).key);
           return raised ? { ...finding, raised_on: raised } : finding;
         }), config.frequencyChecks);
+    const prompt = interaction ? method + "\n\n" + interaction.verifyContext : method;
     return parseVerdicts(findings, await timed(stage, () => engine.verify({ prompt, findings, schema: schemas.verify, change }, signal)));
   };
   // Coverage is self-reported. Retry only the review, using the selector's count
@@ -110,10 +111,11 @@ async function review(
     if (interaction) {
       const paths = new Set(selection.selected.map(item => item.path));
       if (report.findings.some(item => !paths.has(item.path))) throw new InvalidOutput("interaction outside the PR diff");
-      // Without docs, the recheck set is exactly the shared and import-linked PR paths.
-      if (!interaction.scope.triggers.includes("docs")) {
-        report.findings = report.findings.filter(item => interaction.recheck.has(item.path));
-      }
+      // Repeated findings already have an authoritative status. Only send new interactions to verify.
+      const { findings, compact_fixed } = interaction.previous;
+      const known = new Set([...findings, ...(compact_fixed ?? [])].map(item => item.key));
+      report.findings = report.findings.filter(item =>
+        interaction.scope.files.length && interaction.eligible.has(item.path) && !known.has(findingKey(item)));
     }
     if (!selection.selected.length || report.coverage.reviewed_files > 0) return report;
     if (!interaction && report.coverage.reviewed_files === 0) {
@@ -140,15 +142,9 @@ async function review(
       }).catch(() => {}).finally(() => stop.abort());
     }
   }
-  // Validate an interaction before starting any other passes. If it fails, the full
-  // review can recheck the original state without a competing scoped session.
-  if (interaction) await reviewing;
-  // Only the original summary tells us which findings were open. Merge into
-  // untriaged history below so the sink can apply today's commands afresh.
-  const history = interaction?.previous ?? earlier;
-  const recheckable = history && history.head !== change.head
-    ? history.findings.filter(({ path, status, tier, answer }) =>
-        status === "open" && (tier === "fix" || answer === undefined) && (!interaction || interaction.recheck.has(path)))
+  // Interaction reviews only add findings. The sink applies live triage commands at delivery.
+  const recheckable = !interaction && earlier && earlier.head !== change.head
+    ? earlier.findings.filter(({ status, tier, answer }) => status === "open" && (tier === "fix" || answer === undefined))
     : [];
   const [report, rechecked] = await Promise.all([
     reviewing,
@@ -169,7 +165,7 @@ async function review(
     report.findings.length ? verify("verify", report.findings) : [],
     pairs.length ? compare() : [],
   ]);
-  const { kept, dropped } = applyVerdicts(report.findings, checked, config.frequencyChecks);
+  const { kept, dropped } = applyVerdicts(report.findings, checked, config.frequencyChecks, !!interaction);
   const { open, fixed, since, state } = advance(earlier, kept, fixedKeys, { head: change.head, base: change.base }, triageState, !!interaction, same);
   if (interaction) {
     state.review = "interaction";
@@ -189,7 +185,7 @@ async function review(
     since,
     score: score(open, report.coverage),
     state,
-    ...(interaction && { recheck_ran: recheckable.length > 0 }),
+    ...(interaction && { recheck_ran: false }),
     verify_ran: report.findings.length > 0,
     dropped: dropped.length,
     coverage: report.coverage,

@@ -23,3 +23,10 @@ test("calibration can apply old verdicts with no frequency", () => {
   const check = parseVerdicts(findings, verdicts([{}, {}]));
   expect(applyVerdicts(findings, check, true).kept.map(({ tier }) => tier)).toEqual(["note", "fix"]);
 });
+
+test("an unclear origin keeps a high finding in full mode but cannot establish an interaction", () => {
+  const findings = [finding({ severity: "high" })];
+  const check = parseVerdicts(findings, verdicts([{ new_in_change: "unclear" }]));
+  expect(applyVerdicts(findings, check).kept).toEqual(findings);
+  expect(applyVerdicts(findings, check, false, true).dropped).toEqual(findings);
+});
