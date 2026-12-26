@@ -1142,7 +1142,7 @@ describe("opt-in rebase review", () => {
     expect(parseState(summary.body)?.compact_fixed).toEqual(compact);
     await rebase(f, { "guide.md": "Check bounds" });
     await f.run(engine, scoped);
-    expect(verified).toEqual([missing.title, missing.title]);
+    expect(verified).toEqual([missing.title]);
     expect(parseState(summary.body)?.review).toBe("interaction");
   }, subprocessTimeout);
 
@@ -1244,17 +1244,18 @@ describe("opt-in rebase review", () => {
       },
     }), scoped);
     expect(parseState(summary.body)?.review).toBe("interaction");
-    expect(verified).toEqual([open.title, old[0]!.title]);
+    expect(verified).toEqual([]);
     checkKeys();
     await rebase(f, { "another.ts": "" });
-    verified.length = 0;
     const full = fakeEngine({
       verify({ findings }) {
         verified.push(...findings.map(item => item.title));
         return verdicts(findings.map(() => ({})));
       },
     });
-    await f.run(full, { ...scoped, trunkrVersion: "v2" });
+    f.pull.headRefOid = await f.commit(4);
+    await f.run(full, scoped);
+    expect(parseState(summary.body)?.rebase_fallback).toBe("patch-changed");
     expect(verified).toEqual([open.title]);
     checkKeys();
   }, subprocessTimeout);
@@ -1351,10 +1352,10 @@ describe("opt-in rebase review", () => {
     await f.run(engine, scoped);
     const edited = parseState(f.summaries[0]!.body)!;
     expect(edited.patch_id).toBe(before.patch_id);
-    expect(edited.rebase_fallback).toBe("trunkr-changed");
+    expect(edited.scope).toEqual({ triggers: ["trunkr"], files: ["src/.gitignore"] });
     const listed = (prompt: string) => prompt.slice(prompt.indexOf("Selected files"), prompt.indexOf("## Rules")).split("Left out of this review");
     expect(listed(ignoring.prompts[0]!)[1]).toContain("src/helper.ts");
-    expect(listed(engine.prompts[0]!)[0]).toContain("src/helper.ts");
+    expect(engine.prompts[0]).toContain("+++ b/src/helper.ts");
 
     await f.repo.git("checkout", "-q", "main");
     await f.repo.git("rm", "-q", "src/.gitignore");
@@ -1362,7 +1363,7 @@ describe("opt-in rebase review", () => {
     await f.run(fakeEngine({ review: report([], 2) }), scoped);
     const moved = parseState(f.summaries[0]!.body)!;
     expect(moved.patch_id).toBe(edited.patch_id);
-    expect(moved.rebase_fallback).toBe("trunkr-changed");
+    expect(moved.scope).toEqual({ triggers: ["trunkr"], files: ["other/.gitignore", "src/.gitignore"] });
   }, subprocessTimeout);
 
   test("an open finding carries without reposting even if its thread disappeared, and docs/spec.md is exempt", async () => {
@@ -1549,17 +1550,20 @@ describe("opt-in rebase review", () => {
     expect(body).toContain("> [!CAUTION]");
   }, subprocessTimeout);
 
-  test("main docs recheck an open finding outside the import overlap", async () => {
+  test("a combined docs and import interaction leaves earlier findings untouched", async () => {
     const f = await fixture();
     await f.repo.write("unlinked.ts", "export const separate = true;\n");
     await f.repo.git("add", "-A");
     f.pull.headRefOid = await f.commit(2);
     await f.run(fakeEngine({ review: report([finding({ path: "unlinked.ts" })], 2) }), scoped);
     await rebase(f, { "guide.md": "Separate by default.", "src/caller.ts": 'import "./app";' });
-    await f.run(fakeEngine({ verify: verdicts([{}]).replace("holds", "fails") }), scoped);
+    const prior = parseState(f.summaries[0]!.body)!.findings;
+    const engine = fakeEngine({ review: report([], 2) });
+    await f.run(engine, scoped);
     const state = parseState(f.summaries[0]!.body)!;
     expect(state.scope?.triggers).toEqual(["overlap", "docs"]);
-    expect(state.findings[0]).toMatchObject({ path: "unlinked.ts", status: "fixed", fixed_in: f.pull.headRefOid });
+    expect(state.findings).toEqual(prior);
+    expect(engine.calls).toEqual(["preflight", "review"]);
   }, subprocessTimeout);
 
   test("repeated interaction keys neither reopen fixed findings nor replace open ones", async () => {
@@ -1567,7 +1571,7 @@ describe("opt-in rebase review", () => {
     const fixed = finding({ title: "Old issue" });
     const open = finding();
     await f.run(fakeEngine({ review: report([fixed, open]) }), scoped);
-    await rebase(f, { "guide.md": "First update" });
+    f.pull.headRefOid = await f.commit(3); // Full review establishes a fixed finding.
     await f.run(fakeEngine({ verify: verdicts([{}, {}]).replace("holds", "fails") }), scoped);
     const prior = parseState(f.summaries[0]!.body)!.findings;
     expect(prior.find(item => item.key === findingKey(fixed))?.status).toBe("fixed");
@@ -1605,22 +1609,24 @@ describe("opt-in rebase review", () => {
     }, subprocessTimeout);
   }
 
-  for (const [name, pr, delta, trigger] of [
-    ["overlap outside the hunk", {}, { "src/app.ts": sourceCode(1) + "\n".repeat(8) + "export const z = 1;\n" }, "overlap"],
-    ["PR imports main", { "src/new.ts": 'import { y } from "../lib";' }, { "lib/index.ts": "export const y = 1;" }, "overlap"],
-    ["main re-exports PR", {}, { "src/api.js": 'export { a } from "./app.js";' }, "overlap"],
-    ["main requires PR", {}, { "api.cjs": 'require("./src/app")' }, "overlap"],
-    ["main imports a type", {}, { "src/api.ts": 'import type { A } from "./app";' }, "overlap"],
-    ["main documentation", {}, { "guide.md": "Update" }, "docs"],
-    ["PR documentation", { "notes.md": "Note" }, { "src/lib.ts": "" }, "docs"],
-    ["agent instructions", {}, { "AGENTS.md": "Check bounds" }, "trunkr"],
-    ["policy", {}, { ".trunkr/context.md": "New instructions" }, "docs"],
-    ["rules", {}, { ".trunkr/config.json": '{"rules":[{"path":"**","rule":"Check bounds"}]}' }, "trunkr"],
-    ["version", {}, { "lib.ts": "" }, "trunkr"],
-    ["root ignore policy", {}, { ".gitignore": "generated/" }, "trunkr"],
+  for (const [name, pr, delta, triggers] of [
+    ["overlap outside the hunk", {}, { "src/app.ts": sourceCode(1) + "\n".repeat(8) + "export const z = 1;\n" }, ["overlap"]],
+    ["PR imports main", { "src/new.ts": 'import { y } from "../lib";' }, { "lib/index.ts": "export const y = 1;" }, ["overlap"]],
+    ["main re-exports PR", {}, { "src/api.js": 'export { a } from "./app.js";' }, ["overlap"]],
+    ["main requires PR", {}, { "api.cjs": 'require("./src/app")' }, ["overlap"]],
+    ["main imports a type", {}, { "src/api.ts": 'import type { A } from "./app";' }, ["overlap"]],
+    ["main documentation", {}, { "guide.md": "Update" }, ["docs"]],
+    ["PR documentation", { "notes.md": "Note" }, { "src/lib.ts": "" }, ["docs"]],
+    ["agent instructions", {}, { "AGENTS.md": "Check bounds" }, ["docs", "trunkr"]],
+    ["Claude instructions", {}, { "CLAUDE.md": "Check bounds" }, ["docs", "trunkr"]],
+    ["policy", {}, { ".trunkr/context.md": "New instructions" }, ["docs", "trunkr"]],
+    ["other policy", {}, { ".trunkr/notes.txt": "Policy" }, ["docs"]],
+    ["rules", {}, { ".trunkr/config.json": '{"rules":[{"path":"**","rule":"Check bounds"}]}' }, ["docs", "trunkr"]],
+    ["version", {}, { "lib.ts": "" }, ["trunkr"]],
+    ["root ignore policy", {}, { ".gitignore": "generated/" }, ["trunkr"]],
   ] as const) {
     test(`${name} selects the expected scope on an identical patch`, async () => {
-      const f = await fixture(trigger === "overlap" && "src/app.ts" in delta ? "\n".repeat(8) : "");
+      const f = await fixture("src/app.ts" in delta ? "\n".repeat(8) : "");
       for (const [path, text] of Object.entries(pr)) await f.repo.write(path, text);
       if (Object.keys(pr).length) {
         await f.repo.git("add", "-A");
@@ -1629,28 +1635,74 @@ describe("opt-in rebase review", () => {
       await f.run(fakeEngine({ review: report([], 1 + Object.keys(pr).length) }), scoped);
       const before = parseState(f.summaries[0]!.body)!;
       await rebase(f, delta);
-      const engine = fakeEngine({});
+      const engine = fakeEngine({ review: report([], 1 + Object.keys(pr).length) });
       await f.run(engine, { ...scoped, trunkrVersion: name === "version" ? "v2" : "v1" });
       const after = parseState(f.summaries[0]!.body)!;
       expect(after.patch_id).toBe(before.patch_id);
-      if (trigger === "trunkr" || name === "policy") {
-        expect(after.rebase_triggers).toContain(trigger);
-        expect(after.rebase_triggers).toContain("trunkr");
-        expect(after.rebase_fallback).toBe("trunkr-changed");
-        expect(after.review).toBe(undefined);
-        expect(engine.prompts[0]).toContain("## The change");
-      } else {
-        expect(after.review).toBe("interaction");
-        expect(after.scope).toEqual({ triggers: [trigger], files: Object.keys(delta) });
-        expect(after.carried_from).toBe(before.head);
-        expect(after.rebase_triggers).toBe(undefined);
-      }
+      expect(after.review).toBe("interaction");
+      expect(after.scope).toEqual({ triggers, files: Object.keys(delta) });
+      expect(after.carried_from).toBe(before.head);
+      expect(after.rebase_triggers).toBe(undefined);
+      expect(engine.prompts[0]).toContain("Triggers: " + triggers.join(", "));
+      expect(engine.prompts[0]).toContain("## Main delta");
+      expect(engine.prompts[0]).toContain("diff --git a/" + Object.keys(delta)[0]);
+      expect(engine.prompts[0]).not.toContain("## The change");
       expect(engine.calls).toContain("preflight");
       expect(engine.calls).toContain("review");
     }, subprocessTimeout);
   }
 
-  test("Pi receives only the two diffs, rechecks linked open findings and verifies new interactions before posting", async () => {
+  test("a changed review standard checks the eligible delta once, then carries the merged state", async () => {
+    const f = await fixture();
+    await f.run(undefined, scoped);
+    const before = parseState(f.summaries[0]!.body)!;
+    const options = { ...scoped, trunkrVersion: "v2", reviewSettings: { effort: "high" } };
+    await rebase(f, { "limit.ts": "export const limit = 1;", ".env": "PRIVATE", "docs/spec.md": "SPEC" });
+    const fresh = finding({ title: "The new limit rejects the counter" });
+    const engine = fakeEngine({ review: report([finding(), fresh]) });
+    await f.run(engine, options);
+    const body = f.summaries[0]!.body;
+    const after = parseState(body)!;
+    expect(after).toMatchObject({
+      head: f.pull.headRefOid, base: f.pull.baseRefOid, review: "interaction", carried_from: before.head,
+      patch_id: before.patch_id, trunkr_version: "v2", scope: { triggers: ["trunkr"], files: ["limit.ts"] },
+    });
+    expect(after.config_digest).toMatch(/^[a-f0-9]{64}$/);
+    expect(after.config_digest).not.toBe(before.config_digest);
+    expect(engine.prompts[0]).toContain("+export const limit = 1;");
+    expect(engine.prompts[0]).not.toMatch(/PRIVATE|SPEC/);
+    expect(engine.calls).toEqual(["preflight", "review", "verify"]);
+    expect(after.findings.length).toBe(2);
+    expect(after.findings.find(item => item.key === counterKey)).toEqual(before.findings[0]);
+    expect(after.findings.find(item => item.key === findingKey(fresh))).toEqual({
+      ...fresh, key: findingKey(fresh), tier: "fix", status: "open",
+    });
+    expect(body.split("\n")).toContain("Interaction review after rebase: trunkr; 1 new finding");
+    await rebase(f, { "another.ts": "" });
+    const next = fakeEngine({});
+    await f.run(next, options);
+    expect(next.calls).toEqual([]);
+    const carried = parseState(f.summaries[0]!.body)!;
+    expect(carried).toMatchObject({ review: "carried", carried_from: after.head, patch_id: before.patch_id });
+    expect(carried.scope).toBe(undefined);
+    expect(carried.findings).toEqual(after.findings);
+  }, subprocessTimeout);
+
+  test("a version change with no eligible main delta cannot add an unchanged-code finding", async () => {
+    const f = await fixture();
+    await f.run(undefined, scoped);
+    const before = parseState(f.summaries[0]!.body)!;
+    await rebase(f, { ".env": "PRIVATE" });
+    const engine = fakeEngine({ review: report([finding({ title: "Old bug" })]) });
+    await f.run(engine, { ...scoped, trunkrVersion: "v2" });
+    expect(engine.calls).toEqual(["preflight", "review"]);
+    expect(engine.prompts[0]).not.toContain("PRIVATE");
+    const after = parseState(f.summaries[0]!.body)!;
+    expect(after.scope).toEqual({ triggers: ["trunkr"], files: [] });
+    expect(after.findings).toEqual(before.findings);
+  }, subprocessTimeout);
+
+  test("Pi verifies only new interactions against the main delta and preserves linked findings", async () => {
     const f = await fixture();
     f.pull.body = "DESCRIPTION-MARKER";
     await f.repo.write("unlinked.ts", "export const separate = true;\n");
@@ -1667,11 +1719,8 @@ describe("opt-in rebase review", () => {
     const endpoint = modelEndpoint(({ body }) => {
       const prompt = JSON.stringify(body.input);
       prompts.push(prompt);
-      if (prompt.includes("## PR diff")) return submit(report([fresh, dropped], 2));
-      if (prompt.includes("## Findings")) {
-        if (prompt.includes(fresh.title)) return submit(verdicts([{}, { matters: "no" }]));
-        return submit(verdicts([{}]).replace("holds", "fails"));
-      }
+      if (prompt.includes("## PR diff")) return submit(report([finding(), fresh, dropped], 2));
+      if (prompt.includes("## Findings")) return submit(verdicts([{}, { new_in_change: "unclear" }]));
       return submitEmpty;
     });
     try {
@@ -1694,10 +1743,11 @@ describe("opt-in rebase review", () => {
       expect(prompt).toContain("src/second.ts");
       expect(prompt).not.toMatch(/DESCRIPTION-MARKER|UNRELATED-MARKER|PR-SECRET-MARKER|## Rules|Off by one|Already declined|## The change/);
       const checks = prompts.filter(text => text.includes("## Findings"));
-      expect(checks.length).toBe(2);
-      expect(checks[0]).toContain(finding().title);
-      expect(checks[0]).not.toMatch(/Already declined|Unlinked issue|bucket/);
-      expect(checks[1]).toContain(fresh.title);
+      expect(checks.length).toBe(1);
+      expect(checks[0]).toContain("+export const ok = a === 1;");
+      expect(checks[0]).toContain("Triggers: overlap");
+      expect(checks[0]).not.toMatch(/Off by one|Already declined|Unlinked issue|bucket|UNRELATED-MARKER/);
+      expect(checks[0]).toContain(fresh.title);
       const body = f.summaries[0]!.body;
       const state = parseState(body)!;
       expect(state).toMatchObject({ review: "interaction", carried_from: before.head, patch_id: before.patch_id,
@@ -1705,9 +1755,7 @@ describe("opt-in rebase review", () => {
       expect(state.findings.length).toBe(4);
       for (const prior of before.findings) {
         const next = state.findings.find(item => item.key === prior.key);
-        expect(next).toEqual(prior.key === counterKey
-          ? { ...prior, status: "fixed", fixed_in: f.pull.headRefOid, bucket: "consider" }
-          : prior);
+        expect(next).toEqual(prior);
       }
       expect(body).toContain("Interaction review after rebase: overlap; 1 new finding");
       expect(body).not.toContain(dropped.title);
@@ -1756,7 +1804,7 @@ describe("opt-in rebase review", () => {
     }, piTimeout);
   }
 
-  test("PR docs see eligible main code, preserve nearby findings and recheck only the docs", async () => {
+  test("PR docs see eligible main code and preserve nearby findings without rechecking them", async () => {
     const f = await fixture();
     await f.repo.write("guide.md", "A starts at 2.\n");
     await f.repo.git("add", "-A");
@@ -1776,7 +1824,7 @@ describe("opt-in rebase review", () => {
     expect(engine.prompts[0]).toContain("+A starts at 2.");
     expect(engine.prompts[0]).toContain("+export const start = 1;");
     expect(engine.prompts[0]).not.toMatch(/api.test.ts|MAIN-SECRET|SPEC-MARKER/);
-    expect(checks).toEqual([["guide.md"], ["guide.md"]]);
+    expect(checks).toEqual([["guide.md"]]);
     const after = parseState(f.summaries[0]!.body)!;
     expect(after.scope).toEqual({ triggers: ["docs"], files: ["api.ts"] });
     expect(after.findings.length).toBe(3);
@@ -1806,7 +1854,7 @@ describe("opt-in rebase review", () => {
     expect(engine.prompts[0]).toContain("Use four ticks");
     expect(engine.prompts[0]).toContain("`````text");
     expect(engine.prompts[0]).not.toMatch(/extra.ts|MAIN-SECRET|Off by one/);
-    expect(engine.calls).toContain("verify");
+    expect(engine.calls).not.toContain("verify");
     expect(f.summaries[0]!.body).toContain("Interaction review after rebase: overlap, docs; 0 new findings");
     expect(parseState(f.summaries[0]!.body)?.scope?.files).toEqual(["readme.md", "src/api.ts"]);
   }, subprocessTimeout);

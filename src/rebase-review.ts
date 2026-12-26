@@ -6,7 +6,7 @@ import type { GitRemote } from "./forge.ts";
 import type { Outcome } from "./format.ts";
 import { changedPaths, git, gitBytes, gitPrefix, type GitOptions } from "./git.ts";
 import type { Policy } from "./policy.ts";
-import { renderInteractionPrompt } from "./prompt.ts";
+import { renderInteractionPrompts } from "./prompt.ts";
 import { isGitHubSha } from "./pull-request.ts";
 import { select, type Selection } from "./select.ts";
 import { localVerdictPatch } from "./verdict-patch.ts";
@@ -31,7 +31,7 @@ type Inputs = {
 async function configDigest({ policy, engine, model, frequencyChecks, triageState }: Inputs, settings: object) {
   // Hash the selection policy. The selected files and PR text belong to the change.
   const { stacks, include, exclude, gitignores, rules, context } = policy;
-  const prompts = await Promise.all(["review", "verify", "recheck", "same", "walkthrough", "pi-system", "interaction"].map(name =>
+  const prompts = await Promise.all(["review", "verify", "recheck", "same", "walkthrough", "pi-system", "interaction", "interaction-verify"].map(name =>
     Bun.file(`${import.meta.dir}/../prompts/${name}.md`).text()));
   const data = JSON.stringify({
     engine, model, frequencyChecks, triageState, settings, stacks, include, exclude, gitignores, rules, context, prompts,
@@ -74,7 +74,7 @@ async function delta(from: string, to: string, options: GitOptions): Promise<Fil
 }
 
 const extensions = [".ts", ".tsx", ".js", ".jsx", ".mts", ".cts", ".mjs", ".cjs", ".d.ts", ".json"];
-// Record both ends of every link. The main side supplies the diff and the PR side scopes recheck.
+// Record both ends of every link. The main side supplies the diff and the PR side scopes findings.
 type Side = { files: Files; linked: Set<string> };
 async function imports(source: Side, targets: Side, options: GitOptions) {
   if (!targets.files.size) return;
@@ -111,7 +111,8 @@ export type Interaction = {
   previous: FindingsState;
   selection: Selection;
   scope: NonNullable<FindingsState["scope"]>;
-  recheck: Set<string>;
+  eligible: Set<string>;
+  verifyContext: string;
   prompt: string;
 };
 type Decision = { metadata: Metadata; carried?: FindingsState; interaction?: Interaction };
@@ -141,24 +142,27 @@ async function scopedDiff(from: string, to: string, paths: string[], all: Files,
 
 async function interactionReview(change: Change, inputs: Inputs, previous: FindingsState, before: string,
   pr: Side, main: Side, triggers: RebaseTrigger[], options: GitOptions): Promise<Interaction> {
-  const prDocs = [...pr.files.keys()].filter(docs);
-  const mainDocs = [...main.files.keys()].some(docs);
+  const prDocs = [...pr.files.keys()].some(docs);
   const paths = await changedPaths(before, change.mergeBase, options);
   // docs/** includes plain text and other formats outside the usual source extensions.
   const policy = { ...inputs.policy, include: [...inputs.policy.include, "docs/**"] };
-  const selection = prDocs.length ? await select(change, policy) : inputs.selection;
+  const selection = prDocs ? await select(change, policy) : inputs.selection;
   const selected = await select({ ...change, mergeBase: before, head: change.mergeBase, paths, reviewDeletedFiles: true }, policy);
   const names = (items: Selection["selected"]) => items.flatMap(item => item.from ? [item.from, item.path] : [item.path]);
-  const eligible = new Set(names(selected.selected));
-  const files = [...main.files.keys()].filter(path => eligible.has(path) &&
-    (main.linked.has(path) || docs(path) || (prDocs.length > 0 && path !== "docs/spec.md")));
+  // A changed review standard can expose interactions beyond the import graph.
+  const includeCode = prDocs || triggers.includes("trunkr");
+  const mainPaths = new Set(names(selected.selected));
+  const files = [...main.files.keys()].filter(path => mainPaths.has(path) &&
+    (main.linked.has(path) || docs(path) || (includeCode && path !== "docs/spec.md")));
   const prPaths = names(selection.selected);
-  // Links use a renamed file's old name, but findings sit on its new one.
-  const renamed = selection.selected.flatMap(({ path, from }) => from && pr.linked.has(from) ? [path] : []);
-  const recheck = new Set([...pr.linked, ...renamed, ...prDocs, ...(mainDocs ? prPaths : [])]);
+  // Links can use a renamed file's old name, but findings sit on its new one.
+  const overlapOnly = triggers.length === 1 && triggers[0] === "overlap";
+  const eligible = new Set(selection.selected
+    .filter(({ path, from }) => !overlapOnly || pr.linked.has(path) || (from && pr.linked.has(from)))
+    .map(({ path }) => path));
   const prDiff = await scopedDiff(change.mergeBase, change.head, prPaths, pr.files, options);
   const mainDiff = await scopedDiff(before, change.mergeBase, files, main.files, options);
-  return { previous, selection, scope: { triggers, files }, recheck, prompt: await renderInteractionPrompt(triggers, prDiff, mainDiff) };
+  return { previous, selection, scope: { triggers, files }, eligible, ...await renderInteractionPrompts(triggers, prDiff, mainDiff) };
 }
 
 /** Missing evidence always takes the normal review path. Keep whatever metadata was computed for the next run. */
@@ -212,7 +216,6 @@ export async function assessRebase(change: Change, pr: PrReview, inputs: Inputs,
       if (prSide.linked.size) triggers.unshift("overlap");
     }
     failure = "comparison-failed";
-    if (triggers.includes("trunkr")) return full("trunkr-changed");
     const changed = await delta(previous.head, change.head, options);
     if (triggers.length) {
       // Interaction review preserves old anchors. Only a full review can place them again.

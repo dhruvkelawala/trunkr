@@ -154,6 +154,16 @@ describe("hidden state", () => {
     expect(parseState(`# Summary\n\n${rendered}\n\nmore text -->`)).toEqual(state());
   });
 
+  test("interaction scope round-trips all triggers and rejects unknown ones", () => {
+    const interaction: FindingsState = {
+      ...state(), review: "interaction", carried_from: sha("c"), patch_id: "f".repeat(64),
+      scope: { triggers: ["overlap", "docs", "trunkr"], files: ["AGENTS.md", "src/lib.ts"] },
+    };
+    const body = renderState(interaction);
+    expect(parseState(body)).toEqual(interaction);
+    expect(parseState(body.replace('"trunkr"', '"other"'))?.review).toBe(undefined);
+  });
+
   test("accepts hidden state written before findings had tiers", () => {
     const legacy = renderState(state()).replaceAll('"tier":"fix",', "");
     const parsed = parseState(legacy);

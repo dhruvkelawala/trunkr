@@ -31,7 +31,8 @@ export function withoutTriage(finding: StateFinding): StateFinding {
   return original;
 }
 
-export type RebaseTrigger = "overlap" | "docs" | "trunkr";
+const rebaseTriggers = ["overlap", "docs", "trunkr"] as const;
+export type RebaseTrigger = typeof rebaseTriggers[number];
 const rebaseFallbacks = [
   "no-app", "no-baseline", "incomplete-baseline", "same-head", "patch-unavailable", "config-unavailable",
   "patch-changed", "fetch-failed", "comparison-failed", "import-scan-failed", "trunkr-changed",
@@ -368,14 +369,14 @@ export function parseState(text: string): FindingsState | null {
     ...(config_digest && digest(config_digest) && { config_digest }),
     ...(review === "carried" && carried_from && { review, carried_from }),
     ...(review === "interaction" && carried_from && Array.isArray(scope?.triggers) && scope.triggers.length > 0 &&
-      scope.triggers.every(t => t === "overlap" || t === "docs") && Array.isArray(scope.files) &&
+      scope.triggers.every(t => rebaseTriggers.includes(t)) && Array.isArray(scope.files) &&
       scope.files.every(path => typeof path === "string") && { review, carried_from, scope }),
     ...(compact_fixed && { compact_fixed }),
     ...(incomplete_baseline && { incomplete_baseline: true }),
     ...(partial && { partial: true }),
     ...(refresh_unavailable === "state-too-large" && { refresh_unavailable }),
     ...(rebase_fallback && rebaseFallbacks.includes(rebase_fallback) && { rebase_fallback }),
-    ...(Array.isArray(rebase_triggers) && rebase_triggers.every(t => ["overlap", "docs", "trunkr"].includes(t)) && { rebase_triggers }),
+    ...(Array.isArray(rebase_triggers) && rebase_triggers.every(t => rebaseTriggers.includes(t)) && { rebase_triggers }),
   };
 }
 

@@ -36,9 +36,15 @@ export async function renderPrompt(change: Change, selection: Selection, rules: 
   return [await method("review", frequencyChecks), ...changeContext(change, selection, rules)].join("\n");
 }
 
-export async function renderInteractionPrompt(triggers: RebaseTrigger[], prDiff: string, mainDiff: string): Promise<string> {
-  const text = await Bun.file(`${promptsDir}/interaction.md`).text();
-  return [text.trim(), `Triggers: ${triggers.join(", ")}`, "## PR diff", fenced(prDiff), "## Main delta", fenced(mainDiff)].join("\n\n");
+export async function renderInteractionPrompts(triggers: RebaseTrigger[], prDiff: string, mainDiff: string) {
+  const review = await Bun.file(`${promptsDir}/interaction.md`).text();
+  const verify = await Bun.file(`${promptsDir}/interaction-verify.md`).text();
+  const reasons = `Triggers: ${triggers.join(", ")}`;
+  const delta = ["## Main delta", fenced(mainDiff)];
+  return {
+    prompt: [review.trim(), reasons, "## PR diff", fenced(prDiff), ...delta].join("\n\n"),
+    verifyContext: [verify.trim(), reasons, ...delta].join("\n\n"),
+  };
 }
 
 export function renderWalkthroughPrompt(change: Change, selection: Selection, rules: Rules): string {
