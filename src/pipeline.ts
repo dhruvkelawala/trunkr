@@ -63,11 +63,15 @@ async function readEarlier(sink: Sink, signal: AbortSignal): Promise<FindingsSta
 
 type Stage = PassTiming["pass"] | "recheck";
 
-/** Marks a review that left selected files unread, so a later rebase reviews them instead of carrying it. */
-function unread({ coverage, selection }: Outcome): Pick<FindingsState, "partial"> {
+/**
+ * Records what the next rebase needs to know. A review that left selected files unread can't be reused, so it is
+ * marked partial and leaves out the config digest. That keeps its state smaller than a complete review's, so the
+ * mark never pushes a summary over GitHub's limit.
+ */
+function recordRebase({ state, coverage, selection }: Outcome, { config_digest, ...metadata }: Partial<FindingsState>) {
   const partial = !!coverage && !!selection &&
     (coverage.status === "incomplete" || coverage.reviewed_files < selection.selected.length);
-  return partial ? { partial } : {};
+  if (state) Object.assign(state, metadata, partial ? { partial } : config_digest && { config_digest });
 }
 
 async function review(
@@ -240,7 +244,7 @@ async function run(source: ChangeSource, config: PipelineConfig, engine: Engine,
         const outcome = await review(change, decision.interaction.selection, rules, earlier, engine, config, schemas, work.signal,
           { clock, deadline: deadlineAt, walkthrough: false, triageState }, timed, decision.interaction);
         const { rebase_triggers: _, ...metadata } = decision.metadata;
-        Object.assign(outcome.state!, metadata, unread(outcome));
+        recordRebase(outcome, metadata);
         return outcome;
       } catch {
         work.signal.throwIfAborted();
@@ -252,7 +256,7 @@ async function run(source: ChangeSource, config: PipelineConfig, engine: Engine,
     const walkthrough = !!(sink.walkthrough || change.snapshot?.pr.value);
     const outcome = await review(change, selection, rules, earlier, engine, config, schemas, work.signal,
       { clock, deadline: deadlineAt, walkthrough, triageState, raisedOn: sink.raisedOn }, timed);
-    if (decision && outcome.state) Object.assign(outcome.state, decision.metadata, unread(outcome));
+    if (decision) recordRebase(outcome, decision.metadata);
     return outcome;
   };
   const deadline = clock.sleep(config.deadlineMs, work.signal).then(() => {

@@ -1456,7 +1456,8 @@ describe("opt-in rebase review", () => {
       await f.repo.git("add", "-A");
       f.pull.headRefOid = await f.commit(2);
       await f.run(fakeEngine({ review: report([], 1) }), scoped);
-      expect(parseState(f.summaries[0]!.body)?.partial).toBe(true);
+      const partial = parseState(f.summaries[0]!.body)!;
+      expect(partial.partial).toBe(true);
       await rebase(f, change as Record<string, string>);
       const engine = fakeEngine({ review: report([], 2) });
       await f.run(engine, scoped);
@@ -1464,6 +1465,10 @@ describe("opt-in rebase review", () => {
       const after = parseState(f.summaries[0]!.body)!;
       expect(after.rebase_fallback).toBe("incomplete-baseline");
       expect(after.partial).toBe(undefined);
+      // The mark must not cost a summary near GitHub's limit any room.
+      const { rebase_fallback: _, ...unmarked } = after;
+      const { rebase_fallback: _reason, ...marked } = partial;
+      expect(renderState(marked).length).toBeLessThan(renderState(unmarked).length);
     }
   }, subprocessTimeout);
 
