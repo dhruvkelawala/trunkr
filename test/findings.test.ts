@@ -58,6 +58,21 @@ describe("matching new findings to earlier ones", () => {
     expect(keys(nearby)).toEqual([earlier[0]!.key]);
   });
 
+  test("a confirmed rewording takes the key when verify drops the exact repeat", () => {
+    const at = { head: sha("a"), base: sha("b") };
+    const old = keyed({ title: "Labels are not checked", start_line: 20, end_line: 20 });
+    const earlier = { version: 1 as const, ...at, findings: [{ ...old, status: "open" as const }] };
+    const exact = finding({ title: old.title, start_line: 21, end_line: 21 });
+    const reworded = finding({ title: "Unknown labels are accepted", start_line: 22, end_line: 22 });
+    const same = nearbyPairs(earlier, [exact, reworded], new Set(), true);
+    expect(same.map(pair => pair.finding.title)).toEqual([reworded.title]);
+
+    const keys = (found: typeof exact[]) =>
+      advance(earlier, found, new Set(), { ...at, head: sha("c") }, true, false, same).open.map(({ title, key }) => [title, key]);
+    expect(keys([reworded])).toEqual([[reworded.title, old.key]]);
+    expect(keys([exact, reworded])).toEqual([[exact.title, old.key], [reworded.title, findingKey(reworded)]]);
+  });
+
   test("a confirmed finding does not vouch for a different one with the same title", () => {
     const at = { head: sha("a"), base: sha("b") };
     const declined = keyed({ title: "Labels are not checked", start_line: 20, end_line: 20 });

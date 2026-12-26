@@ -130,12 +130,13 @@ export function matchFindings(
     // replace it with a nearby finding's key when it returns on a full review.
     if (pairs.has(index) || compactKeys?.has(findingKey(finding))) return;
     earlier.forEach((candidate, at) => {
-      if (usedEarlier.has(at) || exactOnly?.has(candidate.key) || candidate.path !== finding.path || candidate.category !== finding.category) return;
+      if (exactOnly?.has(candidate.key) || candidate.path !== finding.path || candidate.category !== finding.category) return;
       const gap = distance(finding, candidate);
       if (gap <= maxDistance) near.push({ index, at, gap });
     });
   });
   near.sort((a, b) => a.gap - b.gap || a.index - b.index || a.at - b.at);
+  // Lists earlier findings that an equal key already took, too: verify may still drop the finding that took one.
   const nearby = near.map(({ index, at }): Pair => ({ finding: current[index]!, earlier: earlier[at]! }));
   for (const [n, { index, at }] of near.entries()) {
     if (confirmed && !confirmed.has(pairId(nearby[n]!))) continue;
