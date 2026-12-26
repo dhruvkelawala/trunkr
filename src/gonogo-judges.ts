@@ -69,11 +69,19 @@ type Common = { baseUrl: string; key: string; model: string; effort: string; /**
 const lastLines = (text: string) => text.trim().split("\n").slice(-3).join(" ").slice(-500);
 
 function spawnText(command: string, args: string[], options: { cwd: string; env: Record<string, string>; input: string; signal?: AbortSignal }) {
+  options.signal?.throwIfAborted();
   return new Promise<{ code: number; stdout: string; stderr: string }>((resolve) => {
-    const child = spawn(command, args, { cwd: options.cwd, env: options.env, stdio: ["pipe", "pipe", "pipe"] });
-    const stop = () => child.kill("SIGKILL");
+    // Start the session here, before bubblewrap forks. Its child can be waiting for
+    // the launcher's startup signal with both pipes open and no parent-death signal yet.
+    const child = spawn(command, args, { cwd: options.cwd, env: options.env, stdio: ["pipe", "pipe", "pipe"], detached: true });
+    const stop = () => {
+      try {
+        if (child.pid) process.kill(-child.pid, "SIGKILL");
+      } catch {
+        child.kill("SIGKILL");
+      }
+    };
     options.signal?.addEventListener("abort", stop, { once: true });
-    if (options.signal?.aborted) stop();
     let stdout = "";
     let stderr = "";
     child.stdin.on("error", () => {});
@@ -119,7 +127,7 @@ export function claudeJudge(options: Common & { claude: string; bwrap: string; h
         }),
       );
       const sandbox = [
-        "--die-with-parent", "--new-session", "--unshare-pid",
+        "--die-with-parent", "--unshare-pid",
         "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp",
         ...hidden.flatMap((path) => ["--tmpfs", path]),
         ...shown.flatMap((path) => ["--ro-bind", path, path]),
