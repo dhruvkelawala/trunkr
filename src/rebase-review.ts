@@ -183,8 +183,10 @@ export async function assessRebase(change: Change, pr: PrReview, inputs: Inputs,
   if (previous.head === change.head) return full("same-head");
   if (!patch) return full("patch-unavailable");
   if (!digest) return full("config-unavailable");
-  if (previous.partial || !previous.config_digest || !previous.trunkr_version || !previous.patch_id) return full("incomplete-baseline");
-  if (previous.patch_id !== patch.patchId) return full("patch-changed");
+  if (previous.patch_id && previous.patch_id !== patch.patchId) return full("patch-changed");
+  // The shortest reason that fits: near GitHub's limit, a longer one could cost the new state its place.
+  if (previous.partial) return full("no-baseline");
+  if (!previous.config_digest || !previous.trunkr_version || !previous.patch_id) return full("incomplete-baseline");
 
   if (previous.trunkr_version !== metadata.trunkr_version || previous.config_digest !== digest) triggers.push("trunkr");
   let failure: RebaseFallback = "fetch-failed";

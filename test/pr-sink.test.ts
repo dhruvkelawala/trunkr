@@ -1463,13 +1463,25 @@ describe("opt-in rebase review", () => {
       await f.run(engine, scoped);
       expect(engine.prompts[0]).toContain("## The change");
       const after = parseState(f.summaries[0]!.body)!;
-      expect(after.rebase_fallback).toBe("incomplete-baseline");
+      expect(after.rebase_fallback).toBe("no-baseline");
       expect(after.partial).toBe(undefined);
       // The mark must not cost a summary near GitHub's limit any room.
       const { rebase_fallback: _, ...unmarked } = after;
       const { rebase_fallback: _reason, ...marked } = partial;
       expect(renderState(marked).length).toBeLessThan(renderState(unmarked).length);
     }
+  }, subprocessTimeout);
+
+  test("a changed patch after a partly read review still says so", async () => {
+    const f = await fixture();
+    await f.repo.write("second.ts", "export const b = 1;\n");
+    await f.repo.git("add", "-A");
+    f.pull.headRefOid = await f.commit(2);
+    await f.run(fakeEngine({ review: report([], 1) }), scoped);
+    expect(parseState(f.summaries[0]!.body)?.partial).toBe(true);
+    f.pull.headRefOid = await f.commit(3);
+    await f.run(fakeEngine({ review: report([], 2) }), scoped);
+    expect(parseState(f.summaries[0]!.body)?.rebase_fallback).toBe("patch-changed");
   }, subprocessTimeout);
 
   test("an interaction keeps a finding on a renamed file whose old name main still imports", async () => {
