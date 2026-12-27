@@ -222,14 +222,21 @@ describe("PR review delivery", () => {
     expect([...f.previews[0]!.matchAll(/### Would post inline at [^\n]*\n\n[^]*?\n### (.+)/g)].map((match) => match[1])).toEqual(["Critical fix", "High fix"]);
   }, subprocessTimeout);
 
-  test("an inline thread for a finding that is now medium is matched while it stays and gets its fixed banner when it goes", async () => {
+  test("a downgrade edits the open thread to medium without a prompt and a later fix adds its banner", async () => {
     const f = await fixture();
     await f.run(fakeEngine({ review: report([finding({ severity: "high" })]) }));
     expect(f.threads.length).toBe(1);
+    const root = f.threads[0]!.root!;
+    expect(root.body).toContain("🟠 **High**");
+    expect(root.body).toContain("Prompt for AI agents");
 
     f.pull.headRefOid = await f.commit(3);
     await f.run(fakeEngine({ review: report([finding({ severity: "medium", operation: "Skips the last count." })]) }));
     expect(f.summaries[0]?.body).toContain("**What happens.** Skips the last count.");
+    expect(f.writes).toEqual(["review", "create summary", "edit finding", "edit summary"]);
+    expect(root.body).toContain("🟡 **Medium**");
+    expect(root.body).not.toContain("Prompt for AI agents");
+    expect(parseState(root.body)?.findings).toEqual(parseState(f.summaries[0]!.body)?.findings);
     expect(f.reviews.length).toBe(1);
     expect(f.threads.length).toBe(1);
     expect(parseState(f.summaries[0]!.body)?.findings.map(({ severity, status }) => [severity, status])).toEqual([["medium", "open"]]);
@@ -241,6 +248,49 @@ describe("PR review delivery", () => {
     expect(parseState(f.summaries[0]!.body)?.findings[0]?.status).toBe("fixed");
     expect(f.summaries[0]?.body).toContain("| Verify | not run (no findings) |");
   }, subprocessTimeout);
+
+  test("a high fix becoming a note drops its prompt and becoming a fix again restores it in place", async () => {
+    const f = await fixture();
+    await f.run();
+    const root = f.threads[0]!.root!;
+    f.pull.headRefOid = await f.commit(3);
+    await f.run(fakeEngine({ review: report([finding({ tier: "note" })]) }));
+    expect(root.body).toContain("💬 **Note**");
+    expect(root.body).not.toContain("Prompt for AI agents");
+
+    f.pull.headRefOid = await f.commit(4);
+    await f.run();
+    expect(root.body).toContain("🟠 **High**");
+    expect(root.body).toContain("Prompt for AI agents");
+    expect(root.body).toContain(`current code at ${f.pull.headRefOid.slice(0, 7)}`);
+    expect(f.writes).toEqual(["review", "create summary", "edit finding", "edit summary", "edit finding", "edit summary"]);
+  }, subprocessTimeout);
+
+  test("a severity change within act-on updates the prompt once across successive heads", async () => {
+    const f = await fixture();
+    await f.run();
+    const critical = () => fakeEngine({ review: report([finding({ severity: "critical" })]) });
+    f.pull.headRefOid = await f.commit(3);
+    await f.run(critical());
+    const body = f.threads[0]!.root!.body;
+    expect(body).toContain("🔴 **Critical**");
+    expect(body).toContain(`current code at ${f.pull.headRefOid.slice(0, 7)}`);
+
+    f.pull.headRefOid = await f.commit(4);
+    await f.run(critical());
+    expect(f.threads[0]!.root!.body).toBe(body);
+    expect(f.writes).toEqual(["review", "create summary", "edit finding", "edit summary", "edit summary"]);
+  }, subprocessTimeout);
+
+  for (const triageState of [false, true]) {
+    test(`unchanged severity and eligibility leave the open thread untouched with triage=${triageState}`, async () => {
+      const f = await fixture();
+      await f.run(undefined, { triageState });
+      f.pull.headRefOid = await f.commit(3);
+      await f.run(fakeEngine({ review: report([finding({ operation: "Skips the last count." })]) }), { triageState });
+      expect(f.writes).toEqual(["review", "create summary", "edit summary"]);
+    }, subprocessTimeout);
+  }
 
   test("dry run renders the would-be review to the step summary and makes zero forge writes", async () => {
     const f = await fixture();
