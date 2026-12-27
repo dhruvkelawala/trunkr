@@ -30,6 +30,36 @@ EOF
 }
 
 describe("the Claude judge", () => {
+  test("cancelling during bubblewrap startup stops the child holding the judge pipes open", async () => {
+    const home = await tempDir();
+    const repo = await makeRepo();
+    const bwrap = `${home}/bwrap`;
+    // Like bubblewrap before its startup handshake, the child inherits both output
+    // pipes. If only the launcher dies, leave proof and release them so the test fails promptly.
+    await writeFile(bwrap, `#!/bin/sh
+(
+  while kill -0 "$$" 2>/dev/null; do sleep 0.02; done
+  touch "$0.survived"
+) &
+touch "$0.ready"
+wait
+`, { mode: 0o700 });
+    const judge = claudeJudge({
+      claude: "/bin/true", bwrap, baseUrl: "http://127.0.0.1:9", key: dummyKey,
+      model: "claude-opus-5-5", effort: "high", workRoot: home,
+    });
+    const stop = new AbortController();
+    let finished = false;
+    const result = judge.ask({ prompt: "Check the code.", schema, checkout: repo.dir }, stop.signal)
+      .catch((error: unknown) => error)
+      .finally(() => { finished = true; });
+    while (!finished && !(await Bun.file(`${bwrap}.ready`).exists())) await Bun.sleep(10);
+    stop.abort();
+    expect((await result) instanceof Error).toBe(true);
+    expect(await Bun.file(`${bwrap}.ready`).exists()).toBe(true);
+    expect(await Bun.file(`${bwrap}.survived`).exists()).toBe(false);
+  }, 30_000);
+
   test("runs read-only in bubblewrap with Lakitu's read-only tools, sees the checkout but not its secret files or the hidden home, and gets only its own settings", async () => {
     const home = await tempDir();
     const checkout = `${home}/gate/checkout`;
