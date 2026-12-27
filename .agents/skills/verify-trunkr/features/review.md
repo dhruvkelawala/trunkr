@@ -95,7 +95,7 @@ jq -e '.status == "failed" and .fix_count == null and ([.state.findings[].answer
   "$C/review-refused/report.json"
 ```
 
-Resume from that result in a changed copy of the scratch repo. Move the first note and reword the second to exercise both kinds of matching. The terminal prints `0 to act on.` and `Confidence 5/5 · 0 open notes.`. The report keeps both answers in its state and lists zero open findings.
+Resume from that result in a changed copy of the scratch repo. The moved note still matches by key. Without a same-problem verdict, only the reworded note stays open. The `jq` check prints `true`.
 
 ```sh
 cp -a "$RD/scratch/work" "$RD/scratch/next"
@@ -104,6 +104,15 @@ jq '.findings[0] += {start_line:80,end_line:80} |
     .findings[1] += {title:"VERIFY-FILED limit value is no longer current",start_line:42,end_line:42}' \
   "$RD/saved-notes/report.json" > "$RD/saved-next/report.json"
 cp "$RD/saved-notes/verdicts.json" "$RD/saved-next/verdicts.json"
+bun "$V" exec --run "$RUN" --cwd "$RD/scratch/next" -- trunkr review \
+  --previous "$C/review-refused" --saved-report "$RD/saved-next" --out "$C/review-no-verdict" > "$C/review-no-verdict.txt" 2>&1
+jq -e '[.findings[].title] == ["VERIFY-FILED limit value is no longer current"]' "$C/review-no-verdict/report.json"
+```
+
+Use the original saved report's single positive verdict to confirm that the reworded note describes the same problem. Repeat the review from the same previous state. The terminal prints `0 to act on.` and `Confidence 5/5 · 0 open notes.` The report keeps both answers and lists zero open findings.
+
+```sh
+cp "$RD/saved/verdicts.json" "$RD/saved-next/same.json"
 bun "$V" exec --run "$RUN" --cwd "$RD/scratch/next" -- trunkr review \
   --previous "$C/review-refused" --saved-report "$RD/saved-next" --out "$C/review-after-answers" > "$C/review-after-answers.txt" 2>&1
 jq -e --slurpfile first "$C/review-notes/report.json" \
