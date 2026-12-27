@@ -15,7 +15,7 @@ import { Pipeline, systemClock } from "./pipeline.ts";
 import { prDeadline, prEvent } from "./pr-command.ts";
 import { githubPrForge } from "./pr-forge.ts";
 import { interruptedReview } from "./pr-output.ts";
-import { prSink } from "./pr-sink.ts";
+import { prSink, type DryRunResult } from "./pr-sink.ts";
 import { pullRequest } from "./pull-request.ts";
 import { runVerdict } from "./verdict.ts";
 import { pushEvent, pushIdentity } from "./push-command.ts";
@@ -246,13 +246,16 @@ async function reviewPr(options: Record<string, string>, from: string): Promise<
   const secrets = [env.TRUNKR_MODEL_KEY, token].filter((secret): secret is string => !!secret);
   const warn = (text: string) => process.stderr.write(`${displayName}: warning: ${text}\n`);
   let runDir: string | undefined;
+  const dryRun = options["dry-run"] === "true";
+  let head: string | null = null;
+  let preview: DryRunResult = { status: "failed" };
   try {
     const target = await prEvent(env);
+    head = target.head;
     if (!token) throw new Error("GITHUB_TOKEN is not set");
     if (githubHost() === null) throw new Error("GITHUB_API_URL and GITHUB_SERVER_URL name different hosts");
     const checkout = resolve(from, options.repo as string);
     const reviewDrafts = env.TRUNKR_REVIEW_DRAFTS === "true";
-    const dryRun = options["dry-run"] === "true";
     const forge = githubPrForge({
       target, token,
       ...(env.GITHUB_SERVER_URL ? { gitUrl: env.GITHUB_SERVER_URL } : {}),
@@ -288,13 +291,21 @@ async function reviewPr(options: Record<string, string>, from: string): Promise<
       deadlineMs: budget, secrets, model: env.TRUNKR_MODEL ?? null,
       frequencyChecks: frequencyChecksEnabled(env),
     }, engine, sink, systemClock);
+    preview = sink.dryRunResult;
     if (result.warning) warn(result.warning);
   } catch (error) {
+    if (error instanceof StopReview) preview = { status: "skipped" };
     const reason = redact(error instanceof Error ? error.message : String(error), secrets);
     warn(reason);
     await appendSummary(interruptedReview(error instanceof StopReview ? "stopped" : "failed", reason)).catch(() => {});
   } finally {
     if (runDir) await rm(runDir, { recursive: true, force: true }).catch((error: unknown) => warn(redact(String(error), secrets)));
+  }
+  if (dryRun) {
+    const result = preview.status === "complete" ? { head, ...preview } : {
+      head, status: preview.status, reviewed_files: null, fixes: null, notes: null, inline_comments: null,
+    };
+    process.stdout.write(`${displayName}: dry-run ${JSON.stringify(result)}\n`);
   }
   return 0;
 }

@@ -4,7 +4,7 @@ import { modelNotices, type Formatted, type Outcome } from "./format.ts";
 import { retryGitHub } from "./forge.ts";
 import { markers } from "./markers.ts";
 import { GitHubWriteError, type InlineComment, type PrComment, type PrForge, type PrThread } from "./pr-forge.ts";
-import { inlineBody, inlineComments, interruptedReview, previewWithInline, prSummary, summaryMarker } from "./pr-output.ts";
+import { inlineBody, inlineComments, interruptedReview, previewWithInline, prSummary, reviewLayout, summaryMarker } from "./pr-output.ts";
 import { triageReview, withBucket } from "./pr-triage.ts";
 import { currentPull, type PrTarget } from "./pull-request.ts";
 import { redact } from "./redact.ts";
@@ -17,6 +17,11 @@ type History = {
   stored: FindingsState | null;
   baseline: FindingsState | null;
 };
+
+export type DryRunResult =
+  | { status: "skipped" | "stopped" | "failed" }
+  | { status: "complete"; reviewed_files: number; fixes: number; notes: number; inline_comments: number };
+
 type Options = {
   target: PrTarget;
   source: { readonly reviewed: Change | null };
@@ -36,7 +41,9 @@ type Options = {
 export function prSink({
   target, source, forge, secrets, appendSummary, dryRun = false, triageState = false, resolveThreads = false, reviewDrafts = false,
   rebaseReview = "full", trunkrVersion = "", reviewSettings = {},
-}: Options): Sink {
+}: Options): Sink & { readonly dryRunResult: DryRunResult } {
+  // Pipeline.run keeps the model outcome even if delivery throws. Only a written preview can succeed.
+  let dryRunResult: DryRunResult = { status: "failed" };
   let previous: History | undefined;
   const scoped = rebaseReview === "scoped";
 
@@ -117,10 +124,13 @@ export function prSink({
     await appendSummary(body);
   }
 
-  const stopped = (reason: string, outcome: Outcome) =>
-    appendSummary([interruptedReview("stopped", redact(reason, secrets)), modelNotices(outcome)].filter(Boolean).join("\n\n") + "\n");
+  function stopped(reason: string, outcome: Outcome) {
+    dryRunResult = { status: "stopped" };
+    return appendSummary([interruptedReview("stopped", redact(reason, secrets)), modelNotices(outcome)].filter(Boolean).join("\n\n") + "\n");
+  }
 
   return {
+    get dryRunResult() { return dryRunResult; },
     prReview: {
       mode: scoped && forge.appIdentity !== true ? "no-app" : rebaseReview,
       version: trunkrVersion, settings: reviewSettings,
@@ -139,6 +149,7 @@ export function prSink({
       if (outcome.status === "stopped") return stopped(outcome.reason ?? "the pull request is no longer eligible", outcome);
       const signal = AbortSignal.timeout(75_000);
       let stepSummary: string;
+      let inlineCount = 0;
       let commandsRead = false;
       try {
         const pr = await retryGitHub(() => current(signal), signal);
@@ -171,6 +182,7 @@ export function prSink({
         if (dryRun) {
           await retryGitHub(() => current(signal), signal);
           stepSummary = previewWithInline(body, inline);
+          inlineCount = inline.size;
         } else if (carried) {
           await save(body, signal);
           stepSummary = body;
@@ -183,6 +195,13 @@ export function prSink({
         throw error;
       }
       await appendSummary(stepSummary);
+      if (dryRun && outcome.status === "complete") {
+        const reviewed = reviewLayout.reviewCoverage(outcome, source.reviewed)?.reviewed_files;
+        const notes = outcome.findings.filter(item => item.tier === "note").length;
+        dryRunResult = reviewed ? {
+          status: "complete", reviewed_files: reviewed, fixes: outcome.findings.length - notes, notes, inline_comments: inlineCount,
+        } : { status: "skipped" };
+      }
     },
   };
 }

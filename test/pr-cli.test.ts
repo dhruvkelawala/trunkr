@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { parseState } from "../src/findings.ts";
 import { githubPrForge } from "../src/pr-forge.ts";
-import { makeRepo, run, savedReview, subprocessTimeout, tempDir, testEnv, trunkrHome } from "./support.ts";
+import { finding, makeRepo, report, run, savedReview, subprocessTimeout, tempDir, testEnv, trunkrHome } from "./support.ts";
 
 const target = { repo: "octo/app", number: 7, head: "a".repeat(40) };
 const identity = { id: 17, login: "trunkr-octo[bot]", type: "Bot" };
@@ -64,7 +64,8 @@ type SummaryComment = {
 };
 
 /** Sets up a PR repo, saved report and read-only fake GitHub server for dry-run CLI scenarios. */
-async function dryRunFixture() {
+async function dryRunFixture(moveHeadOnRead?: number) {
+  let reads = 0;
   const repo = await makeRepo({ "src/app.ts": "export const a = 1;\n" });
   const base = (await repo.git("rev-parse", "HEAD")).trim();
   await repo.write("src/app.ts", "export const a = 2;\n");
@@ -86,7 +87,10 @@ async function dryRunFixture() {
   const comments: SummaryComment[] = [];
   const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
     const path = new URL(request.url).pathname;
-    if (request.method === "GET" && path === "/repos/octo/app/pulls/7") return Response.json(event.pull_request);
+    if (request.method === "GET" && path === "/repos/octo/app/pulls/7") {
+      if (++reads === moveHeadOnRead) event.pull_request.head.sha = "b".repeat(40);
+      return Response.json(event.pull_request);
+    }
     if (request.method === "GET" && path === "/users/trunkr-octo%5Bbot%5D") return Response.json(identity);
     if (request.method === "GET" && path === "/users/github-actions%5Bbot%5D") return Response.json({ ...identity, login: "github-actions[bot]" });
     if (request.method === "POST" && path === "/graphql") {
@@ -143,10 +147,23 @@ async function dryRunFixture() {
   };
 }
 
+// Match all stdout so extra lines, paths, PR text, review prose, raw reports and secrets fail the test.
+function expectResult(stdout: string, head: string | null, status: string, counts?: Record<string, number>) {
+  const values = counts ?? { reviewed_files: null, fixes: null, notes: null, inline_comments: null };
+  expect(stdout).toBe(`trunkr: dry-run ${JSON.stringify({ head, status, ...values })}\n`);
+}
+
 test("the CLI writes the dry-run output to GITHUB_STEP_SUMMARY and sends only GitHub reads", async () => {
   const f = await dryRunFixture();
   try {
-    const { code, stderr } = await f.dryRun(f.saved, { TRUNKR_TRIAGE_STATE: "true" });
+    const findings = [
+      finding(), finding({ title: "Private suggestion", tier: "note", severity: "low" }),
+      finding({ title: "Private concern", severity: "medium" }),
+    ];
+    const saved = await savedReview(findings);
+    await Bun.write(`${saved}/report.json`, report(findings, 12));
+    const { code, stdout, stderr } = await f.dryRun(saved, { TRUNKR_TRIAGE_STATE: "true", TRUNKR_MODEL_KEY: "dummy-secret" });
+    expectResult(stdout, f.head, "complete", { reviewed_files: 1, fixes: 2, notes: 1, inline_comments: 1 });
     expect(code).toBe(0);
     expect(stderr).toBe("");
     expect(f.writes).toEqual([]);
@@ -164,11 +181,43 @@ test("the CLI writes the dry-run output to GITHUB_STEP_SUMMARY and sends only Gi
       await Bun.write(f.summaryFile, "");
       const failed = await f.dryRun(f.saved, settings);
       expect(failed.code).toBe(0);
+      expectResult(failed.stdout, f.head, "failed");
       expect(failed.stderr).toContain(reason);
       const failedSummary = await Bun.file(f.summaryFile).text();
       expect(failedSummary).toContain("**Failed:**");
       expect(failedSummary).toContain(f.head.slice(0, 7));
     }
+    expect(f.writes).toEqual([]);
+  } finally {
+    f.stop();
+  }
+}, subprocessTimeout);
+
+test("a clean dry run only reports complete after writing the preview", async () => {
+  const f = await dryRunFixture();
+  try {
+    const clean = await savedReview([]);
+    const ok = await f.dryRun(clean);
+    expectResult(ok.stdout, f.head, "complete", { reviewed_files: 1, fixes: 0, notes: 0, inline_comments: 0 });
+    const failed = await f.dryRun(clean, { GITHUB_STEP_SUMMARY: f.runDir });
+    expect(failed.stderr).toContain("could not write the review");
+    expectResult(failed.stdout, f.head, "failed");
+    const preflight = await f.dryRun(`${f.runDir}/private-missing-report`);
+    expect(preflight.stderr).toContain("preflight refused");
+    expectResult(preflight.stdout, f.head, "failed");
+    expect(f.writes).toEqual([]);
+  } finally {
+    f.stop();
+  }
+}, subprocessTimeout);
+
+test("a head change at the last preview check stops a dry run even after the model succeeds", async () => {
+  const f = await dryRunFixture(4);
+  try {
+    const stopped = await f.dryRun(f.saved);
+    expect(stopped.stderr).toContain("head has moved");
+    expectResult(stopped.stdout, f.head, "stopped");
+    expect(await Bun.file(f.summaryFile).text()).toContain("**Stopped:**");
     expect(f.writes).toEqual([]);
   } finally {
     f.stop();
@@ -194,6 +243,7 @@ test("scoped dry-run requires an App identity to carry an unchanged rebase and r
     await Bun.write(f.summaryFile, "");
     const carried = await f.scoped(`${f.runDir}/missing`);
     expect(carried.stderr).toBe("");
+    expectResult(carried.stdout, f.event.pull_request.head.sha, "skipped");
     const preview = await Bun.file(f.summaryFile).text();
     expect(parseState(preview)).toMatchObject({ head: f.event.pull_request.head.sha, carried_from: f.head, review: "carried" });
     expect(preview).not.toContain("Would post inline");
@@ -286,7 +336,7 @@ test("the CLI refuses fork, bot, draft and disabled events before opening a chec
   ];
   for (const entry of cases) {
     await Bun.write(eventFile, JSON.stringify(entry.event));
-    const { code, stderr } = await run(["bun", "--no-env-file", "--config=/dev/null", "src/cli.ts", "review-pr", "--repo", `${dir}/missing`, "--dry-run"], {
+    const { code, stdout, stderr } = await run(["bun", "--no-env-file", "--config=/dev/null", "src/cli.ts", "review-pr", "--repo", `${dir}/missing`, "--dry-run"], {
       cwd: trunkrHome,
       env: {
         ...testEnv, HOME: dir, GITHUB_EVENT_NAME: "pull_request", GITHUB_REPOSITORY: target.repo, GITHUB_EVENT_PATH: eventFile,
@@ -295,6 +345,7 @@ test("the CLI refuses fork, bot, draft and disabled events before opening a chec
     });
     expect(code).toBe(0);
     expect(stderr).toContain(entry.reason);
+    expectResult(stdout, null, "skipped");
   }
   expect((await Bun.file(summaryFile).text()).split("\n").filter((line) => line.startsWith("> **Stopped:**")).length).toBe(cases.length);
 }, subprocessTimeout);
