@@ -283,6 +283,57 @@ describe("replay", () => {
     }
   }, subprocessTimeout);
 
+  test("after a squash merge, deletion and retarget, the report and review cover only the upper PR", async () => {
+    const remote = await pastPullRequest();
+    await remote.sh(["branch", "lower", remote.head]);
+    await remote.sh(["checkout", "-q", "-b", "upper", "lower"]);
+    const head = await remote.commit("upper.ts", "2026-11-11T12:00:00Z");
+    await remote.sh(["checkout", "-q", "main"]);
+    await remote.sh(["merge", "--squash", "lower"]);
+    await remote.sh(["commit", "-qm", "squash lower"], "2026-11-14T10:00:00Z");
+    await remote.sh(["branch", "-D", "lower"]);
+    const forge = fakeForge({
+      remote: remote.dir,
+      pull: { ...remote.pull, headRefOid: head, baseRefOid: await remote.sh(["rev-parse", "main"]) },
+      history: { baseChanges: [{ at: "2026-11-14T11:00:00Z", before: "lower", after: "main" }] },
+    });
+    forge.stackHeads = async (_repo, ref) => ref === "lower" ? [remote.head] : [];
+    const out = await tempDir();
+    const engine = fakeEngine({ review: report([]) });
+    const result = await Pipeline.run(
+      replay({ forge, repo: "octo/app", pr: 7, head, at: "2026-11-12T00:00:00Z", runDir: await tempDir() }),
+      config(), engine, terminalSink(out, () => {}), fakeClock(),
+    );
+
+    expect(result.status).toBe("complete");
+    expect(await Bun.file(`${out}/report.json`).json()).toMatchObject({
+      base: remote.head,
+      selection: { selected: [{ path: "upper.ts" }], leftOut: [] },
+      snapshot: { base: {
+        value: remote.head, provenance: "inferred", how: "stack-merge-base: closest ancestor shared with the lower PR from lower",
+      } },
+    });
+  }, subprocessTimeout);
+
+  test("a deleted stack stops when separate heads or a criss-cross merge give incomparable bases", async () => {
+    const remote = await pastPullRequest();
+    const merge = (a: string, b: string) => remote.sh(["commit-tree", `${a}^{tree}`, "-p", a, "-p", b, "-m", "merge"]);
+    const head = await merge(remote.head, remote.laterBase);
+    const other = await merge(remote.laterBase, remote.head);
+    const forge = fakeForge({ remote: remote.dir, pull: { ...remote.pull, baseRefName: "deleted" } });
+    for (const heads of [[remote.head, remote.laterBase], [other]]) {
+      forge.stackHeads = async () => heads;
+      const engine = fakeEngine({ review: report([]) });
+      const result = await Pipeline.run(
+        replay({ forge, repo: "octo/app", pr: 7, head, at: "2026-11-14T00:00:00Z", runDir: await tempDir() }),
+        config(), engine, recordingSink(), fakeClock(),
+      );
+      expect(result.status).toBe("stopped");
+      expect(result.warning).toContain("--base");
+      expect(engine.calls).not.toContain("review");
+    }
+  }, subprocessTimeout);
+
   test("a GitHub REST 502 becomes a failed replay record and a warning with the API status", async () => {
     const github = fakeGitHub({ status: 502 });
     const forge = githubForge({ token: "test-replay-token", fetch: github.fetch });
