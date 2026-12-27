@@ -134,7 +134,7 @@ for (const partition of ["tuning", "held-out"] as const) test(partition === "hel
   expect(await score(base)).toEqual({ exit: 1, stderr: "score tuning and held-out ranges in separate manifests\n" });
 });
 
-test("Fable waits for Opus, judges only Opus yes, and needs no session if Opus approves nothing", async () => {
+async function fableFixture(bunArgs: string[] = []) {
   const home = await tempDir();
   const dir = `${home}/tuning`;
   const out = `${dir}/runs/round/run1`;
@@ -192,13 +192,18 @@ cat <<'ANSWER'
 ANSWER
 `, { mode: 0o700 });
   const invoke = async (args: string[]) => {
-    const child = Bun.spawn([process.execPath, `${import.meta.dir}/../src/gonogo-calibration-cli.ts`, ...args], {
+    const child = Bun.spawn([process.execPath, ...bunArgs, `${import.meta.dir}/../src/gonogo-calibration-cli.ts`, ...args], {
       cwd: home, env: { HOME: home, PATH: process.env.PATH!, TRUNKR_CLAUDE: claude, TRUNKR_MODEL_KEY: dummyKey }, stdin: "ignore", stdout: "pipe", stderr: "pipe",
     });
     const [exit, stdout, stderr] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
     return { exit, stdout, stderr };
   };
   const judge = () => invoke(["judge", dir, "--runs", "1", "--protocol", "confirm", "--judge", "fable"]);
+  return { home, dir, out, report, session, writeJudge, claude, invoke, judge };
+}
+
+test("Fable waits for Opus, judges only Opus yes, and needs no session if Opus approves nothing", async () => {
+  const { home, dir, out, report, session, writeJudge, claude, invoke, judge } = await fableFixture();
   expect((await invoke(["judge", dir, "--runs", "1", "--judge", "fable"])).stderr).toContain("confirm");
   expect(await judge()).toMatchObject({ exit: 1, stderr: "a opus judgement is missing or stale for calibration; finish judging before scoring\n" });
   expect(await Bun.file(`${dir}/judging/fable-round.json`).exists()).toBe(false);
@@ -258,6 +263,38 @@ ANSWER
     expect(await confirm()).toMatchObject({ exit: 1, stdout: "" });
   }
   expect((await invoke(["score", dir, "--runs", "1"])).exit).toBe(0);
+});
+
+test("a transport retry after Fable dispatch 20 pauses before another call, even on restart", async () => {
+  const { home, dir, writeJudge, claude, invoke, judge } = await fableFixture([
+    "--preload", `${import.meta.dir}/fixtures/fable-retry.js`,
+  ]);
+  await writeJudge("opus", true);
+  await writeJudge("neon", false);
+  const budget = `${home}/.trunkr-calibration-31`;
+  await mkdir(budget, { recursive: true });
+  const slots = Array.from({ length: 20 }, (_, i) => String(i + 1));
+  for (const slot of slots.slice(0, 19)) await writeFile(`${budget}/${slot}`, "");
+  await writeFile(claude, `#!/bin/sh
+echo '{"is_error":true,"result":"HTTP 503","modelUsage":{},"usage":{"output_tokens":0}}'
+exit 1
+`);
+
+  for (let i = 0; i < 2; i++) {
+    const paused = await judge();
+    expect(paused.exit).toBe(1);
+    expect(paused.stderr).toContain("20 Fable dispatches");
+    expect(await Bun.file(`${home}/calls`).text()).toBe("dispatch\nretry\n");
+    expect((await readdir(budget)).sort()).toEqual(slots.toSorted());
+    const confirm = await invoke(["score", dir, "--runs", "1", "--protocol", "confirm"]);
+    expect(confirm).toMatchObject({ exit: 1, stdout: "" });
+    expect(confirm.stderr).toContain("fable judgement is missing or stale");
+    expect(await Bun.file(`${dir}/report-confirm.json`).exists()).toBe(false);
+  }
+  const screen = await invoke(["score", dir, "--runs", "1", "--protocol", "screen"]);
+  expect(screen.exit).toBe(0);
+  expect(JSON.parse(screen.stdout)).toMatchObject({ protocol: "screen", score: { both: { fixTier: { worthFixing: 1 } } } });
+  expect(await Bun.file(`${home}/calls`).text()).toBe("dispatch\nretry\n");
 });
 
 test("neither protocol accepts a score when Neon excludes the entire sample", async () => {
