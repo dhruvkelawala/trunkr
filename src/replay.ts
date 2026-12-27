@@ -162,13 +162,16 @@ export function replay(options: ReplayOptions): ChangeSource {
           throw error;
         }
       }
-      const mergeBase = await inRepo(historyDir, ["merge-base", head, sha], {}, [1]);
-      if (mergeBase && mergeBase !== head) candidates.add(mergeBase);
+      const bases = await inRepo(historyDir, ["merge-base", "--all", head, sha], {}, [1]);
+      for (const base of bases.split("\n")) {
+        if (base && base !== head) candidates.add(base);
+      }
     }
-    const ranked = await Promise.all([...candidates].map(async (sha) => ({
-      sha, depth: Number(await inHistory(["rev-list", "--count", sha])),
-    })));
-    return ranked.sort((a, b) => b.depth - a.depth || a.sha.localeCompare(b.sha))[0]?.sha;
+    if (!candidates.size) return undefined;
+    // Discard ancestors of other candidates. Only a single remaining tip identifies the layer.
+    const tips = (await inHistory(["merge-base", "--independent", ...candidates])).split("\n");
+    if (tips.length > 1) throw new StopReview(`the deleted branch ${ref} has multiple possible stack bases; pass --base`);
+    return tips[0];
   }
 
   async function inferBase(pull: PullRequest, history: PullRequestHistory, head: string, at: string): Promise<SourcedValue<string>> {
