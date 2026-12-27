@@ -86,7 +86,7 @@ export function inlineBody(finding: StateFinding, head: string, base: string, or
     if (resolved) return marker + blocks(`**Resolved** · ${resolution(finding)}`, fold("Original finding", body));
     return marker + (fixed ? blocks(banner + title, fold("Original finding", body)) : body);
   };
-  const full = render(resolved ? "" : promptForAgent([shown], reviewed));
+  const full = render(actOn(shown) ? promptForAgent([shown], reviewed) : "");
   // New comments that do not fit stay in the summary. An existing thread still needs its banner.
   if (full.length <= commentLimit || (!fixed && original === undefined)) return full;
   const withoutPrompt = render("");

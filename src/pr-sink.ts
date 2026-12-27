@@ -75,8 +75,10 @@ export function prSink({
         if (!thread || !root) continue;
         const original = parseState(root.body);
         const prior = original?.findings[0];
-        if (prior?.status !== finding.status || prior.fixed_in !== finding.fixed_in ||
-            prior.bucket !== finding.bucket || (triageState && JSON.stringify(prior) !== JSON.stringify(finding))) {
+        if (prior?.status !== finding.status || prior.fixed_in !== finding.fixed_in || prior.bucket !== finding.bucket ||
+            (finding.status === "open"
+              ? prior.severity !== finding.severity || actOn(prior) !== actOn(finding)
+              : triageState && JSON.stringify(prior) !== JSON.stringify(finding))) {
           const patched = inlineBody(finding, target.head, base, original);
           await retryGitHub(async () => {
             await current(signal);
