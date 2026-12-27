@@ -439,6 +439,7 @@ trunkr is an open-source (Apache-2.0), advisory-only AI code reviewer. It treats
   - `review-drafts` (default false)
   - `rebase-review` (`full` by default, or `scoped`, PR only) maps to `TRUNKR_REBASE_REVIEW`. Only `scoped` enables carry-forward and interaction review.
   - `dry-run` (default false for `review-pr`). It writes the proposed summary and inline comments to the Actions step summary without changing the pull request.
+    - `review-pr --dry-run` prints one `trunkr: dry-run ` line followed by JSON. `head` is the validated event SHA or `null` before a target is accepted. Only a review that covered files and wrote its preview reports `status: "complete"`. It reports `reviewed_files`, open findings by tier (`fixes` and `notes`), and the number of proposed `inline_comments`. Counts are `null` for `skipped` (ineligible event or no fresh review), `stopped` (the live PR became ineligible) or `failed` (including delivery errors). A missing line gives no evidence of completion.
   - `resolve-threads` (default false)
   - `triage-state` (default false, PR only). When enabled with an App, the minted token requests `permission-issues: read` to [verify tracked issues](https://docs.github.com/en/rest/issues/issues#get-an-issue). The job permissions stay unchanged. With only `GITHUB_TOKEN`, private issues may be unverifiable and the finding stays open. With the input off, no additional permissions are requested and state and comments retain their original bytes.
   - `timeout-minutes` (default 60)
