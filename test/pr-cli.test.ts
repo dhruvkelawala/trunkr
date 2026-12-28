@@ -187,6 +187,7 @@ test("the CLI writes the dry-run output to GITHUB_STEP_SUMMARY and sends only Gi
       const failedSummary = await Bun.file(f.summaryFile).text();
       expect(failedSummary).toContain("**Failed:**");
       expect(failedSummary).toContain(f.head.slice(0, 7));
+      expect(failedSummary).not.toContain("model.example.invalid");
     }
     expect(f.writes).toEqual([]);
   } finally {

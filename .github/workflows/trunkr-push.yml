@@ -24,12 +24,11 @@ permissions:
 
 jobs:
   review:
-    uses: dhruvkelawala/trunkr/.github/workflows/review-push.yml@3f1202257fe4562231545d089f8056f8608b7c06 # v0.0.19
+    uses: dhruvkelawala/trunkr/.github/workflows/review-push.yml@69f2460d29e65ad0a56df7fa6c0d6b3ec4fb7fa1 # v0.0.20
     with:
       enroll: ${{ inputs.enroll || false }}
       reset: ${{ inputs.reset || false }}
       runs-on: ${{ vars.TRUNKR_RUNS_ON || 'ubuntu-latest' }}
-      model-url: ${{ vars.TRUNKR_MODEL_URL }}
       model: gpt-6.3-astra
       effort: medium
       review-fallback-model: gpt-6.2-sol
@@ -39,5 +38,6 @@ jobs:
       ts-client-id: ${{ vars.TRUNKR_TS_PUSH_CLIENT_ID }}
       ts-audience: ${{ vars.TRUNKR_TS_PUSH_AUDIENCE }}
     secrets:
+      model-url: ${{ secrets.TRUNKR_MODEL_URL }}
       model-key: ${{ secrets.TRUNKR_MODEL_KEY }}
       app-private-key: ${{ secrets.TRUNKR_APP_PRIVATE_KEY }}
