@@ -97,8 +97,10 @@ jobs:
           TS_AUDIENCE_SET: ${{ inputs.ts-audience != '' }}
           SECRET_MODEL_URL: ${{ secrets.model-url }}
         run: |
-          # GitHub masks the whole URL. An error message can name the host alone, so mask that too.
+          # GitHub masks the whole URL in the log. An error message can name the host alone, so mask that too.
+          # trunkr hides both in what it posts, where GitHub masks nothing.
           if [[ "$SECRET_MODEL_URL" =~ ^[A-Za-z]+://([^/@]*@)?([^:/?#]+) ]]; then echo "::add-mask::${BASH_REMATCH[2]}"; fi
+          if [[ -n "$SECRET_MODEL_URL" ]]; then echo 'TRUNKR_HIDE_MODEL_URL=true' >> "$GITHUB_ENV"; fi
           if [[ "$APP_ID_SET" != "$APP_KEY_SET" ]]; then
             echo '::warning::Supply an App client ID and private key together.'
             exit 1

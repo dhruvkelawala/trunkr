@@ -21,7 +21,7 @@ import { runVerdict } from "./verdict.ts";
 import { pushEvent, pushIdentity } from "./push-command.ts";
 import { githubPushForge } from "./push-forge.ts";
 import { runPush } from "./push-sink.ts";
-import { redact } from "./redact.ts";
+import { postSecrets, redact } from "./redact.ts";
 import { replay, replayInputError } from "./replay.ts";
 import { replayRange } from "./replay-range.ts";
 import { frequencyChecksEnabled } from "./report.ts";
@@ -243,7 +243,7 @@ async function reviewPr(options: Record<string, string>, from: string): Promise<
   const env = process.env;
   const appendSummary = (text: string) => appendStepSummary(env, text);
   const token = env.GITHUB_TOKEN;
-  const secrets = [env.TRUNKR_MODEL_KEY, token].filter((secret): secret is string => !!secret);
+  const secrets = postSecrets(env, token);
   const warn = (text: string) => process.stderr.write(`${displayName}: warning: ${text}\n`);
   let runDir: string | undefined;
   const dryRun = options["dry-run"] === "true";
@@ -313,7 +313,7 @@ async function reviewPr(options: Record<string, string>, from: string): Promise<
 async function reviewPush(checkout: string): Promise<0> {
   const env = process.env;
   const token = env.GITHUB_TOKEN;
-  const secrets = [env.TRUNKR_MODEL_KEY, token].filter((secret): secret is string => !!secret);
+  const secrets = postSecrets(env, token);
   const summary = async (message: string, warning = false) => {
     const safe = redact(message, secrets);
     (warning ? process.stderr : process.stdout).write(`${displayName}: ${warning ? "warning: " : ""}${safe}\n`);

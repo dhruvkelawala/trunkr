@@ -29,6 +29,23 @@ function encodedForms(secret: string): string[] {
   return [...forms].sort((a, b) => b.length - a.length);
 }
 
+/**
+ * What trunkr's posts must never show. TRUNKR_HIDE_MODEL_URL says the model address came from a workflow
+ * secret; its host is then hidden on its own too, because a connection error can name it without the rest.
+ */
+export function postSecrets(env: Record<string, string | undefined>, token: string | undefined): string[] {
+  const secrets = [env.TRUNKR_MODEL_KEY, token];
+  if (env.TRUNKR_HIDE_MODEL_URL === "true" && env.TRUNKR_MODEL_URL) {
+    secrets.push(env.TRUNKR_MODEL_URL);
+    try {
+      secrets.push(new URL(env.TRUNKR_MODEL_URL).hostname);
+    } catch {
+      // Not a URL, so it has no host to hide.
+    }
+  }
+  return secrets.filter((secret): secret is string => !!secret);
+}
+
 /** One line, secrets removed raw and base64-encoded, at most 300 characters. */
 export function redact(text: string, secrets: readonly string[]): string {
   let out = text.replace(/\s+/g, " ").trim();

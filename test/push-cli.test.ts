@@ -110,6 +110,9 @@ test("a dispatch writes a neutral baseline and issue through the CLI with a fake
     expect(checks.length).toBe(2);
     requests.length = 0;
     expect((await invoke({ TRUNKR_SETUP_ERROR: "failed fixture-token" })).stderr).toContain("failed [redacted]");
+    const address = { TRUNKR_MODEL_URL: "https://model.example.invalid:8445/v1", TRUNKR_SETUP_ERROR: "no route to model.example.invalid" };
+    expect((await invoke({ ...address, TRUNKR_HIDE_MODEL_URL: "true" })).stderr).toContain("no route to [redacted]");
+    expect((await invoke(address)).stderr).toContain("no route to model.example.invalid");
     for (const extra of [{ GITHUB_REF: "refs/heads/other" }, { TRUNKR_ENABLED: "false" }]) {
       expect((await invoke(extra)).stderr).toContain("disabled");
     }

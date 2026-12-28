@@ -343,7 +343,7 @@ for (const name of ["review-pr.yml", "review-push.yml"]) describe(`${name} keeps
     expect(action?.with?.["model-url"]).toBe("${{ secrets.model-url || inputs.model-url }}");
   });
 
-  test("the first step masks the host alone, because errors can name it without the rest", async () => {
+  test("the first step masks the host alone, and tells trunkr to hide the address in its posts", async () => {
     const workflow = (await loadWorkflows()).find(({ file }) => file === name)?.workflow;
     const settings = workflow?.jobs?.review?.steps?.find(({ id }) => id === "settings");
     if (!settings?.run) throw new Error(`${name} needs a settings step`);
@@ -363,6 +363,7 @@ for (const name of ["review-pr.yml", "review-push.yml"]) describe(`${name} keeps
         },
       });
       expect(stdout.split("\n").filter(Boolean)).toEqual([...masked]);
+      expect((await Bun.file(`${cwd}/env`).text()).includes("TRUNKR_HIDE_MODEL_URL=true")).toBe(url !== "");
     }
   }, subprocessTimeout);
 });

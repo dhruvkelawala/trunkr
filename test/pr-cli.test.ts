@@ -176,6 +176,7 @@ test("the CLI writes the dry-run output to GITHUB_STEP_SUMMARY and sends only Gi
       [{ TRUNKR_TIMEOUT_MINUTES: "5", TRUNKR_JOB_STARTED_AT: String(Math.floor(Date.now() / 1_000) - 600) }, "deadline"],
       [{ TRUNKR_TIMEOUT_MINUTES: "invalid" }, "timeout-minutes must be a whole number"],
       [{ TRUNKR_SETUP_ERROR: "the Tailscale join failed" }, "the Tailscale join failed"],
+      [{ TRUNKR_SETUP_ERROR: "no route to model.example.invalid", TRUNKR_MODEL_URL: "https://model.example.invalid:8445/v1", TRUNKR_HIDE_MODEL_URL: "true" }, "no route to [redacted]"],
     ];
     for (const [settings, reason] of failures) {
       await Bun.write(f.summaryFile, "");
