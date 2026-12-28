@@ -56,7 +56,7 @@ async function splitHistory(files: Record<string, string>, edit: (origin: Repo) 
   return { checkout, origin, head, base, mergeBase };
 }
 
-// Fixed hashes from rx-backend's computePrGitFacts in a checkout of the base tip.
+// Fixed hashes from a downstream merge gate's computePrGitFacts in a checkout of the base tip.
 for (const [attributes, patchId] of [
   ["none", "49111765d77411b7715ce4683a5433b251ac7df65e77d84487f4a0f26f311977"],
   ["base", "47b88d41150a2d816ab1c60219e7f37b67d0906a73e70716e4b44e595f0a9c0b"],

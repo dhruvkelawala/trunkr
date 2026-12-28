@@ -50,7 +50,7 @@ The skill's runs hold only the dummy key, so they prove the Pi engine is chosen 
 
 ## Privacy
 
-- **Never capture** data from `~/.trunkr-gate/`, PR text from visaroy, lore or any other private repo, or any key or token. Replay only public PRs in captures. The skill pins `dhruvkelawala/dhun#1`.
+- **Never capture** data from `~/.trunkr-gate/`, PR text from any private repo, or any key or token. Replay only public PRs in captures. The skill pins `dhruvkelawala/dhun#1`.
 - **Gate results** (the go/no-go and selector gates) are published as counts, statuses and booleans only.
 
 ## Publish
@@ -61,7 +61,7 @@ Captures go on the `evidence` orphan branch of this repo, under `<issue>/<UTC ti
 ~/.claude-cliproxyapi/skills/evidence/scripts/publish-evidence.sh --repo dhruvkelawala/trunkr --label <issue> $C/review.txt $C/review/summary.md $C/assertions.txt
 ```
 
-It prints one `https://github.com/dhruvkelawala/trunkr/blob/evidence/...?raw=true` link per file. The pre-push gate skips pushes that only touch `evidence`. The repo is private, so the links work only for people with access. Put them in the issue's closing comment beside the commit SHAs they came from.
+It prints one `https://github.com/dhruvkelawala/trunkr/blob/evidence/...?raw=true` link per file. The pre-push gate skips pushes that only touch `evidence`. The branch is as public as the repo, so check a capture before publishing it. Put the links in the issue's closing comment beside the commit SHAs they came from.
 
 ## Exemptions
 

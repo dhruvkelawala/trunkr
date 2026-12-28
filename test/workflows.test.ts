@@ -333,6 +333,40 @@ describe("reusable PR review", () => {
   }, subprocessTimeout);
 });
 
+for (const name of ["review-pr.yml", "review-push.yml"]) describe(`${name} keeps a secret model address out of the log`, () => {
+  test("the secret wins over the input, which is optional", async () => {
+    const workflow = (await loadWorkflows()).find(({ file }) => file === name)?.workflow;
+    const call = (workflow?.on as Record<string, { inputs: Record<string, object>; secrets: Record<string, object> }>).workflow_call;
+    expect(call?.inputs["model-url"]).toMatchObject({ type: "string", default: "" });
+    expect(call?.secrets["model-url"]).toMatchObject({ required: false });
+    const action = workflow?.jobs?.review?.steps?.find(({ uses }) => uses?.startsWith("dhruvkelawala/trunkr@"));
+    expect(action?.with?.["model-url"]).toBe("${{ secrets.model-url || inputs.model-url }}");
+  });
+
+  test("the first step masks the host alone, because errors can name it without the rest", async () => {
+    const workflow = (await loadWorkflows()).find(({ file }) => file === name)?.workflow;
+    const settings = workflow?.jobs?.review?.steps?.find(({ id }) => id === "settings");
+    if (!settings?.run) throw new Error(`${name} needs a settings step`);
+    expect(settings.env?.SECRET_MODEL_URL).toBe("${{ secrets.model-url }}");
+    for (const [url, masked] of [
+      ["https://model.example.invalid:8445/v1", ["::add-mask::model.example.invalid"]],
+      ["https://user:pass@model.example.invalid/v1", ["::add-mask::model.example.invalid"]],
+      ["", []],
+    ] as const) {
+      const cwd = await tempDir();
+      const { stdout } = await run(["bash", "-e", "-c", settings.run], {
+        cwd,
+        env: {
+          ...testEnv, GITHUB_EVENT_NAME: "push", GITHUB_STEP_SUMMARY: `${cwd}/summary`, GITHUB_ENV: `${cwd}/env`,
+          APP_KEY_SET: "false", APP_ID_SET: "false", RESOLVE_THREADS: "false", TS_ID_SET: "false", TS_AUDIENCE_SET: "false",
+          SECRET_MODEL_URL: url,
+        },
+      });
+      expect(stdout.split("\n").filter(Boolean)).toEqual([...masked]);
+    }
+  }, subprocessTimeout);
+});
+
 test("the Boat canary measures a full checkout only when dispatched from main", async () => {
   const source = await Bun.file(`${workflowDir}/boat-canary.yml`).text();
   const canary = Bun.YAML.parse(source) as Workflow;

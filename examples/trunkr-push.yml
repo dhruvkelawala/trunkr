@@ -26,11 +26,11 @@ jobs:
       enroll: ${{ inputs.enroll || false }}
       reset: ${{ inputs.reset || false }}
       runs-on: ${{ vars.TRUNKR_RUNS_ON || 'ubuntu-latest' }}
-      model-url: ${{ vars.TRUNKR_MODEL_URL }}
       model: ${{ vars.TRUNKR_MODEL }}
       app-client-id: ${{ vars.TRUNKR_APP_CLIENT_ID }}
       ts-client-id: ${{ vars.TRUNKR_TS_PUSH_CLIENT_ID }}
       ts-audience: ${{ vars.TRUNKR_TS_PUSH_AUDIENCE }}
     secrets:
+      model-url: ${{ secrets.TRUNKR_MODEL_URL }}
       model-key: ${{ secrets.TRUNKR_MODEL_KEY }}
       app-private-key: ${{ secrets.TRUNKR_APP_PRIVATE_KEY }}

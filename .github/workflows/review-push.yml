@@ -4,9 +4,9 @@ on:
   workflow_call:
     inputs:
       model-url:
-        description: Base URL of the model endpoint
+        description: Base URL of the model endpoint, shown in run logs (use the model-url secret to hide it)
         type: string
-        required: true
+        default: ''
       model:
         description: Review model
         type: string
@@ -52,6 +52,9 @@ on:
       ts-audience:
         type: string
     secrets:
+      model-url:
+        description: Base URL of the model endpoint, kept out of run logs (wins over the input)
+        required: false
       model-key:
         required: true
       app-private-key:
@@ -92,7 +95,10 @@ jobs:
           APP_KEY_SET: ${{ secrets.app-private-key != '' }}
           TS_ID_SET: ${{ inputs.ts-client-id != '' }}
           TS_AUDIENCE_SET: ${{ inputs.ts-audience != '' }}
+          SECRET_MODEL_URL: ${{ secrets.model-url }}
         run: |
+          # GitHub masks the whole URL. An error message can name the host alone, so mask that too.
+          if [[ "$SECRET_MODEL_URL" =~ ^[A-Za-z]+://([^/@]*@)?([^:/?#]+) ]]; then echo "::add-mask::${BASH_REMATCH[2]}"; fi
           if [[ "$APP_ID_SET" != "$APP_KEY_SET" ]]; then
             echo '::warning::Supply an App client ID and private key together.'
             exit 1
@@ -151,7 +157,7 @@ jobs:
         continue-on-error: true
         uses: dhruvkelawala/trunkr@v0.0.19 # zizmor: ignore[unpinned-uses] The self-reference uses the same immutable release tag.
         with:
-          model-url: ${{ inputs.model-url }}
+          model-url: ${{ secrets.model-url || inputs.model-url }}
           model: ${{ inputs.model }}
           model-key: ${{ secrets.model-key }}
           effort: ${{ inputs.effort }}

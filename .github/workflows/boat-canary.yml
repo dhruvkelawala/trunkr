@@ -2,11 +2,6 @@ name: Boat canary
 
 on:
   workflow_dispatch:
-    inputs:
-      endpoint_host:
-        description: Tailnet host to check port 8445 on, when TRUNKR_MODEL_URL isn't set yet
-        required: false
-        default: ''
 
 permissions:
   contents: read
@@ -104,12 +99,10 @@ jobs:
           use-cache: 'false'
 
       - name: Check the tailnet path to the endpoint
-        # Join, peer and ping must pass. With TRUNKR_MODEL_URL set, port 8445 must be open, port 443 blocked by the
-        # tailnet policy, a request with no key or a wrong key refused, and the root and management paths not served.
-        # With only endpoint_host, 8445 is reported.
+        # Join, peer and ping must pass. Port 8445 must be open, port 443 blocked by the tailnet policy, a request with
+        # no key or a wrong key refused, and the root and management paths not served.
         env:
-          TRUNKR_MODEL_URL: ${{ vars.TRUNKR_MODEL_URL }}
-          ENDPOINT_HOST: ${{ inputs.endpoint_host }}
+          TRUNKR_MODEL_URL: ${{ secrets.TRUNKR_MODEL_URL }}
         run: |
           set -euo pipefail
           if ! self_ip=$(tailscale ip -4) || [[ -z "$self_ip" ]]; then
@@ -117,25 +110,19 @@ jobs:
             exit 1
           fi
           echo 'Joined the tailnet.' | tee -a "$GITHUB_STEP_SUMMARY"
-          if [[ -n "$TRUNKR_MODEL_URL" ]]; then
-            # Prints the host and the port, which must be https and 8445.
-            read -r host url_port < <(bun --no-env-file --config=/dev/null -e '
-              try {
-                const url = new URL(process.env.TRUNKR_MODEL_URL);
-                if (url.protocol !== "https:") throw 0;
-                console.log(url.hostname, url.port || "443");
-              } catch { console.error("TRUNKR_MODEL_URL is not a valid https URL."); process.exit(1); }') || true
-            if [[ "${url_port:-}" != 8445 ]]; then
-              echo 'TRUNKR_MODEL_URL must be an https URL on port 8445.' | tee -a "$GITHUB_STEP_SUMMARY" >&2
-              exit 1
-            fi
-          else
-            host=$ENDPOINT_HOST
-          fi
-          if [[ ! "$host" =~ ^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$ ]]; then
-            echo 'No valid endpoint host to check: set TRUNKR_MODEL_URL or pass the endpoint_host input.' | tee -a "$GITHUB_STEP_SUMMARY" >&2
+          # Prints the host and the port, which must be https and 8445.
+          read -r host url_port < <(bun --no-env-file --config=/dev/null -e '
+            try {
+              const url = new URL(process.env.TRUNKR_MODEL_URL);
+              if (url.protocol !== "https:") throw 0;
+              console.log(url.hostname, url.port || "443");
+            } catch { console.error("TRUNKR_MODEL_URL is not a valid https URL."); process.exit(1); }') || true
+          if [[ "${url_port:-}" != 8445 || ! "$host" =~ ^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$ ]]; then
+            echo 'The TRUNKR_MODEL_URL secret must be an https URL on port 8445.' | tee -a "$GITHUB_STEP_SUMMARY" >&2
             exit 1
           fi
+          # GitHub masks the whole URL. An error message can name the host alone, so mask that too.
+          echo "::add-mask::$host"
           # The node sees only the peers the tailnet policy grants it, so a missing peer means a policy problem.
           if ! peer_ip=$(tailscale ip -4 -- "$host") || [[ -z "$peer_ip" || "$peer_ip" == "$self_ip" ]]; then
             echo 'The endpoint host is not a peer this node can see: check the tailnet policy grant.' | tee -a "$GITHUB_STEP_SUMMARY" >&2
@@ -152,11 +139,8 @@ jobs:
           }
           if port_open 8445; then port_result=open; else port_result='not reachable'; fi
           echo "The endpoint host is a visible peer and answered tailscale ping; port 8445 is $port_result." | tee -a "$GITHUB_STEP_SUMMARY"
-          if [[ -z "$TRUNKR_MODEL_URL" ]]; then
-            exit 0
-          fi
           if [[ "$port_result" != open ]]; then
-            echo 'TRUNKR_MODEL_URL is set, but port 8445 is not reachable.' | tee -a "$GITHUB_STEP_SUMMARY" >&2
+            echo 'Port 8445 on the endpoint host is not reachable.' | tee -a "$GITHUB_STEP_SUMMARY" >&2
             exit 1
           fi
           # The grant to tag:trunkr-ci covers port 8445 only. Tailscale drops a packet its policy denies, so a blocked
@@ -208,7 +192,7 @@ jobs:
 
       - name: Run a real review with the default engine
         env:
-          TRUNKR_MODEL_URL: ${{ vars.TRUNKR_MODEL_URL }}
+          TRUNKR_MODEL_URL: ${{ secrets.TRUNKR_MODEL_URL }}
           TRUNKR_MODEL_KEY: ${{ secrets.TRUNKR_MODEL_KEY }}
           TRUNKR_MODEL: gpt-6.2-sol
         run: |

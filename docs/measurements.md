@@ -1,10 +1,10 @@
 # Measurements
 
-## LocalTree private-repo fetch on lore
+## LocalTree private-repo fetch on a large private repo
 
 LocalTree's step 1 copies `HEAD` and `origin/main` from the user's repo into a fresh bare repository with a local `git fetch --no-tags`. A local fetch copies objects rather than hard-linking packs, so its cost grows with the reachable history.
 
-Measured on 2026-12-02 on omatron (Intel Core i7-13620H, 16 threads, git 2.56.0, Bun 1.4.5), with the run directory on `/tmp` (tmpfs), as `trunkr review` used it then. Since #27 the run directory is in `~/.cache/trunkr/runs`, on disk, so these timings may be a little low. lore had 269 commits on `HEAD`, 961 tracked files and an 826 MiB pack; HEAD equalled `origin/main`.
+Measured on 2026-12-02 on omatron (Intel Core i7-13620H, 16 threads, git 2.56.0, Bun 1.4.5), with the run directory on `/tmp` (tmpfs), as `trunkr review` used it then. Since #27 the run directory is in `~/.cache/trunkr/runs`, on disk, so these timings may be a little low. The repo had 269 commits on `HEAD`, 961 tracked files and an 826 MiB pack; HEAD equalled `origin/main`.
 
 | Step | Run 1 | Run 2 | Run 3 |
 | --- | --- | --- | --- |
@@ -13,7 +13,7 @@ Measured on 2026-12-02 on omatron (Intel Core i7-13620H, 16 threads, git 2.56.0,
 
 The private directory took 251 MiB, and was removed after each run.
 
-## Replay base-branch fetch on lore
+## Replay base-branch fetch on a large private repo
 
 Measured on 2026-12-04 on omatron with Git 2.56.0 and Bun 1.4.5. The sample was the 49th of 98 merged PRs to `main`, ordered by creation time with the newest first. Replay used the PR's recorded head and set `--at` to one second before merge.
 

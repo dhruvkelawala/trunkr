@@ -27,12 +27,12 @@ Status: revision 5, 2026-12-02. The council ran four rounds (the usual three plu
 
 ## Problem Statement
 
-Dhruv runs several personal repositories. Some merge through pull requests (visaroy, lore). Others are trunk-based, with agents' work merged locally and pushed straight to `main` (while-you-were-out, and ghoops). He wants AI code review he can trust on all of them, paid for by the ChatGPT/Codex subscription he already has. He wants it without depending on a hosted service, and without the review blocking him.
+Dhruv runs several personal repositories. Some merge through pull requests (repo A, repo B). Others are trunk-based, with agents' work merged locally and pushed straight to `main` (repo D, and ghoops). He wants AI code review he can trust on all of them, paid for by the ChatGPT/Codex subscription he already has. He wants it without depending on a hosted service, and without the review blocking him.
 
 The tools available today fall short:
 
-- Codex's own GitHub code review is the only AI reviewer actually active on his repos. In the last 30 merged PRs it reviewed 5 on visaroy and 9 on lore. It does nothing for direct pushes to `main`.
-- Pullfrog is installed on visaroy and lore but made no reviews in the last 30 PRs of either. It is a broad agent platform with a hosted console and server. By default it can push code and block merges.
+- Codex's own GitHub code review is the only AI reviewer actually active on his repos. In the last 30 merged PRs it reviewed 5 on repo A and 9 on repo B. It does nothing for direct pushes to `main`.
+- Pullfrog is installed on repo A and repo B but made no reviews in the last 30 PRs of either. It is a broad agent platform with a hosted console and server. By default it can push code and block merges.
 - Lakitu (argentlabs/ready-reviewer) has the review method he trusts: base-branch rules, a review pass then a verify pass, recheck, one summary, and fail-soft. But it is built for Argent's org and infrastructure: a token service, a broker on an Argent host, and Jira. It is also pull-request only.
 - No reviewer he uses supports trunk-based work: no review of direct pushes, no local review before pushing, and no awareness of stacks.
 - Every reviewer reasons only over the diff. None backs a finding with an executed check.
@@ -47,7 +47,7 @@ trunkr is an open-source (Apache-2.0), advisory-only AI code reviewer. It treats
 - It talks to any model endpoint that serves the OpenAI Responses API (`/v1/responses`). Dhruv's CLIProxyAPI on his Mac mini is one such endpoint, reached over Tailscale.
 - It posts as a GitHub App the user creates themselves, or as `github-actions[bot]` when no App is configured.
 - In later milestones it attaches evidence to findings: mutation testing on changed lines, and property and differential tests written by the model. These run in jobs that hold no secrets.
-- Its first users are visaroy and lore (PR mode) and while-you-were-out (push mode and local mode), on Boat `boat-small` runners.
+- Its first users are repo A and repo B (PR mode) and repo D (push mode and local mode), on Boat `boat-small` runners.
 - **Trust model, stated plainly.** Anyone who can push to the repo is trusted, and that includes the coding agents that push for Dhruv. GitHub runs the caller workflow as it exists in the pushed commit or the PR's merge commit, and repository writers can read repository secrets. So trunkr does not claim to protect its credentials from writers. What trunkr does guarantee:
   1. Forks never reach a job that holds secrets. Neither do events whose author or sender is a bot.
   2. Code under review (PR code, pushed code, evidence artifacts, the checkout's runtime config) never runs in a job that holds secrets, except inside the engine's sandbox. Pi uses bubblewrap on Linux and Seatbelt on macOS. Codex uses its own sandbox. The sandbox has no network, writes nothing to disk, can't read any credential file, and runs without the endpoint key in its environment or process tree. The model's shell can run commands only there, and trunkr's own processes never load or run anything from the checkout.
@@ -193,7 +193,7 @@ trunkr is an open-source (Apache-2.0), advisory-only AI code reviewer. It treats
   - **PullRequest**: the policy commit is the PR's base SHA. It owns its forge reads.
   - **PushRange**: owns the cursor algorithm described below.
   - **LocalTree**: builds a snapshot commit of the user's work in a **private git directory** inside the run directory. It never writes to the user's `.git` (no index, no split-index file, no hook, no object), and the model never sees the user's real index or object store.
-    1. **Private repo.** `git init --bare` in the run directory with hooks disabled (`core.hooksPath=/dev/null`), then a local `git fetch --no-tags` of `HEAD` and `origin/main` from the user's repo. A fetch copies only objects reachable from those commits, so staged, stashed and dangling blobs never arrive. Every git command trunkr runs uses `GIT_CONFIG_GLOBAL=/dev/null` and `GIT_CONFIG_NOSYSTEM=1`. The M1 measurement records the fetch time for lore.
+    1. **Private repo.** `git init --bare` in the run directory with hooks disabled (`core.hooksPath=/dev/null`), then a local `git fetch --no-tags` of `HEAD` and `origin/main` from the user's repo. A fetch copies only objects reachable from those commits, so staged, stashed and dangling blobs never arrive. Every git command trunkr runs uses `GIT_CONFIG_GLOBAL=/dev/null` and `GIT_CONFIG_NOSYSTEM=1`. The M1 measurement records the fetch time for repo B.
     2. **Conflicts.** If the real index has unmerged entries (`git ls-files -u`), local review stops with "resolve conflicts first" and reviews nothing.
     3. **Tracked paths.** The tracked set is `git ls-files -z --stage`, a read-only listing of the real index. For each path trunkr calls `lstat` on the working tree:
        - missing: deleted
@@ -242,7 +242,7 @@ trunkr is an open-source (Apache-2.0), advisory-only AI code reviewer. It treats
      - Leftover chunks wait for the next push or a manual `workflow_dispatch` re-run.
 - **Check-run retention.** Since 2026-10-01 GitHub deletes check runs once they pass the repo's Actions retention, which is 90 days on all three repos today. M2 setup raises it to 400 days before enrolment, because the setting applies only to new objects. Public repos are capped at 90 days, which is why the mirror holds the full record.
 - **Rules**: given the policy commit and the selected paths, returns each file's resolved rule text and the repo context. It merges repo rules, then stack packs, then the base pack with its catch-all, and the first match wins.
-  - Stack packs are detected from the policy tree, or set explicitly in `.trunkr/config.json` at the policy commit, never by a workflow input. swift-ios detection also matches `\.swift$`, because lore keeps its Swift under Expo CNG with no Xcode project tracked.
+  - Stack packs are detected from the policy tree, or set explicitly in `.trunkr/config.json` at the policy commit, never by a workflow input. swift-ios detection also matches `\.swift$`, because repo B keeps its Swift under Expo CNG with no Xcode project tracked.
   - It reads only from the policy commit (`git show <policy>:…`). This module is ported from Lakitu's rule assembly.
   - The setup and policy paths (`.trunkr/**`, `.github/workflows/**`, `.gitignore`, `.gitattributes`, `CLAUDE.md`, `AGENTS.md`) resolve to the agent-instructions rule. That takes precedence over repo rules and stack packs, and replaces Lakitu's separate workflows rule for those paths.
 - **Selector** (trunkr's own, used in production from the first rollout): decides which changed files are reviewed and records why each other file is left out (binary, secret path, user exclude, unsupported extension, default excluded path, deleted, gitignore).
@@ -390,7 +390,7 @@ trunkr is an open-source (Apache-2.0), advisory-only AI code reviewer. It treats
 - **Checkout:**
   - always `persist-credentials: false`, so no token lands in `.git/config` for the sandbox to read
   - `fetch-depth: 0` with **no** partial-clone filter. A blobless clone would need to fetch blobs lazily, which fails once checkout credentials are removed and inside the networkless sandbox; three council members reproduced the failure.
-  - the Boat canary measured trunkr's full checkout time and disk use on `boat-small`. Visaroy's full checkout measurement is still pending.
+  - the Boat canary measured trunkr's full checkout time and disk use on `boat-small`. Repo A's full checkout measurement is still pending.
   - a workflow test enforces `persist-credentials: false` and no filter
   - a boundary test runs the pipeline with the remote unreachable
 - **No cache in a job that holds credentials.** No `actions/cache` and no caching setup action restores anything there. A workflow test enforces this.
@@ -412,12 +412,12 @@ trunkr is an open-source (Apache-2.0), advisory-only AI code reviewer. It treats
   - an artifact validated against the run ID and SHA is the only path into a job that holds credentials
 - **Tailscale is optional.** It joins through workload identity federation (client ID plus audience, no secret) and tags the node `tag:trunkr-ci`.
   - Tailscale's custom claim rules map each claim to one pattern with `*` wildcards and no alternatives, so one identity can't admit exactly `push` and `workflow_dispatch`. There is one federated identity per repo and workflow, and none binds `event_name`:
-    - Each subject starts with the repo's own `sub_claim_prefix` (`gh api repos/<owner>/<repo>/actions/oidc/customization/sub`), written `<prefix>` below. A repo with immutable subject claims has a prefix holding the owner and repo IDs, such as `repo:dhruvkelawala@50968441/trunkr@1480752982`; a repo without them has `repo:<owner>/<repo>` (https://github.blog/changelog/2026-04-23-immutable-subject-claims-for-github-actions-oidc-tokens/). Checked on 2026-12-08: trunkr, lore and while-you-were-out use immutable subjects, and visaroy doesn't.
+    - Each subject starts with the repo's own `sub_claim_prefix` (`gh api repos/<owner>/<repo>/actions/oidc/customization/sub`), written `<prefix>` below. A repo with immutable subject claims has a prefix holding the owner and repo IDs, such as `repo:dhruvkelawala@50968441/trunkr@1480752982`; a repo without them has `repo:<owner>/<repo>` (https://github.blog/changelog/2026-04-23-immutable-subject-claims-for-github-actions-oidc-tokens/). Checked on 2026-12-08: three of Dhruv's four repos use immutable subjects. Renaming a repo changes its prefix, so its identities need the new one.
     - `review-pr`: subject `<prefix>:pull_request` and `job_workflow_ref` matching `dhruvkelawala/trunkr/.github/workflows/review-pr.yml@*`
     - `review-push`: subject `<prefix>:ref:refs/heads/<default>` (the subject for both a push and a dispatch on the default branch) and `job_workflow_ref` matching `…/review-push.yml@*`
     - the Boat canary (M2 setup, step 1): trunkr's subject `<prefix>:ref:refs/heads/main` and `job_workflow_ref` matching `dhruvkelawala/trunkr/.github/workflows/boat-canary.yml@*`, through the variables `TRUNKR_TS_CANARY_CLIENT_ID` and `TRUNKR_TS_CANARY_AUDIENCE`
     - each workflow's eligibility check, which runs before Tailscale connects, admits only its own events
-  - The `@*` wildcard means trunkr upgrades need no console edit. The cost is trusting any ref of the private trunkr repo, which only Dhruv writes to.
+  - The `@*` wildcard means trunkr upgrades need no console edit. The cost is trusting any ref of the trunkr repo, which only Dhruv writes to. The subject still names the calling repo and its branch, so a commit from a fork of trunkr can't join from anywhere else.
   - Council members checked Tailscale's documented wildcard claim matching. The live M2 federation check is still pending.
   - The tailnet policy grants the tag only the endpoint's port.
 - **Advisory always.** Review checks are never required. A repo may require the verify check.
@@ -425,7 +425,7 @@ trunkr is an open-source (Apache-2.0), advisory-only AI code reviewer. It treats
 
 ### Inputs and secrets (names use the TRUNKR_ prefix)
 - Inputs:
-  - `model-url` and `model`, both required for reviews only
+  - `model`, required for reviews only, and `model-url`, required there unless the secret of the same name is set
   - `verify-model` (Pi only, empty defaults to `claude-opus-5-5`) and `verify-fallback-model` (Pi only, empty disables fallback). Only a verifier preflight outage (HTTP 429 or 503, explicit quota or capacity exhaustion, or `target_unavailable`) permits a switch after the backup passes preflight. Authentication, unknown models and mid-run failures never trigger a switch. Verification, rechecks and walkthroughs share the selection. Reports and state record the selected verifier, and review and job summaries disclose any switch. Calibration runs require a fixed verifier.
   - `review-fallback-model` (Pi only, empty disables it) and `review-fallback-effort` (empty uses `effort`), decided by Dhruv on 2026-12-22. trunkr switches the review pass at most once per run:
     - at preflight, for the same outages as the verifier, after the fallback passes the same probe;
@@ -444,10 +444,10 @@ trunkr is an open-source (Apache-2.0), advisory-only AI code reviewer. It treats
   - `triage-state` (default false, PR only). When enabled with an App, the minted token requests `permission-issues: read` to [verify tracked issues](https://docs.github.com/en/rest/issues/issues#get-an-issue). The job permissions stay unchanged. With only `GITHUB_TOKEN`, private issues may be unverifiable and the finding stays open. With the input off, no additional permissions are requested and state and comments retain their original bytes.
   - `timeout-minutes` (default 60)
   - `app-client-id`, `app-slug` (paired with the client ID for refresh), `ts-client-id` and `ts-audience`, all optional
-- Secrets: `model-key` (required for reviews only) and `app-private-key` (required when using an App).
+- Secrets: `model-key` (required for reviews only), `app-private-key` (required when using an App) and `model-url` (optional, wins over the input). GitHub prints inputs in the run log, so a private endpoint goes in the secret. The workflow masks its host on its own too.
 - Dhruv's repos:
-  - Variables: `TRUNKR_MODEL_URL` (the Mini's tailnet HTTPS name on port 8445, `/v1`), `TRUNKR_MODEL`, `TRUNKR_RUNS_ON=boat-small`, `TRUNKR_ENABLED`, `TRUNKR_APP_CLIENT_ID`, `TRUNKR_APP_SLUG` (for refresh with an App, without the `[bot]` suffix), `TRUNKR_PUSH_ENROLLED` (set only by `trunkr enroll`), and a Tailscale client ID and audience per workflow: `TRUNKR_TS_PR_CLIENT_ID`/`TRUNKR_TS_PR_AUDIENCE` and `TRUNKR_TS_PUSH_CLIENT_ID`/`TRUNKR_TS_PUSH_AUDIENCE`.
-  - Secrets: `TRUNKR_MODEL_KEY` (a per-repo CLIProxyAPI client-profile key, not limited by provider; see M2 setup step 4) and `TRUNKR_APP_PRIVATE_KEY`.
+  - Variables: `TRUNKR_MODEL`, `TRUNKR_RUNS_ON=boat-small`, `TRUNKR_ENABLED`, `TRUNKR_APP_CLIENT_ID`, `TRUNKR_APP_SLUG` (for refresh with an App, without the `[bot]` suffix), `TRUNKR_PUSH_ENROLLED` (set only by `trunkr enroll`), and a Tailscale client ID and audience per workflow: `TRUNKR_TS_PR_CLIENT_ID`/`TRUNKR_TS_PR_AUDIENCE` and `TRUNKR_TS_PUSH_CLIENT_ID`/`TRUNKR_TS_PUSH_AUDIENCE`.
+  - Secrets: `TRUNKR_MODEL_URL` (the Mini's tailnet HTTPS name on port 8445, `/v1`; a variable until 2026-12-28), `TRUNKR_MODEL_KEY` (a per-repo CLIProxyAPI client-profile key, not limited by provider; see M2 setup step 4) and `TRUNKR_APP_PRIVATE_KEY`.
 
 ### M2 setup and prerequisites (split between Dhruv and the agent)
 1. **Boat canary, the first M2 task.** The [manual workflow](../.github/workflows/boat-canary.yml) runs on `boat-small`. If a sandbox can't start on Boat, Dhruv decides whether to use `ubuntu-latest` for the review job.
@@ -460,9 +460,9 @@ trunkr is an open-source (Apache-2.0), advisory-only AI code reviewer. It treats
      - Port 8445 was open. Port 443 on the Mini timed out, so the tailnet policy blocks it.
      - The model list returned 401 with no key and with a wrong key. The root path and both management API paths returned 404.
      - Pi's live preflight checked `gpt-6.2-sol` and `claude-opus-5-5`, and a real review with the default engine completed with at least one file reviewed.
-2. **Private workflow sharing.** On the private trunkr repo, set `actions/permissions/access` to `user`, so Dhruv's other private repos can call its workflows. Personal repos default to `none`.
+2. **Private workflow sharing.** While the trunkr repo is private, set `actions/permissions/access` to `user`, so Dhruv's other private repos can call its workflows. Personal repos default to `none`. A public repo can't call a private repo's workflows at all.
 2a. **Retention.** Raise Actions retention to 400 days on each enrolled repo, so the check runs holding push records outlive long pauses.
-2b. **Enrolment.** After 2a, once everything above works, run `trunkr enroll` on while-you-were-out. It sets `TRUNKR_PUSH_ENROLLED` and dispatches `review-push` with `enroll: true`.
+2b. **Enrolment.** After 2a, once everything above works, run `trunkr enroll` on repo D. It sets `TRUNKR_PUSH_ENROLLED` and dispatches `review-push` with `enroll: true`.
 3. **Dhruv does these in the Tailscale console:**
    - tailnet policy: `tagOwners` plus a grant from `tag:trunkr-ci` to the Mini on port 8445 only
    - one federated identity per repo and workflow (PR mode, push mode), with the claim rules above
@@ -475,7 +475,7 @@ trunkr is an open-source (Apache-2.0), advisory-only AI code reviewer. It treats
    - Done on 2026-12-08:
      - `tailscale serve` exposes only `/v1` on 8445, because requests arriving through serve look local to CLIProxyAPI. Through serve, `/v1/models` with no key or a wrong key returns 401. The root path and the management API return 404.
      - The four profiles and keys exist. Each key file on the Mini is mode 600.
-     - `TRUNKR_MODEL_KEY` and `TRUNKR_MODEL_URL` are set on trunkr, visaroy, lore and while-you-were-out. Each key was piped from its file and never printed.
+     - `TRUNKR_MODEL_KEY` and `TRUNKR_MODEL_URL` are set on trunkr, repo A, repo B and repo D. Each key was piped from its file and never printed.
 
 ### Licensing
 - Apache-2.0.
@@ -577,13 +577,13 @@ trunkr is an open-source (Apache-2.0), advisory-only AI code reviewer. It treats
     - the self-reference tag matches
 - **Prior art:** Lakitu's `node:test` suites (run-review end to end with the dry-run client, post-review head checks, codex-launch hardening, assemble-rules order, recheck mapping). These port to `bun:test`. A trial port took only mechanical changes: removing the `t` parameter so Bun doesn't treat it as a done callback, and replacing `t.after` with `afterAll`.
 - **Go/no-go gate (M1).** This is a frozen, scored comparison with Codex code review.
-  - **Corpus.** A manifest lists every snapshot at which Codex code review posted a review on visaroy and lore, including reviews that found nothing. Each entry has:
+  - **Corpus.** A manifest lists every snapshot at which Codex code review posted a review on repo A and repo B, including reviews that found nothing. Each entry has:
     - repo, PR, the review's `commit_id` and `submitted_at`
     - the base as it was then, with its provenance (exact, or inferred and how)
     - the PR title and body as they were then, from edit history, or "unavailable"
   - **Where the manifest lives.** It holds private PR text, so it is kept outside the trunkr repo, in `~/.trunkr-gate/` on omatron. trunkr commits only the manifest's schema, its sha256 and sanitized fixtures.
   - **Deciding cohort.** Only snapshots with an exact base and available text count towards the pass rule. Flagged snapshots are reported separately.
-    - The saved GitHub events were saved on 2026-12-02 to `~/.trunkr-gate/events/` on omatron, with checksums: 15 Codex review events, 11 on lore and 4 on visaroy, and the push events on `main` around them. The Events API is losing older entries.
+    - The saved GitHub events were saved on 2026-12-02 to `~/.trunkr-gate/events/` on omatron, with checksums: 15 Codex review events, 11 on repo B and 4 on repo A, and the push events on `main` around them. The Events API is losing older entries.
     - A review event's PR object shows the PR as it was later, not at the review, so its base SHA is not the review-time base (see "Facts this spec relies on").
     - A base is exact only when recorded data shows `main`'s tip at `submitted_at`: an unbroken chain of saved push events on `main` (each push's `before` is the previous push's `head`) covering that time. The base is that tip. A merge base computed afterwards is never exact either. Snapshots without recorded data are "inferred" and reported outside the deciding cohort.
     - The rule applies to every snapshot in the corpus, not only the saved review events. On the corpus frozen on 2026-12-02 (1,034 snapshots), 40 have an exact base and exact text and form the deciding cohort: 5 where Codex posted a review (5 Codex findings in all) and 35 completed reviews that posted nothing. Of the 15 saved review events, 5 are among them. 984 are inferred (934 have no saved push before the review and 50 fall in a gap in the push chain), and 10 are merged PRs Codex didn't review. With so few Codex findings, the gate is likely to report "inconclusive". This is stated in the report.
@@ -629,7 +629,7 @@ trunkr is an open-source (Apache-2.0), advisory-only AI code reviewer. It treats
   - **Pass:** caught ≥ 0.80, extra ≥ 1, and trunkr's noise rate ≤ Codex's. If fewer than 10 Codex findings in the deciding cohort are labelled real, the gate reports "inconclusive" with all the numbers above, and Dhruv decides go or no-go from those numbers. There is no automatic default either way. About 10 PRs that Codex didn't review are replayed and reported separately, outside the pass rule.
   - **Result (2026-12-03): inconclusive, and Dhruv decided GO.** Only 1 Codex finding in the deciding cohort was labelled real. From the reported numbers (on #10), Dhruv decided go.
 - **Selector gate (M1).**
-  - **Corpus:** frozen snapshots (SHAs) of the last 100 PRs of visaroy and lore and of while-you-were-out's recent push ranges.
+  - **Corpus:** frozen snapshots (SHAs) of the last 100 PRs of repo A and repo B and of repo D's recent push ranges.
   - **OCR setup:** a pinned OCR release binary with `OCR_HOME` set to a fresh, empty directory at an absolute path (an empty string falls back to `~/.opencodereview`) and a controlled checkout with no `.opencodereview`. It is given the same `rule.json` that trunkr's packs produce at each snapshot's policy commit, runs `ocr delegate preview` (range mode, no token ceiling) and `ocr delegate rule`, and both commands and their inputs are recorded in the manifest.
   - **What is compared:** the selected file set and the resolved rule for each file.
   - **Pass:**
@@ -638,7 +638,7 @@ trunkr is an open-source (Apache-2.0), advisory-only AI code reviewer. It treats
       - "setup and policy paths are always selected" (OCR drops `.gitignore`)
     - zero secret-path inclusions
     - zero rule mismatches outside the approved list
-  - **Fixtures (decided: keep).** OCR's default `**/fixtures/**` exclusion would drop a fixture file Codex commented on in visaroy. trunkr keeps fixtures. This is an approved deviation: reason "fixture files carry real review findings", expected outcome "fixture paths selected by trunkr and not by OCR".
+  - **Fixtures (decided: keep).** OCR's default `**/fixtures/**` exclusion would drop a fixture file Codex commented on in repo A. trunkr keeps fixtures. This is an approved deviation: reason "fixture files carry real review findings", expected outcome "fixture paths selected by trunkr and not by OCR".
   - **A wider secret-path table (decided: keep, everywhere).** trunkr's one secret-path table also names key stores and credential files (`*.pem`, `*.key`, `*.p12`, `*.pfx`, `*.jks`, `*.keystore`, `.git-credentials`, `credentials`, `credentials.json`). The selector, LocalTree's snapshot and the Codex sandbox all use it. This is an approved deviation: reason "trunkr's secret table names key stores and credential files beyond OCR's", expected outcome "those paths are left out by trunkr and may be selected by OCR".
   - **Case-sensitive rule matching (decided: keep).** OCR lowercases path and pattern before matching rules, so swift-ios's `**/*Tests/**` also claims lowercase `tests/` folders of other stacks. trunkr matches rule patterns as written. This is an approved deviation: reason "trunkr matches rule patterns with their case", expected outcome "files where trunkr's case-sensitive first match differs from OCR's, and matching without case gives exactly OCR's rule".
   - **Fallback:** if the gate isn't passed before M2, trunkr uses the OCR-on-synthetic-commit fallback, with Dhruv's OK.
@@ -657,7 +657,7 @@ trunkr is an open-source (Apache-2.0), advisory-only AI code reviewer. It treats
 - ghoops for now. Most of its pushes are tens of thousands of lines of release-style updates. Where it is actually developed needs confirming first.
 - **Follow-ups** (raised by the council, deferred):
   - a "protected control plane" mode that keeps credentials out of writers' reach (a separate protected repo running the privileged job), for repos with collaborators who aren't trusted
-  - a Rust rule pack (while-you-were-out is about 27% Rust and is covered by the base pack until then)
+  - a Rust rule pack (repo D is about 27% Rust and is covered by the base pack until then)
   - a Python pack
   - replacing Codex's general shell in credentialed reviews with bounded, trusted read tools. Two members raised it in round 2, and all five accepted the rebuttal in round 3.
 
@@ -666,7 +666,7 @@ trunkr is an open-source (Apache-2.0), advisory-only AI code reviewer. It treats
 - **Milestones:**
   - **M0:** scaffold the repo (LICENSE, NOTICE, brand, CI skeleton, SECURITY.md).
   - **M1:** core pipeline with the LocalTree and Replay sources; the launcher boundary tests; both gates (Codex review comparison, selector vs OCR).
-  - **M2:** the Boat canary first; then PR mode on visaroy and lore, push mode on while-you-were-out, private workflow sharing, the Mini setup.
+  - **M2:** the Boat canary first; then PR mode on repo A and repo B, push mode on repo D, private workflow sharing, the Mini setup.
   - **M3:** ready for OSS but still private (README, App manifest, examples, the compiled binary, v0.1.0).
   - **M4:** evidence part 1, mutation testing on changed lines.
   - **M5:** evidence part 2, property and differential tests.
@@ -692,7 +692,7 @@ trunkr is an open-source (Apache-2.0), advisory-only AI code reviewer. It treats
   - Later go/no-go gate runs: labelled by Opus 5.5 and Gemini 4 Neon, with each labeller's numbers also shown alone.
   - Calibration (#31) comes first: `fix` and `note` tiers, notes answered by the implementing agent (`filed <issue URL>` with label `edge-case`, or `ignored: <reason>`) and never raised again once answered, frequency (`common`, `plausible`, `rare`) and proportionality checks, and a "worth fixing" verify question. `security`, `data` and `concurrency` findings never move down for being rare. Judges: Opus 5.5 and Gemini 4 Neon at high, each also reported alone. Budget: up to 15 hillclimb attempts, stopping after 3 in a row with no gain. Issue #31 holds the details.
     - The guardrail requires trunkr to keep every high or critical baseline defect both judges confirmed in the fix tier. The mean number of baseline defects caught per replay repetition, confirmed by both judges, may fall by at most one. The report gives the count for each repetition alongside both means.
-  - M2's Boat test run (M2 setup, step 1) runs alongside #31. M2's posting work (#24) and the visaroy and lore rollout wait for #31.
+  - M2's Boat test run (M2 setup, step 1) runs alongside #31. M2's posting work (#24) and the repo A and repo B rollout wait for #31.
   - The Pi engine's macOS sandbox (Seatbelt, #28) is built for v0.1. Its proof is the same scripted attack tests as bubblewrap, with no live-model attack run; they run on the Mac Mini in a throwaway folder, and nothing else on the Mini is installed or changed.
   - #17 waits until after v0.1.
   - v0.1 path: #31, the Boat test, M2 (posting, rollout, Mini setup), Seatbelt, M3 (README, App manifest, compiled binary, fork guard #16), then `v0.1.0`.
@@ -705,11 +705,11 @@ trunkr is an open-source (Apache-2.0), advisory-only AI code reviewer. It treats
     - A snapshot Fable can't finish is still left out. A snapshot with no Opus `yes` needs no Fable session, and isn't left out for lacking one.
     - Fable's own worth-fixing precision and the Opus–Fable agreement figure are no longer reported. The baseline's figures for them are baseline-only.
   - From attempt 3 on, each hillclimb attempt runs and judges its 40 tuning replays first. If Opus + Fable precision doesn't beat the best so far, the attempt counts as no gain, and its 80 deciding replays are skipped. If it gains, the deciding replays and both guardrails run as before. An attempt is kept only if it gains and passes both guardrails.
-  - The hillclimb pauses after attempt 2, and resumes from its log when Dhruv says. Posting on visaroy and lore stays off until he has seen the final held-out numbers.
+  - The hillclimb pauses after attempt 2, and resumes from its log when Dhruv says. Posting on repo A and repo B stays off until he has seen the final held-out numbers.
   - Guardrail 1 protects a severe fix-tier defect only when both baseline runs found it. A protected defect that is missing, or moved to a note, still fails the attempt.
     - The deciding set uses its two baseline runs. The tuning set gets a second baseline run of its 40 replays, with the baseline prompts and judging. This is the first step when the hillclimb resumes, before attempt 3. Until then, the scorer refuses to compare against a one-run baseline.
-    - Why: a check of saved data found that the deciding baseline loses one severe defect against itself (lore-125), so guardrail 1 had been counting run-to-run noise. Allowing one loss per set was rejected. Attempt 1 lost a defect both baseline runs had found (visaroy-1056), which is a real regression, and that allowance would have let it through.
-    - Re-scored on the deciding set under the new rule, from saved data: attempt 1 still fails, because it misses visaroy-1056, and attempt 2 passes. Attempt 2's tuning loss is protected only if the second tuning baseline run also finds it, so its verdict waits for that run. The original verdicts stay in the attempt log.
+    - Why: a check of saved data found that the deciding baseline loses one severe defect against itself (in repo B), so guardrail 1 had been counting run-to-run noise. Allowing one loss per set was rejected. Attempt 1 lost a defect both baseline runs had found (in repo A), which is a real regression, and that allowance would have let it through.
+    - Re-scored on the deciding set under the new rule, from saved data: attempt 1 still fails, because it misses that repo A defect, and attempt 2 passes. Attempt 2's tuning loss is protected only if the second tuning baseline run also finds it, so its verdict waits for that run. The original verdicts stay in the attempt log.
   - Attempt 3's prompt change targets severe defects being rated lower. "High and critical stay fixes" must not be escapable by rating a severe defect medium, as happened in attempt 1.
 - **Pi reviewer instructions** (Dhruv, 2026-12-16):
   - Every Pi preflight, review and verify session passes trunkr's own `prompts/pi-system.md` through `--system-prompt`. This replaces Pi's general coding instructions and harness documentation. The pass prompts, tools, sandbox, schemas and effort settings stay the same.
@@ -729,10 +729,13 @@ trunkr is an open-source (Apache-2.0), advisory-only AI code reviewer. It treats
   - #31's pass mark becomes Lakitu's bench (ready-reviewer `bench/README.md`), per repository:
     1. **Real findings:** at least as many real findings as Codex on the same snapshots. Caught (guardrail 2) measures this.
     2. **Wrong rate:** Opus and Neon, judging blind, call at most 10% of trunkr's findings not real.
-    3. **Live usefulness:** on rx-backend's live reviews, at least 60% of findings are fixed or judged useful, as tracked in that repository's pilot notes.
+    3. **Live usefulness:** on repo C's live reviews, at least 60% of findings are fixed or judged useful, as tracked in that repository's pilot notes.
   - Opus worth-fixing precision is still reported beside the pass mark, as a side figure only.
   - Noise is handled in delivery. See PrSink and TerminalSink: only high and critical fix-tier findings go inline, get an individual agent prompt and count in `fix_count`.
   - `TRUNKR_TRY_FINDING_TIERS` stays off by default. The final held-out measurement runs on v0.0.2's default prompts under this pass mark.
+- **Decisions settled** (Dhruv, 2026-12-28):
+  - trunkr goes public before M3 is done, because a public repo can't call its workflows otherwise. This spec no longer names Dhruv's private repos (they are repo A to repo D), and earlier revisions stay in git history.
+  - The model endpoint's address is a secret, not a variable.
 - **Facts this spec relies on**, each checked on 2026-12-01/02:
   - The PR object in a saved `PullRequestReviewEvent` shows the PR as it was later, not at the review: its head differs from the review's `commit_id` in 14 of the 15 saved Codex review events, and its base reached `main` only after the review in 5 of them. An unbroken chain of saved push events gives the review-time tip of `main` for 5 of the 15. Checked on 2026-12-02.
   - Codex CLI accepts only `wire_api = "responses"` (openai/codex#41816, discussion #7782).
@@ -743,7 +746,7 @@ trunkr is an open-source (Apache-2.0), advisory-only AI code reviewer. It treats
   - `oven-sh/setup-bun` caches by default (`no-cache: false`).
   - A partial clone (`filter: blob:none`) can't read historical blobs once checkout credentials are removed or inside the networkless sandbox. Three council members reproduced `could not fetch … from promisor remote`.
   - Denying `.git/config` makes every git command fail (`unable to access '.git/config'`). Two council members reproduced it.
-  - Since 2026-10-01 GitHub deletes check runs once they pass the repo's Actions retention, which is 90 days on visaroy, lore and while-you-were-out.
+  - Since 2026-10-01 GitHub deletes check runs once they pass the repo's Actions retention, which is 90 days on repo A, repo B and repo D.
   - Tailscale workload identity federation supports custom claim rules with `*` wildcards, one pattern per claim, so `job_workflow_ref` can be bound but one rule can't list two event names.
   - GitHub caps a check run's `output.text` at 65,535 characters and appends annotations on every update.
   - `git hash-object <path>` follows symlinks, and fails on a directory (`Unable to add (null) to database`); `git ls-files --others --directory` collapses every wholly untracked folder, not only ignored ones. Reproduced by several council members on git 2.54.
